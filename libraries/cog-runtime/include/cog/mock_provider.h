@@ -1,17 +1,14 @@
 /**
  * @file mock_provider.h
- * @brief Deterministic scripted mock LLM provider for the cog CLI and
- *        scenario harness.
+ * @brief Deterministic scripted provider for offline C embedders and UI tests.
  *
  * The mock provider is a complete @c cog_provider_vtable_t implementation
  * that never touches the network.  It is driven by a static script of
  * steps (chunks, errors, cancellation) and exposes an observable state
  * snapshot so tests can assert exactly what the provider was asked to do.
  *
- * It is deliberately **not** part of cog-provider: it lives in the CLI
- * application tree so production provider logic stays free of test
- * scaffolding.  Scenario tests (Stages 12.6b–12.6e) link @c cog::cli and
- * use this header to inject chunks/errors and observe provider state.
+ * Link @c cog::runtime to inject scripted responses and observe provider state.
+ * The @c cog_cli/mock_provider.h include remains available through @c cog::cli.
  *
  * Legacy steps and typed delta fixtures share the mandatory nine-callback
  * provider contract. Requests are copied transitively into a constructor-owned
@@ -33,8 +30,8 @@
  * A scripted send_error is a future send failure, never a preflight turn error.
  * Threading: one owner thread; static descriptors may be shared.
  */
-#ifndef COG_CLI_MOCK_PROVIDER_H
-#define COG_CLI_MOCK_PROVIDER_H
+#ifndef COG_MOCK_PROVIDER_H
+#define COG_MOCK_PROVIDER_H
 
 #include <cog/endpoint.h>
 #include <cog/provider.h>
@@ -142,6 +139,31 @@ typedef struct cog_mock_state {
  * @endcode
  */
 extern const cog_provider_vtable_t cog_mock_provider_vtable;
+
+/** @brief Script for a typed endpoint using @c cog_mock_delta_provider_vtable.
+ * Keep the configuration, events and nested strings immutable through runtime
+ * close. Each provider connection has an independent cursor. Each FINISH ends
+ * one provider response, including when that response is a tool-call round.
+ * Maximum count is 4096. A nonzero delay schedules the first event from the
+ * first poll after each send, and each later event from the last delivery.
+ * Cancellation of an unfinished response preserves any retained event, then
+ * emits an ABORTED FINISH and skips the rest of that scripted response. A
+ * later send starts at the next response. Exhaustion returns an empty STOP
+ * when no replays remain.
+ */
+typedef struct cog_mock_delta_script {
+    const cog_provider_delta_t *deltas;
+    size_t count;
+    uint32_t delay_ms;
+    size_t repeat; /**< Extra passes through the whole script, SIZE_MAX for unlimited. */
+} cog_mock_delta_script_t;
+
+/** @brief Typed endpoint vtable. Set endpoint.implementation_config to an
+ * immutable @c cog_mock_delta_script_t and declare the fixture models on the
+ * endpoint. Connect returns INVALID_ARG for missing/invalid script and LIMIT
+ * above 4096 events. No network, sleeps or per-turn allocations.
+ */
+extern const cog_provider_vtable_t cog_mock_delta_provider_vtable;
 
 /**
  * @brief Ready-made endpoint for the mock provider with a default script
@@ -273,4 +295,4 @@ cog_result_t cog_mock_provider_state(cog_provider_t *provider,
 }
 #endif
 
-#endif /* COG_CLI_MOCK_PROVIDER_H */
+#endif /* COG_MOCK_PROVIDER_H */

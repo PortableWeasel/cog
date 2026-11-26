@@ -59,7 +59,7 @@
 #include <cog/session.h>
 #include <cog/session_store.h>
 
-#include "fixture_provider.h"
+#include <cog/mock_provider.h>
 
 #include <stdbool.h>
 #include <stddef.h>

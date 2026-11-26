@@ -1,4 +1,12 @@
 set(COG_TEST_CARES_BUILD_DIR "" CACHE PATH "Relocatable c-ares build for the R18 installed consumer fixture")
+if(BUILD_TESTING)
+    add_executable(test_public_ui_fixture runtime-only/ui_fixture.c)
+    target_link_libraries(test_public_ui_fixture PRIVATE cog::runtime)
+    target_enable_warnings(test_public_ui_fixture)
+    add_test(NAME runtime-public-ui-fixture COMMAND test_public_ui_fixture)
+    set_tests_properties(runtime-public-ui-fixture PROPERTIES LABELS "runtime;contract;embedding" TIMEOUT 15)
+endif()
+
 if(BUILD_TESTING AND COG_BUILD_CLI AND COG_NET_CURL_BUILD_DIR AND COG_NET_CURL_LIBRARY
    AND COG_TEST_CARES_BUILD_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Python3 COMPONENTS Interpreter REQUIRED)

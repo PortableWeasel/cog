@@ -1,5 +1,7 @@
 """Install a CLI-disabled build and run an external public runtime consumer."""
+import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,21 +17,30 @@ for line in (build / "CMakeCache.txt").read_text().splitlines():
 if values.get("COG_BUILD_CLI") != "OFF":
     raise RuntimeError("runtime isolation proof requires COG_BUILD_CLI=OFF")
 
-def run(command):
+def run(command, cwd, env):
     result = subprocess.run([str(arg) for arg in command], text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            cwd=cwd, env=env)
     if result.returncode:
         raise RuntimeError(" ".join(str(arg) for arg in command) + "\n" + result.stdout)
 
 with tempfile.TemporaryDirectory(prefix="runtime-installed-", dir=build) as temporary:
     root = pathlib.Path(temporary)
     prefix, consumer = root / "prefix", root / "consumer"
-    run(["cmake", "--install", build, "--prefix", prefix])
+    fixture = root / "source"
+    shutil.copytree(source, fixture)
+    inherited_paths = {"LD_LIBRARY_PATH", "LD_PRELOAD", "CMAKE_PREFIX_PATH",
+                       "CMAKE_TOOLCHAIN_FILE", "CMAKE_INCLUDE_PATH", "CMAKE_LIBRARY_PATH",
+                       "CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH"}
+    env = {name: value for name, value in os.environ.items() if name not in inherited_paths}
+    env["TMPDIR"] = str(root)
+    run(["cmake", "--install", build, "--prefix", prefix], root, env)
     if (prefix / "include" / "cog_cli").exists():
         raise RuntimeError("CLI headers present in CLI-disabled install")
     relocated = root / "relocated"
     prefix.rename(relocated)
-    configure = ["cmake", "-S", source, "-B", consumer,
+    configure = ["cmake", "-S", fixture, "-B", consumer,
+                 "-DCMAKE_BUILD_TYPE=" + values.get("CMAKE_BUILD_TYPE", ""),
                  "-DCMAKE_PREFIX_PATH=" + str(relocated), "-DCMAKE_C_COMPILER=" + compiler]
     if values.get("COG_ENABLE_ASAN") == "ON":
         configure += ["-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer",
@@ -37,7 +48,8 @@ with tempfile.TemporaryDirectory(prefix="runtime-installed-", dir=build) as temp
     if values.get("COG_ENABLE_TSAN") == "ON":
         configure += ["-DCMAKE_C_FLAGS=-fsanitize=thread -fno-omit-frame-pointer",
                       "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread"]
-    run(configure)
-    run(["cmake", "--build", consumer, "--parallel", "2"])
-    run([consumer / "installed_runtime"])
+    run(configure, root, env)
+    run(["cmake", "--build", consumer, "--parallel", "2"], root, env)
+    run([consumer / "installed_runtime"], root, env)
+    run([consumer / "installed_ui_fixture"], root, env)
 print("CLI-disabled relocated installed runtime consumer passed")

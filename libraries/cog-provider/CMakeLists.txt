@@ -112,7 +112,9 @@ if(BUILD_TESTING)
     add_executable(test_mock_provider_contract
         ${PROJECT_SOURCE_DIR}/applications/cog-cli/src/mock_provider.c
         ${PROJECT_SOURCE_DIR}/applications/cog-cli/tests/test_mock_provider.c)
-    target_include_directories(test_mock_provider_contract PRIVATE ${PROJECT_SOURCE_DIR}/applications/cog-cli/include)
+    target_include_directories(test_mock_provider_contract PRIVATE
+        ${PROJECT_SOURCE_DIR}/applications/cog-cli/include
+        ${PROJECT_SOURCE_DIR}/libraries/cog-runtime/include)
     target_link_libraries(test_mock_provider_contract PRIVATE cog::provider)
     target_enable_warnings(test_mock_provider_contract)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")

@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-#include "../src/fixture_provider.h"
+#include <cog/mock_provider.h>
 #include "../src/projection.h"
 #include <cog/runtime.h>
 #include <assert.h>

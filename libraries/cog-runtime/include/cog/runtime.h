@@ -324,6 +324,8 @@ cog_result_t cog_runtime_submit(cog_runtime_t *runtime, const char *text, size_t
 /** @brief Cancel current turn, retaining accepted output/results.
  * @param[in,out] runtime Owner. @return OK; NULL_PTR; INVALID_STATE offline/ended;
  * OVERFLOW queue. No fresh input, automatic replay or promise of effect undo.
+ * A pending view remains readable until acknowledged; turn cancellation can
+ * drain work while that view is held and leaves the runtime available.
  * After its receipt is committed a background job survives a turn interrupt;
  * use job_cancel or runtime_shutdown to drain it. */
 cog_result_t cog_runtime_cancel(cog_runtime_t *runtime);

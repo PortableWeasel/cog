@@ -1,5 +1,5 @@
 /** @file mock_provider.c @brief Retained nonblocking deterministic provider. */
-#include "fixture_provider.h"
+#include <cog/mock_provider.h>
 #include <stdalign.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +14,7 @@ typedef struct
     size_t delta_count, step_index, passes_left;
     size_t send_count, receive_count, chunk_count, error_count, cancel_count;
     bool sent, terminal_pending, cancel_requested, used_next, used_receive,
-        clock_seen, retained, cancel_after;
+        clock_seen, retained, cancel_after, start_on_poll;
     uint64_t sequence, now, ready_at;
     cog_provider_request_t request;
     cog_provider_error_t error;
@@ -143,6 +143,26 @@ static cog_result_t connect_mock(const cog_endpoint_t *e, cog_provider_t **out)
         return COG_ERROR_NULL_PTR;
     return cog_mock_provider_new(e->implementation_config, out);
 }
+static cog_result_t connect_deltas(const cog_endpoint_t *e, cog_provider_t **out)
+{
+    if (e == NULL || out == NULL)
+        return COG_ERROR_NULL_PTR;
+    *out = NULL;
+    const cog_mock_delta_script_t *script = e->implementation_config;
+    if (script == NULL)
+        return COG_ERROR_INVALID_ARG;
+    if (script->count > 4096U)
+        return COG_ERROR_LIMIT;
+    cog_result_t rc = cog_mock_provider_new_deltas(script->deltas, script->count, out);
+    if (rc == COG_OK)
+    {
+        mock *p = (mock *)*out;
+        p->base.vtable = &cog_mock_delta_provider_vtable;
+        p->script.chunk_delay_ms = script->delay_ms;
+        p->passes_left = script->repeat;
+    }
+    return rc;
+}
 static cog_result_t disconnect_mock(cog_provider_t *base)
 {
     mock *p = (mock *)base;
@@ -167,6 +187,11 @@ static cog_result_t preflight_mock(cog_provider_t *base,
     scratch.request_arena = p->preflight_arena;
     return copy_request(&scratch, r);
 }
+static uint64_t ready_after(const mock *p)
+{
+    uint32_t delay = p->script.chunk_delay_ms;
+    return p->now > UINT64_MAX - delay ? UINT64_MAX : p->now + delay;
+}
 static cog_result_t send_mock(cog_provider_t *base,
                               const cog_provider_request_t *r)
 {
@@ -180,9 +205,15 @@ static cog_result_t send_mock(cog_provider_t *base,
         return rc;
     if (p->script.send_error != COG_OK)
         return p->script.send_error;
-    rc = copy_request(p, r);
+    /* Stage into the preflight arena so failed sends retain the observed request. */
+    mock scratch = *p;
+    scratch.request_arena = p->preflight_arena;
+    rc = copy_request(&scratch, r);
     if (rc != COG_OK)
         return rc;
+    p->preflight_arena = p->request_arena;
+    p->request_arena = scratch.request_arena;
+    p->request = scratch.request;
     ++p->send_count;
     p->sent = true;
     p->terminal_pending = false;
@@ -193,16 +224,16 @@ static cog_result_t send_mock(cog_provider_t *base,
     p->retained = false;
     p->cancel_after = false;
     p->error = (cog_provider_error_t){0};
-    if (p->deltas == NULL && p->step_index >= p->script.step_count &&
-        p->passes_left > 0U)
+    size_t count = p->deltas == NULL ? p->script.step_count : p->delta_count;
+    if (p->step_index >= count && p->passes_left > 0U)
     {
         p->step_index = 0U;
         if (p->passes_left != SIZE_MAX)
             --p->passes_left;
     }
-    p->ready_at = p->now > UINT64_MAX - p->script.chunk_delay_ms
-                      ? UINT64_MAX
-                      : p->now + p->script.chunk_delay_ms;
+    p->start_on_poll = p->base.vtable == &cog_mock_delta_provider_vtable &&
+        p->script.chunk_delay_ms != 0U;
+    p->ready_at = ready_after(p);
     return COG_OK;
 }
 static cog_result_t poll_mock(cog_provider_t *base, uint64_t now,
@@ -215,6 +246,11 @@ static cog_result_t poll_mock(cog_provider_t *base, uint64_t now,
         return COG_ERROR_INVALID_ARG;
     p->clock_seen = true;
     p->now = now;
+    if (p->start_on_poll)
+    {
+        p->ready_at = ready_after(p);
+        p->start_on_poll = false;
+    }
     *deadline = p->sent && !p->terminal_pending ? p->ready_at : UINT64_MAX;
     return COG_OK;
 }
@@ -299,6 +335,8 @@ static void consume(mock *p, const cog_provider_delta_t *d)
     ++p->sequence;
     if (d->kind == COG_PROVIDER_DELTA_FINISH)
     {
+        bool skip = p->terminal_pending && p->cancel_requested &&
+            p->base.vtable == &cog_mock_delta_provider_vtable;
         if (d->outcome != COG_OK)
         {
             if (d->outcome == COG_ERROR_ABORTED)
@@ -328,7 +366,13 @@ static void consume(mock *p, const cog_provider_delta_t *d)
                 }
             }
         }
-        if (!p->terminal_pending &&
+        if (skip)
+        {
+            while (p->step_index < p->delta_count)
+                if (p->deltas[p->step_index++].kind == COG_PROVIDER_DELTA_FINISH)
+                    break;
+        }
+        else if (!p->terminal_pending &&
             ((p->deltas != NULL && p->step_index < p->delta_count) ||
              (p->deltas == NULL && p->step_index < p->script.step_count)))
             ++p->step_index;
@@ -351,9 +395,7 @@ static void consume(mock *p, const cog_provider_delta_t *d)
         if (p->cancel_after ||
             (p->deltas == NULL && p->step_index >= p->script.step_count))
             p->terminal_pending = true;
-        p->ready_at = p->now > UINT64_MAX - p->script.chunk_delay_ms
-                          ? UINT64_MAX
-                          : p->now + p->script.chunk_delay_ms;
+        p->ready_at = ready_after(p);
     }
 }
 static cog_result_t next_mock(cog_provider_t *base, cog_provider_delta_t *out,
@@ -370,7 +412,7 @@ static cog_result_t next_mock(cog_provider_t *base, cog_provider_delta_t *out,
     if (!p->sent)
         return COG_ERROR_INVALID_STATE;
     *required = 0U;
-    if (!p->terminal_pending && p->now < p->ready_at)
+    if (!p->terminal_pending && (p->start_on_poll || p->now < p->ready_at))
         return COG_ERROR_AGAIN;
     p->retained = true;
     cog_provider_delta_t d = pending(p);
@@ -429,7 +471,7 @@ static cog_result_t receive_mock(cog_provider_t *base,
     if (!p->sent)
         return COG_ERROR_INVALID_STATE;
     ++p->receive_count;
-    if (!p->terminal_pending && p->now < p->ready_at)
+    if (!p->terminal_pending && (p->start_on_poll || p->now < p->ready_at))
         return COG_ERROR_AGAIN;
     p->retained = true;
     cog_provider_delta_t d = pending(p);
@@ -481,6 +523,9 @@ static cog_result_t error_mock(const cog_provider_t *base,
 const cog_provider_vtable_t cog_mock_provider_vtable = {
     connect_mock, disconnect_mock, send_mock, receive_mock,
     poll_mock,    cancel_mock,     next_mock, error_mock, preflight_mock};
+const cog_provider_vtable_t cog_mock_delta_provider_vtable = {
+    connect_deltas, disconnect_mock, send_mock, receive_mock,
+    poll_mock, cancel_mock, next_mock, error_mock, preflight_mock};
 const cog_endpoint_t cog_mock_endpoint = {.name = "mock",
                                           .vtable = &cog_mock_provider_vtable};
 cog_result_t cog_mock_provider_new(const cog_mock_script_t *script,

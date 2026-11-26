@@ -433,6 +433,7 @@ static cog_result_t schedule(cog_cli_app_t *app, cog_event_kind_t kind)
     if (rc == COG_OK) app->event_queued = true;
     return rc == COG_ERROR_OVERFLOW ? COG_OK : rc;
 }
+static cog_result_t drain_turn_one(cog_cli_app_t *app, bool ending, bool *done);
 cog_result_t cli_read_signal(cog_cli_app_t *app)
 {
     if (app->signal_fd < 0) return COG_OK;
@@ -498,7 +499,21 @@ cog_result_t cog_cli_service(void *arg, uint64_t now, uint64_t *deadline)
                 else if (rc != COG_ERROR_OVERFLOW) return rc;
                 *deadline = now;
             }
-            if (app->shutdown || app->cancelling) cog_core_stop(app->core);
+            if (app->shutdown) cog_core_stop(app->core);
+            else if (h->publication_pending && app->active && app->cancelling) {
+                /* Preserve the borrowed frame while servicing the interrupted turn. */
+                bool done;
+                rc = drain_turn_one(app, false, &done);
+                if (!app->active) {
+                    h->after_publication = CLI_AFTER_NONE;
+                    h->resume_state = CLI_IDLE;
+                    app->observation_draining = false;
+                }
+                if (rc == COG_ERROR_AGAIN) {
+                    uint64_t next_tick = now == UINT64_MAX ? now : now + 1U;
+                    if (next_tick < *deadline) *deadline = next_tick;
+                } else if (rc != COG_OK) return rc;
+            }
             return COG_OK;
         }
         if (app->resuming_policy && !app->event_queued) {
@@ -566,7 +581,7 @@ cog_result_t cog_cli_idle(void *arg,uint32_t wait_ms)
  cog_cli_app_t *app=arg;
  return app->frontend != NULL && app->frontend->idle != NULL ? app->frontend->idle(app,wait_ms) : COG_OK;
 }
-cog_result_t cli_turn_drain_one(cog_cli_app_t *app, bool *done)
+static cog_result_t drain_turn_one(cog_cli_app_t *app, bool ending, bool *done)
 {
     if (app == NULL || done == NULL) return COG_ERROR_NULL_PTR;
     *done = false; app->observation_draining = true; app->observation_retry = false;
@@ -575,15 +590,21 @@ cog_result_t cli_turn_drain_one(cog_cli_app_t *app, bool *done)
         *done = true; app->observation_draining = false;
         return cog_cli_observation_check(app, COG_OK);
     }
-    app->shutdown = true; app->cancelling = true; app->resuming_policy = false;
-    cog_result_t rc = cog_cli_clock(&app->now);
-    if (rc != COG_OK) return rc;
+    if (ending) app->shutdown = true;
+    app->cancelling = true; app->resuming_policy = false;
+    cog_result_t rc = COG_OK;
+    if (ending) {
+        rc = cog_cli_clock(&app->now);
+        if (rc != COG_OK) return rc;
+    }
     if (app->provider_active) {
-        rc = cog_provider_cancel(app->provider);
-        if (rc != COG_OK) return cog_cli_observation_check(app, rc);
-        uint64_t deadline;
-        rc = cog_provider_poll(app->provider, app->now, &deadline);
-        if (rc != COG_OK) return cog_cli_observation_check(app, rc);
+        if (ending) {
+            rc = cog_provider_cancel(app->provider);
+            if (rc != COG_OK) return cog_cli_observation_check(app, rc);
+            uint64_t deadline;
+            rc = cog_provider_poll(app->provider, app->now, &deadline);
+            if (rc != COG_OK) return cog_cli_observation_check(app, rc);
+        }
         if (!app->delta_ready) {
             size_t required;
             rc = cog_provider_next(app->provider, &app->delta, app->delta_storage, app->delta_capacity, &required);
@@ -634,6 +655,10 @@ cog_result_t cli_turn_drain_one(cog_cli_app_t *app, bool *done)
     app->active = false; app->event_queued = false; app->delta_ready = false;
     *done = true; app->observation_draining = false;
     return cog_cli_observation_check(app, COG_OK);
+}
+cog_result_t cli_turn_drain_one(cog_cli_app_t *app, bool *done)
+{
+    return drain_turn_one(app, true, done);
 }
 cog_result_t cog_cli_drain(cog_cli_app_t *app)
 {
