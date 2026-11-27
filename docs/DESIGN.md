@@ -754,6 +754,85 @@ clearing its secret. Failed preparation retains the running generation;
 consuming cleanup errors remain errors. Resolved child copies transfer neither
 source-file reread authority nor credential resolver callbacks.
 
+### Shared provider and prompt settings
+
+Cog owns the settings schema and resolves it for both the CLI and embedders.
+Use `cog-config` for the bounded dotted-key tree and its candidate transactions.
+Add file persistence at the configuration boundary so the tree itself remains
+free of I/O. The Cog runtime layer resolves a committed snapshot into provider
+configuration and an optional instruction snapshot. Frontends supply the
+settings location and display or edit values through Cog's public contracts.
+
+The first schema uses four named record types in the existing bounded
+`dotted.key = value` syntax.
+
+| Keys | Responsibility |
+|---|---|
+| `apis.<name>.*` | `contract` and `revision` select a compiled Cog adapter and its wire expectations. The contract defines request routing and encoding, authentication scheme, response framing, and continuation format. It supplies the matching prompt template. |
+| `providers.<name>.*` | `api` selects the API record. `base-url`, `credential-ref`, and optional `ca-bundle` connect that API to a specific service. Multiple connections can share one API record. |
+| `profiles.<name>.*` | `provider` selects the connection. `model` is the exact service model ID. `system-prompt` optionally selects a prompt record. Multiple profiles can share a connection. |
+| `prompts.<name>.*` | `file` identifies the system instruction source for Cog to load. |
+
+`openrouter.chat-completions` revision `1` selects the existing OpenRouter
+adapter. It appends `/chat/completions` to the HTTPS base URL and uses bearer
+auth, a JSON request body, and SSE for streamed responses. Its pinned
+continuation format is `json-v1`. The adapter keeps wire methods, headers,
+parsers, and prompt framing in code. The API contract establishes protocol
+support. The selected model still needs the capabilities a turn requires, and
+Cog's tool policy determines which configured tools can run. An unknown
+contract or revision fails before credentials are resolved or requests are sent.
+[Cog OpenRouter contract](../libraries/cog-provider/include/cog/openrouter.h) ·
+[OpenRouter API reference](https://openrouter.ai/docs/api/api-reference/chat/send-chat-completion-request)
+
+The settings examples each select one profile. To combine their records into
+one file, keep a single `profiles.selected` entry. The OpenRouter wire adapter
+exists today. The other examples specify the initial contracts for adapters
+that need implementation.
+
+| Cog contract and example | Wire behavior |
+|---|---|
+| [`openrouter.chat-completions`](examples/openrouter.conf) | OpenRouter Chat Completions with the existing OpenRouter continuation format. |
+| [`openai.chat-completions`](examples/openai-chat-completions.conf) | `/chat/completions`, developer instructions in `messages`, SSE completion chunks, and `tool_call_id` on tool result messages. [OpenAI API reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) |
+| [`openai.responses`](examples/openai-responses.conf) | `/responses`, top-level `instructions` sent on each request, typed SSE events, and `function_call_output` items keyed by `call_id`. Cog replays local history with `store=false`. [OpenAI Responses guide](https://developers.openai.com/api/docs/guides/migrate-to-responses) |
+| [`anthropic.messages`](examples/anthropic-messages.conf) | `/messages`, bearer authentication, `anthropic-version` pinned to `2026-10-21`, top-level `system`, and SSE content blocks. A `tool_result` references its original `tool_use` block. Preserve signed thinking blocks unchanged when replaying them with tool results. [Anthropic API reference](https://platform.claude.com/docs/en/api/messages/create) · [Thinking replay](https://platform.claude.com/docs/en/build-with-claude/thinking-tool-workflows) |
+
+Record names are single segments. `selected` is reserved in `profiles` and
+`providers`, where `providers.selected` has existing CLI semantics. A provider
+connection can specify a CA bundle. Prompt paths are relative to the explicitly
+configured settings directory and use the bounded instruction reader. A profile
+with a system prompt requires an owned, context-aware store. A profile without
+one keeps instruction-free startup available. Keep legacy `--config` inputs
+and the current explicit CLI/environment precedence working. Reject missing
+references, unsupported adapters, and scalar values that cannot round-trip
+through the file grammar. Editing or listing settings resolves no credentials.
+
+The file-backed interface supports UCI-style `get`, `show`, `set`, `delete`,
+`changes`, `commit` and `revert`. An editor's candidate persists between
+invocations and is scoped to that editor or named edit session. A commit
+validates a temporary tree transaction, including profile references, then
+checks its base revision under a stable writer lock. A failed validation can
+reset the temporary transaction while the persisted edits remain available for
+repair. A stale candidate remains available for inspection or revert. Write
+the complete replacement to a private sibling file, sync it, rename it over
+the committed file, and sync the parent directory.
+An error before rename leaves the previous file in place. A directory sync
+failure after rename reports indeterminate durability and requires a fresh
+read before retry. Revert discards only the editor's staged changes.
+
+Commit saves settings for subsequent starts. A running runtime applies a
+committed revision on explicit reload. The resolver reads the selected prompt
+as `COG_INSTRUCTION_HOST`, resolves the credential reference in host memory,
+and prepares an immutable provider generation. For new durable sessions, Cog
+binds the prompt through an instruction snapshot. Resuming a pinned session
+requires a model and template compatible with the checkpoint and restores the
+recorded prompt bytes. Report a mismatch before sending and let the caller
+choose a compatible profile. An instruction-free session requires explicit
+legacy adoption to gain a pinned context. A prompt refresh in a pinned session
+uses the instruction replacement API. A model/template change supplies a matching
+snapshot to `cog_runtime_reload`, so both activate together at safe idle.
+Failed local resolution or preflight leaves the active generation in place.
+Startup and reload validation are traced in [scenario 08](scenarios/08-config-reload.md#shared-settings-store).
+
 ## Headless control, children and handoff
 
 The coordinator owns the canonical projection and UI listener; the orchestrator

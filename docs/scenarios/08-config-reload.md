@@ -94,3 +94,22 @@ updates `cog_core_set_provider` and app aliases before old disconnect/secret fre
 The control tree/reservations and reload attempts are finite, and unrelated
 store/guard/workspace/policy/limits are not changed. This header-only follow-up
 adds no conformance result to the historical snapshot test above.
+
+## Shared settings store
+
+Design trace for the [shared settings schema](../DESIGN.md#shared-provider-and-prompt-settings).
+The persistent editing and settings-resolution interfaces require public
+contracts. The tree, instruction reader, and runtime lifecycle use existing APIs.
+
+| Flow | Expected result |
+|---|---|
+| One editor stages a provider, profile and prompt reference in separate invocations. A second process reads the committed settings. | The first editor sees its candidate and diff. The second process sees the previous committed revision until the first editor commits the complete valid candidate. |
+| Two editors start from one revision. Editor A commits, then editor B commits. | B's stale base is detected under the writer lock. A's values remain committed. B can inspect or revert its own edits. |
+| An editor deletes a provider or prompt that a profile still references. | Validation rejects the commit. The old revision remains readable and the editor can repair its candidate. Updating the references and deleting the record in one candidate can succeed. |
+| Two provider connections select the same API record. An editor stages an unknown revision or deletes the referenced API record. | With the supported revision, each connection keeps its own URL and credential reference and uses the same compiled adapter. The invalid edit fails validation before credential resolution or provider traffic. |
+| Two profiles use the same OpenAI base URL, credential reference and model but select Chat Completions and Responses through different connections. | Each profile resolves its selected contract, request route and prompt template. A profile switch follows runtime reload and rejects any incompatible retained continuation before sending. |
+| A write fails before rename, or the directory sync fails after rename. | Readers see a complete revision. The former preserves the old revision. The latter reports indeterminate durability and requires a fresh read before retry. |
+| CLI and another embedder start from the same committed profile. | Both resolve the same adapter, model and prompt. Credential bytes are present only in their runtime host memory. Legacy CLI configuration still uses its existing precedence and validation. |
+| A runtime applies a settings revision with a missing prompt file or credential, or an incompatible model/template. | Preparation fails before a provider send. The previous active generation and instruction binding remain usable. |
+| A valid revision changes model and prompt during a streaming turn. | The turn finishes on the old pair. `cog_runtime_reload` publishes the matching provider and snapshot together at safe idle. A future turn uses the new pair. Resume restores the durable instruction binding even if the prompt file has changed. |
+| A resumed session's committed profile now selects a different model/template, or a legacy session is opened with instructions enabled. | A mismatched pinned resume fails before send. A compatible profile restores the recorded context. Legacy history gains an initial context only through explicit adoption and its existing safety checks. |
