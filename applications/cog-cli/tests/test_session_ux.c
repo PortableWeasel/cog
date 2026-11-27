@@ -1,10 +1,13 @@
 /** @file test_session_ux.c @brief Durable application session and recovery UX. */
 #define _POSIX_C_SOURCE 200809L
 #include "app_internal.h"
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #ifdef COG_SESSION_TEST_REAL_PROFILE
 #include <curl/curl.h>
@@ -83,6 +86,73 @@ static int partial(const char *store)
     const cog_message_t *old=cog_node_data(cog_cli_session_node(app,2))->message;
     CHECK(old->status==COG_MESSAGE_INCOMPLETE && strcmp(old->content,"partial")==0);
     cog_cli_app_free(app);return 0;
+}
+static int interrupted_stream(const char *store)
+{
+    const cog_mock_step_t steps[] = {
+        {.kind=COG_MOCK_STEP_CHUNK,.chunk="first"},
+        {.kind=COG_MOCK_STEP_CHUNK,.chunk=" second"},
+        {.kind=COG_MOCK_STEP_CHUNK,.chunk=" never received"}
+    };
+    const cog_mock_script_t script = {.steps=steps,.step_count=3U,.chunk_delay_ms=2000U};
+    cog_cli_options_t o=options(store);
+    o.session_id="interrupted-stream";o.prompt="initial";o.script=&script;
+    char path[1024];
+    CHECK(snprintf(path,sizeof(path),"%s/interrupted-stream/manifest.bin",store)>0);
+    pid_t child=fork();CHECK(child>=0);
+    if(child==0){
+        cog_cli_app_t *app=NULL;
+        if(cog_cli_app_new(&app,&o)!=COG_OK)_exit(1);
+        (void)cog_cli_app_run(app);
+        _exit(2);
+    }
+    /* The manifest, rather than the draft file's length, establishes the
+     * published frontier. Wait for two timed flushes, during the provider stall. */
+    const struct timespec interval={.tv_nsec=10000000L};
+    bool first=false, second=false;
+    for(size_t i=0U;i<1200U && !second;++i){
+        FILE *f=fopen(path,"rb");
+        if(f!=NULL){
+            unsigned char manifest[112];
+            size_t n=fread(manifest,1U,sizeof(manifest),f);
+            (void)fclose(f);
+            if(n==sizeof(manifest) && memcmp(manifest,"COGMAN4",8U)==0){
+                first=first || manifest[88]==5U;
+                second=manifest[88]==12U;
+            }
+        }
+        if(!second)(void)nanosleep(&interval,NULL);
+    }
+    CHECK(kill(child,SIGKILL)==0);
+    int status;CHECK(waitpid(child,&status,0)==child && WIFSIGNALED(status) && WTERMSIG(status)==SIGKILL);
+    CHECK(first && second);
+
+    o=options(store);o.session_action=COG_CLI_SESSION_RESUME;o.source_session_id="interrupted-stream";
+    cog_cli_app_t *app=NULL;
+    CHECK(cog_cli_app_new(&app,&o)==COG_OK && app->continuation_required);
+    const cog_message_t *recovered=cog_node_data(cog_session_active(app->session))->message;
+    CHECK(recovered->status==COG_MESSAGE_INCOMPLETE && strcmp(recovered->content,"first second")==0 &&
+        recovered->tool_call_count==0U && recovered->opaque_count==0U);
+    cog_store_load_report_t report;
+    cog_session_t *before=NULL;
+    CHECK(cog_store_checkpoint_load(app->store,"interrupted-stream",(cog_store_checkpoint_t){2U},
+        COG_STORE_LOAD_INSPECT,&before,&report)==COG_OK);
+    CHECK(cog_node_data(cog_session_active(before))->message->role==COG_MESSAGE_ROLE_USER);
+    cog_session_free(before);
+    cog_cli_app_free(app);
+
+    CHECK(cog_cli_app_new(&app,&o)==COG_OK && app->continuation_required);
+    cog_session_snapshot_t view;
+    CHECK(cog_session_snapshot_view(app->session,&view)==COG_OK && view.node_count==2U);
+    CHECK(cog_cli_app_run(app)==COG_OK);
+    cog_mock_state_t mock;
+    CHECK(cog_mock_provider_state(app->provider,&mock)==COG_OK && mock.send_count==0U);
+    CHECK(cog_cli_app_submit(app,"next",4U)==COG_OK && cog_cli_app_run(app)==COG_OK);
+    CHECK(cog_mock_provider_state(app->provider,&mock)==COG_OK && mock.send_count==1U &&
+        mock.last_request->message_count==2U && strcmp(mock.last_request->messages[0].content,"initial")==0 &&
+        strcmp(mock.last_request->messages[1].content,"next")==0);
+    cog_cli_app_free(app);
+    return 0;
 }
 static int seed(const char *base)
 {
@@ -369,7 +439,8 @@ int main(int argc,char **argv)
     if(argc==3 && strcmp(argv[1],"seed")==0)return seed(argv[2]);
     char root[]="/tmp/cog-l-ux-XXXXXX";CHECK(mkdtemp(root)!=NULL);
     char store[512];CHECK(snprintf(store,sizeof(store),"%s/state",root)>0);
-    CHECK(basics(store)==0);CHECK(partial(store)==0);CHECK(recovery(store)==0);CHECK(metadata_edges(store)==0);CHECK(output_and_limits(store)==0);CHECK(proposed(store,root)==0);CHECK(terminal_faults(store)==0);CHECK(arbitrary_call_ids(store)==0);
+    CHECK(basics(store)==0);CHECK(partial(store)==0);CHECK(interrupted_stream(store)==0);
+    CHECK(recovery(store)==0);CHECK(metadata_edges(store)==0);CHECK(output_and_limits(store)==0);CHECK(proposed(store,root)==0);CHECK(terminal_faults(store)==0);CHECK(arbitrary_call_ids(store)==0);
 #ifdef COG_SESSION_TEST_REAL_PROFILE
     CHECK(real_preflight(store,root)==0);
 #endif

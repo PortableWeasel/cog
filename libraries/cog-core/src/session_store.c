@@ -22,15 +22,24 @@
 #define STORE_CAP ((size_t)16 * 1024U * 1024U)
 #define ID_CAP 128U
 #define MAN_SIZE 64U
+#define MAN_LOG_SIZE 88U
+#define MAN_DRAFT_SIZE 112U
 #define GEN_SIZE 40U
+#define LOG_HEADER_SIZE 56U
 #define DOMAIN ".cog-domain.lock"
 #define ANCHOR ".owner.lock"
 #define MANIFEST "manifest.bin"
+#define TRANSACTIONS "transactions.bin"
+#define STREAM_DRAFT "stream-draft.bin"
+
+_Static_assert(sizeof(off_t) >= sizeof(int64_t), "file store requires large file offsets");
 
 typedef struct manifest {
     uint64_t generation, size, checksum;
     cog_store_owner_t owner;
     bool present;
+    uint64_t first_transaction, last_start, legacy_generation;
+    uint64_t draft_parent, draft_size, draft_checksum;
 } manifest_t;
 struct cog_store_owner_guard {
     cog_store_t *store;
@@ -39,6 +48,7 @@ struct cog_store_owner_guard {
     cog_store_owner_t owner;
     void *backend_guard;
     int fd;
+    uint64_t stream_parent;
     size_t borrowers;
     bool recovery, blocked;
 };
@@ -46,7 +56,7 @@ struct cog_store {
     const cog_store_vtable_t *backend;
     void *context;
     char *base;
-    size_t capacity, max_sessions;
+    size_t capacity, wire_capacity, max_sessions;
     unsigned char *write_buffer, *read_buffer, *scratch, *compare_buffer;
     bool auto_save, require_owner, recover_tail;
     cog_store_owner_guard_t *guards;
@@ -83,12 +93,13 @@ static cog_result_t valid_id(const char *id)
             return COG_ERROR_INVALID_ARG;
     return COG_OK;
 }
-static uint64_t checksum(const unsigned char *p, size_t n)
+static uint64_t checksum_append(uint64_t h, const unsigned char *p, size_t n)
 {
-    uint64_t h = UINT64_C(14695981039346656037);
     for (size_t i = 0U; i < n; ++i) { h ^= p[i]; h *= UINT64_C(1099511628211); }
     return h;
 }
+static uint64_t checksum(const unsigned char *p, size_t n)
+{ return checksum_append(UINT64_C(14695981039346656037), p, n); }
 static void put64(unsigned char *p, uint64_t n)
 { for (unsigned i = 0U; i < 8U; ++i) p[i] = (unsigned char)(n >> (i * 8U)); }
 static uint64_t get64(const unsigned char *p)
@@ -203,16 +214,32 @@ static int session_dir(cog_store_t *s, const char *id)
 }
 static cog_result_t manifest_read(int dir, manifest_t *m)
 {
-    unsigned char p[MAN_SIZE]; size_t n = 0U;
+    unsigned char p[MAN_DRAFT_SIZE]; size_t n = 0U;
     cog_result_t rc = read_at(dir, MANIFEST, p, sizeof(p), &n);
     if (rc == COG_ERROR_NOT_FOUND) { *m = (manifest_t){0}; return COG_OK; }
     if (rc == COG_ERROR_LIMIT) return COG_ERROR_IO;
     if (rc != COG_OK) return rc;
-    if (n != MAN_SIZE || memcmp(p, "COGMAN2\0", 8U) != 0 ||
-        get64(p + 56U) != checksum(p, 56U)) return COG_ERROR_IO;
-    if (get64(p + 8U) != 2U) return COG_ERROR_UNSUPPORTED;
-    manifest_t v = {get64(p + 16U), get64(p + 24U), get64(p + 32U),
-        {get64(p + 40U), get64(p + 48U)}, true};
+    bool draft = n == MAN_DRAFT_SIZE && memcmp(p, "COGMAN4\0", 8U) == 0;
+    bool logged = draft || (n == MAN_LOG_SIZE && memcmp(p, "COGMAN3\0", 8U) == 0);
+    if ((!logged && (n != MAN_SIZE || memcmp(p, "COGMAN2\0", 8U) != 0)) ||
+        get64(p + n - 8U) != checksum(p, n - 8U)) return COG_ERROR_IO;
+    if (get64(p + 8U) != (draft ? 4U : logged ? 3U : 2U)) return COG_ERROR_UNSUPPORTED;
+    manifest_t v = {.generation = get64(p + 16U), .size = get64(p + 24U),
+        .checksum = get64(p + 32U), .owner = {get64(p + 40U), get64(p + 48U)}, .present = true};
+    if (logged) {
+        v.first_transaction = get64(p + 56U); v.last_start = get64(p + 64U);
+        v.legacy_generation = get64(p + 72U);
+        if (v.first_transaction == 0U || v.first_transaction > v.generation ||
+            v.legacy_generation >= v.first_transaction || v.size > (uint64_t)INT64_MAX ||
+            v.last_start > v.size || v.size - v.last_start < LOG_HEADER_SIZE ||
+            ((v.generation == v.first_transaction) != (v.last_start == 0U))) return COG_ERROR_PROTOCOL;
+    }
+    if (draft) {
+        v.draft_parent = get64(p + 80U); v.draft_size = get64(p + 88U);
+        v.draft_checksum = get64(p + 96U);
+        if (v.draft_parent == 0U || v.draft_size == 0U || v.draft_size > (uint64_t)INT64_MAX ||
+            v.owner.epoch == 0U) return COG_ERROR_PROTOCOL;
+    }
     if ((v.owner.epoch == 0U) != (v.owner.instance_id == 0U) ||
         (v.generation == 0U && (v.size != 0U || v.checksum != 0U)) ||
         (v.generation == 0U && v.owner.epoch == 0U)) return COG_ERROR_PROTOCOL;
@@ -220,41 +247,39 @@ static cog_result_t manifest_read(int dir, manifest_t *m)
 }
 static void generation_name(char *p, size_t cap, uint64_t g)
 { (void)snprintf(p, cap, "generation-%020" PRIu64 ".bin", g); }
-/* Fixed temporary names are safe under the exclusive session lock. Immutable
- * generation installation uses linkat (never rename-overwrite an old token). */
-static cog_result_t publish_file(int dir, const char *tmp, const char *name,
-    const unsigned char *head, size_t hsize, const unsigned char *body, size_t bsize,
-    bool immutable, bool *published)
+static cog_result_t manifest_publish(int dir, const manifest_t *m, bool *published)
 {
     *published = false;
-    /* A crash/failed cleanup can leave tmp hardlinked to a previously installed
-     * immutable generation. Detach that name before allocating a fresh inode;
-     * truncating an old temporary name could corrupt an exact old checkpoint. */
+    const char *tmp = ".manifest.tmp";
+    bool logged = m->first_transaction != 0U;
+    bool draft = m->draft_size != 0U;
+    size_t size = draft ? MAN_DRAFT_SIZE : logged ? MAN_LOG_SIZE : MAN_SIZE;
+    unsigned char p[MAN_DRAFT_SIZE] = {0};
+    (void)memcpy(p, draft ? "COGMAN4\0" : logged ? "COGMAN3\0" : "COGMAN2\0", 8U);
+    put64(p + 8U, draft ? 4U : logged ? 3U : 2U);
+    put64(p + 16U, m->generation); put64(p + 24U, m->size); put64(p + 32U, m->checksum);
+    put64(p + 40U, m->owner.epoch); put64(p + 48U, m->owner.instance_id);
+    if (logged) {
+        put64(p + 56U, m->first_transaction); put64(p + 64U, m->last_start);
+        put64(p + 72U, m->legacy_generation);
+    }
+    if (draft) {
+        put64(p + 80U, m->draft_parent); put64(p + 88U, m->draft_size);
+        put64(p + 96U, m->draft_checksum);
+    }
+    put64(p + size - 8U, checksum(p, size - 8U));
+    /* Detach a stale temporary name before exclusive creation. */
     if (unlinkat(dir, tmp, 0) != 0 && errno != ENOENT) return COG_ERROR_IO;
     int fd = openat(dir, tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) return COG_ERROR_IO;
-    cog_result_t rc = io_write(fd, head, hsize);
-    if (rc == COG_OK) rc = io_write(fd, body, bsize);
+    cog_result_t rc = io_write(fd, p, size);
     if (rc == COG_OK && fsync(fd) != 0) rc = COG_ERROR_IO;
     if (close(fd) != 0 && rc == COG_OK) rc = COG_ERROR_IO;
     if (rc == COG_OK) {
-        int status = immutable ? linkat(dir, tmp, dir, name, 0) : renameat(dir, tmp, dir, name);
-        if (status != 0) rc = COG_ERROR_IO;
+        if (renameat(dir, tmp, dir, MANIFEST) != 0) rc = COG_ERROR_IO;
         else *published = true;
     }
-    if (immutable || rc != COG_OK) {
-        if (unlinkat(dir, tmp, 0) != 0 && errno != ENOENT && rc == COG_OK) rc = COG_ERROR_IO;
-    }
-    return rc;
-}
-static cog_result_t manifest_publish(int dir, const manifest_t *m, bool *published)
-{
-    unsigned char p[MAN_SIZE] = {0};
-    (void)memcpy(p, "COGMAN2\0", 8U); put64(p + 8U, 2U);
-    put64(p + 16U, m->generation); put64(p + 24U, m->size); put64(p + 32U, m->checksum);
-    put64(p + 40U, m->owner.epoch); put64(p + 48U, m->owner.instance_id);
-    put64(p + 56U, checksum(p, 56U));
-    cog_result_t rc = publish_file(dir, ".manifest.tmp", MANIFEST, p, sizeof(p), NULL, 0U, false, published);
+    if (rc != COG_OK) (void)unlinkat(dir, tmp, 0);
     if (rc == COG_OK && fsync(dir) != 0) rc = COG_ERROR_IO;
     return rc;
 }
@@ -262,8 +287,9 @@ static cog_result_t durable_confirm(int dir, const manifest_t *m)
 {
     char name[64];
     if (m->generation != 0U) {
-        generation_name(name, sizeof(name), m->generation);
-        int fd = openat(dir, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (m->first_transaction == 0U) generation_name(name, sizeof(name), m->generation);
+        int fd = openat(dir, m->first_transaction != 0U ? TRANSACTIONS : name,
+            O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
         if (fd < 0) return COG_ERROR_IO;
         int status = fsync(fd); (void)close(fd);
         if (status != 0) return COG_ERROR_IO;
@@ -273,7 +299,7 @@ static cog_result_t durable_confirm(int dir, const manifest_t *m)
     int status = fsync(fd); (void)close(fd);
     return status == 0 && fsync(dir) == 0 ? COG_OK : COG_ERROR_IO;
 }
-static cog_result_t generation_read(cog_store_t *s, int dir, uint64_t g,
+static cog_result_t legacy_generation_read(cog_store_t *s, int dir, uint64_t g,
     const manifest_t *authoritative, cog_session_snapshot_t *snapshot)
 {
     char name[64]; size_t n = 0U;
@@ -290,6 +316,174 @@ static cog_result_t generation_read(cog_store_t *s, int dir, uint64_t g,
     cog_store_codec_workspace_t w = {s->scratch, s->capacity, 0U};
     return cog_store_codec_decode(p + GEN_SIZE, n - GEN_SIZE, &w, snapshot);
 }
+typedef struct log_frame {
+    size_t size;
+    uint64_t payload_checksum, previous_checksum, snapshot_size;
+} log_frame_t;
+
+static cog_result_t log_read_bytes(void *context, uint64_t offset, unsigned char *output, size_t size)
+{
+    const int fd = *(const int *)context;
+    while (size != 0U) {
+        ssize_t n = pread(fd, output, size, (off_t)offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return COG_ERROR_IO;
+        output += (size_t)n; size -= (size_t)n; offset += (uint64_t)n;
+    }
+    return COG_OK;
+}
+
+static cog_result_t log_read_header(int *fd, uint64_t start, uint64_t end, uint64_t generation,
+    unsigned char *p, log_frame_t *frame)
+{
+    if (start > end || end - start < LOG_HEADER_SIZE) return COG_ERROR_IO;
+    cog_result_t rc = log_read_bytes(fd, start, p, LOG_HEADER_SIZE);
+    if (rc != COG_OK) return rc;
+    uint64_t size = get64(p + 16U), snapshot_size = get64(p + 32U);
+    if (memcmp(p, "COGTXN1\0", 8U) != 0 || get64(p + 8U) != generation ||
+        size == 0U || size > SIZE_MAX - LOG_HEADER_SIZE || size > end - start - LOG_HEADER_SIZE ||
+        snapshot_size <= GEN_SIZE || get64(p + 48U) != checksum(p, 48U)) return COG_ERROR_IO;
+    *frame = (log_frame_t){(size_t)size + LOG_HEADER_SIZE, get64(p + 24U),
+        get64(p + 40U), snapshot_size};
+    return COG_OK;
+}
+
+static cog_result_t log_read_frame(cog_store_t *s, int *fd, uint64_t start, uint64_t end,
+    uint64_t generation, log_frame_t *frame)
+{
+    unsigned char *p = s->write_buffer;
+    cog_result_t rc = log_read_header(fd, start, end, generation, p, frame);
+    if (rc != COG_OK) return rc;
+    if (frame->size > s->wire_capacity || frame->snapshot_size > s->capacity) return COG_ERROR_LIMIT;
+    const size_t size = frame->size - LOG_HEADER_SIZE;
+    rc = log_read_bytes(fd, start + LOG_HEADER_SIZE, p + LOG_HEADER_SIZE, size);
+    if (rc == COG_OK && frame->payload_checksum != checksum(p + LOG_HEADER_SIZE, size)) rc = COG_ERROR_IO;
+    return rc;
+}
+
+static cog_result_t log_locate(int *fd, const manifest_t *m, uint64_t generation, uint64_t *start)
+{
+    if (generation == m->generation) {
+        *start = m->last_start;
+        return COG_OK;
+    }
+    unsigned char header[LOG_HEADER_SIZE];
+    uint64_t at = 0U;
+    for (uint64_t g = m->first_transaction; g < generation; ++g) {
+        log_frame_t frame;
+        cog_result_t rc = log_read_header(fd, at, m->size, g, header, &frame);
+        if (rc != COG_OK) return rc;
+        at += frame.size;
+    }
+    *start = at;
+    return COG_OK;
+}
+
+static cog_result_t log_replay(cog_store_t *s, int *fd, const manifest_t *m, uint64_t generation,
+    cog_session_snapshot_t *out)
+{
+    uint64_t start = 0U;
+    cog_result_t rc = log_locate(fd, m, generation, &start);
+    if (rc != COG_OK) return rc;
+    log_frame_t frame;
+    rc = log_read_frame(s, fd, start, m->size, generation, &frame);
+    if (rc != COG_OK) return rc;
+    const uint64_t end = start + frame.size;
+    const uint64_t target_checksum = checksum(s->write_buffer, frame.size);
+    if (generation == m->generation && (end != m->size || target_checksum != m->checksum))
+        return COG_ERROR_IO;
+    const unsigned char *payload = s->write_buffer + LOG_HEADER_SIZE;
+    cog_store_codec_workspace_t ranges = {s->compare_buffer, s->capacity, 0U};
+    cog_store_log_index_t index;
+    rc = cog_store_log_index_init(&index, payload, frame.size - LOG_HEADER_SIZE, &ranges);
+    if (rc != COG_OK) return rc;
+    uint64_t at = 0U, previous = 0U;
+    for (uint64_t g = m->first_transaction; ; ++g) {
+        /* A first-generation target is already in the transaction buffer. */
+        if (start != 0U) {
+            rc = log_read_frame(s, fd, at, end, g, &frame);
+            if (rc != COG_OK) return rc;
+        }
+        if (frame.previous_checksum != previous || (at == start) != (g == generation))
+            return COG_ERROR_IO;
+        previous = checksum(s->write_buffer, frame.size);
+        if (g == generation && (at + frame.size != end || previous != target_checksum)) return COG_ERROR_IO;
+        rc = cog_store_log_index_apply(&index, payload, frame.size - LOG_HEADER_SIZE, at + LOG_HEADER_SIZE);
+        if (rc != COG_OK) return rc;
+        if (g == generation) break;
+        at += frame.size;
+        if (at > start) return COG_ERROR_IO;
+    }
+    cog_store_codec_workspace_t bytes = {s->read_buffer, s->wire_capacity, 0U};
+    cog_store_codec_workspace_t descriptors = {s->scratch, s->capacity, 0U};
+    return cog_store_log_materialize(&index, log_read_bytes, fd, &bytes, &descriptors, out);
+}
+
+static cog_result_t generation_read(cog_store_t *s, int dir, uint64_t g,
+    const manifest_t *m, cog_session_snapshot_t *out)
+{
+    if (g == 0U || g > m->generation) return COG_ERROR_NOT_FOUND;
+    if (m->first_transaction == 0U)
+        return legacy_generation_read(s, dir, g, g == m->generation ? m : NULL, out);
+    if (g < m->first_transaction)
+        return g > m->legacy_generation ? COG_ERROR_NOT_FOUND :
+            legacy_generation_read(s, dir, g, NULL, out);
+    int fd = openat(dir, TRANSACTIONS, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return COG_ERROR_IO;
+    struct stat st;
+    cog_result_t rc = fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ? COG_ERROR_IO :
+        log_replay(s, &fd, m, g, out);
+    (void)close(fd);
+    return rc;
+}
+
+static cog_result_t append_synced(int dir, const char *name, uint64_t start,
+    const unsigned char *p, size_t size)
+{
+    if (size > (uint64_t)INT64_MAX - start) return COG_ERROR_LIMIT;
+    int flags = O_WRONLY | O_APPEND | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW;
+    int fd = openat(dir, name, start == 0U ? flags | O_CREAT : flags, 0600);
+    if (fd < 0) return COG_ERROR_IO;
+    struct stat st;
+    cog_result_t rc = COG_OK;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
+        st.st_size < (off_t)start) rc = COG_ERROR_IO;
+    /* Only a failed, unpublished tail may be removed. Readers of any
+     * committed manifest can continue reading their immutable prefix. */
+    if (rc == COG_OK && st.st_size > (off_t)start && ftruncate(fd, (off_t)start) != 0) rc = COG_ERROR_IO;
+    if (rc == COG_OK) rc = io_write(fd, p, size);
+    if (rc == COG_OK && fsync(fd) != 0) rc = COG_ERROR_IO;
+    if (close(fd) != 0 && rc == COG_OK) rc = COG_ERROR_IO;
+    if (rc == COG_OK && start == 0U && fsync(dir) != 0) rc = COG_ERROR_IO;
+    return rc;
+}
+
+static cog_result_t log_append(int dir, manifest_t *m, uint64_t generation,
+    unsigned char *p, size_t payload_size, size_t snapshot_size)
+{
+    const bool starting = m->first_transaction == 0U;
+    const uint64_t start = starting ? 0U : m->size;
+    const size_t size = payload_size + LOG_HEADER_SIZE;
+    (void)memcpy(p, "COGTXN1\0", 8U);
+    put64(p + 8U, generation); put64(p + 16U, payload_size);
+    put64(p + 24U, checksum(p + LOG_HEADER_SIZE, payload_size));
+    put64(p + 32U, snapshot_size); put64(p + 40U, starting ? 0U : m->checksum);
+    put64(p + 48U, checksum(p, 48U));
+
+    cog_result_t rc = append_synced(dir, TRANSACTIONS, start, p, size);
+    if (rc != COG_OK) return rc;
+
+    if (starting) {
+        m->legacy_generation = m->generation;
+        m->first_transaction = generation;
+    }
+    m->generation = generation;
+    m->last_start = start;
+    m->size = start + size;
+    m->checksum = checksum(p, size);
+    return COG_OK;
+}
+
 static cog_result_t legacy_read(cog_store_t *s, int dir, const char *id,
     cog_store_load_mode_t mode, cog_session_snapshot_t *v, cog_store_load_report_t *report)
 {
@@ -500,24 +694,23 @@ static cog_result_t monotonic(cog_store_t *s, const cog_session_snapshot_t *old,
         now->audit_high_water < old->audit_high_water) return COG_ERROR_INVALID_STATE;
     cog_result_t context_rc = context_monotonic(old, now, recovery);
     if (context_rc != COG_OK) return context_rc;
-    size_t cursor = 0U;
-    for (size_t i = 0U; i < old->node_count; ++i) {
-        while (cursor < now->node_count && now->nodes[cursor].node_id != old->nodes[i].node_id) ++cursor;
-        if (cursor == now->node_count || !node_equal(s, &old->nodes[i], &now->nodes[cursor]))
+    size_t retained = 0U;
+    const bool results_only = recovery || unresolved(old) || indeterminate(now);
+    for (size_t i = 0U; i < now->node_count; ++i) {
+        const cog_node_data_t *n = &now->nodes[i];
+        if (retained < old->node_count && n->node_id == old->nodes[retained].node_id) {
+            if (!node_equal(s, &old->nodes[retained], n)) return COG_ERROR_INVALID_STATE;
+            ++retained;
+        } else if (n->node_id <= old->node_id_high_water || (results_only && !recovery_result(old, now, n, recovery))) {
             return COG_ERROR_INVALID_STATE;
-        ++cursor;
+        }
     }
+    if (retained != old->node_count) return COG_ERROR_INVALID_STATE;
     for (size_t i = 0U; i < now->ledger_count; ++i) {
         const cog_tool_ledger_record_t *l = &now->ledger[i];
         if (ledger_find(old, l->assistant_node_id, l->call_id) == NULL)
             for (size_t k = 0U; k < l->audit_count; ++k)
                 if (l->audit[k].sequence <= old->audit_high_water) return COG_ERROR_INVALID_STATE;
-    }
-    for (size_t i = 0U; i < now->node_count; ++i) {
-        const cog_node_data_t *n = &now->nodes[i];
-        if (node_find(old, n->node_id) == NULL &&
-            (n->node_id <= old->node_id_high_water ||
-            ((recovery || unresolved(old) || indeterminate(now)) && !recovery_result(old, now, n, recovery)))) return COG_ERROR_INVALID_STATE;
     }
     if (recovery && old->ledger_count != now->ledger_count) return COG_ERROR_INVALID_STATE;
     for (size_t i = 0U; i < old->ledger_count; ++i) {
@@ -670,6 +863,13 @@ static bool complete_path(const cog_session_snapshot_t *v)
     }
     return true;
 }
+static uint64_t stream_parent(const cog_session_snapshot_t *v)
+{
+    const cog_node_data_t *node = node_find(v, v->active_node_id);
+    return node != NULL && node->message != NULL && node->message->status == COG_MESSAGE_COMPLETE &&
+        !v->inspection_only && !unresolved(v) && !indeterminate(v) ? node->node_id : 0U;
+}
+
 static cog_result_t file_commit(cog_store_t *s, const cog_session_t *session,
     cog_store_owner_guard_t *guard, bool checkpoint, bool append, const cog_session_node_t *node,
     cog_store_checkpoint_t *out)
@@ -748,7 +948,7 @@ static cog_result_t file_commit(cog_store_t *s, const cog_session_t *session,
         rc = COG_ERROR_INVALID_STATE; goto done;
     }
     size_t n = 0U;
-    rc = cog_store_codec_encode(&v, s->write_buffer + GEN_SIZE, s->capacity - GEN_SIZE, &n);
+    rc = cog_store_codec_measure(&v, s->capacity - GEN_SIZE, &n);
     if (rc != COG_OK) goto done;
     /* Keep room for the pending job even when foreground history keeps growing.
      * V4 stores job output once, and a pre-receipt TOOL message repeats its
@@ -776,19 +976,31 @@ static cog_result_t file_commit(cog_store_t *s, const cog_session_t *session,
             remaining -= message_overhead + id_bytes + 3U * text_max;
         }
     }
-    rc = next_generation(dir, m.generation, &m.generation);
+    uint64_t generation;
+    if (m.first_transaction == 0U) {
+        rc = next_generation(dir, m.generation, &generation);
+        if (rc != COG_OK) goto done;
+    } else {
+        if (m.generation == UINT64_MAX) { rc = COG_ERROR_LIMIT; goto done; }
+        generation = m.generation + 1U;
+    }
+    size_t delta_size = 0U;
+    rc = cog_store_log_encode(&v, m.first_transaction == 0U ? NULL : &old,
+        s->write_buffer + LOG_HEADER_SIZE, s->wire_capacity - LOG_HEADER_SIZE, &delta_size);
     if (rc != COG_OK) goto done;
-    unsigned char *p = s->write_buffer;
-    (void)memcpy(p, "COGGEN2\0", 8U); put64(p + 8U, m.generation); put64(p + 16U, (uint64_t)n);
-    put64(p + 24U, checksum(p + GEN_SIZE, n)); put64(p + 32U, checksum(p, 32U));
-    m.size = (uint64_t)(n + GEN_SIZE); m.checksum = checksum(p, n + GEN_SIZE);
-    char name[64]; generation_name(name, sizeof(name), m.generation);
+    if (m.draft_size != 0U && (v.active_node_id != m.draft_parent ||
+        v.selected_context_binding_id != old.selected_context_binding_id)) {
+        m.draft_parent = 0U; m.draft_size = 0U; m.draft_checksum = 0U;
+    }
+    rc = log_append(dir, &m, generation, s->write_buffer, delta_size, n + GEN_SIZE);
+    if (rc != COG_OK) goto done;
     bool published;
-    rc = publish_file(dir, ".generation.tmp", name, p, n + GEN_SIZE, NULL, 0U, true, &published);
-    if (rc != COG_OK) goto done;
     rc = manifest_publish(dir, &m, &published);
     if (published) cog_session_mark_committed(session);
-    if (guard != NULL && (published || rc == COG_OK)) guard->blocked = rc != COG_OK || indeterminate(&v);
+    if (guard != NULL && published) {
+        guard->blocked = rc != COG_OK || indeterminate(&v);
+        guard->stream_parent = stream_parent(&v);
+    }
     if (rc == COG_OK && out != NULL) out->generation = m.generation;
  done:
     if (admission_domain >= 0) (void)close(admission_domain);
@@ -826,8 +1038,12 @@ static cog_result_t file_load_common(cog_store_t *s, const char *id, uint64_t ex
     cog_result_t rc = manifest_read(dir, &m);
     if (rc == COG_OK && (exact != 0U || m.generation != 0U)) {
         uint64_t g = exact != 0U ? exact : m.generation;
-        rc = generation_read(s, dir, g, g == m.generation ? &m : NULL, &v);
-        if (rc == COG_OK) r.source_version = (uint32_t)(s->read_buffer[GEN_SIZE + 7U] - '0');
+        rc = generation_read(s, dir, g, &m, &v);
+        if (rc == COG_OK)
+            r.source_version = m.first_transaction != 0U && g >= m.first_transaction ?
+                (v.tool_job_count != 0U ? COG_STORE_FORMAT_V4 :
+                (context_history(&v) ? COG_STORE_FORMAT_V3 : COG_STORE_FORMAT_V2)) :
+                (uint32_t)(s->read_buffer[GEN_SIZE + 7U] - '0');
         r.checkpoint_generation = g;
     } else if (rc == COG_OK) rc = legacy_read(s, dir, id, mode, &v, &r);
     (void)close(dir);
@@ -972,13 +1188,17 @@ static cog_result_t file_acquire_common(cog_store_t *s, const char *id, cog_stor
     manifest_t m;
     rc = manifest_read(dir, &m);
     bool uncertain = false;
+    uint64_t parent = 0U;
     if (rc == COG_OK && (!same_owner(m.owner, expected) || expected.epoch == 0U)) rc = COG_ERROR_INVALID_STATE;
     if (rc == COG_OK && m.generation != 0U) {
         cog_session_snapshot_t v;
         rc = generation_read(s, dir, m.generation, &m, &v);
         if (rc == COG_OK) rc = validate(&v, id);
         if (rc == COG_OK && v.inspection_only) rc = COG_ERROR_UNSUPPORTED;
-        if (rc == COG_OK) uncertain = uncertainty(&v);
+        if (rc == COG_OK) {
+            uncertain = uncertainty(&v);
+            parent = stream_parent(&v);
+        }
     } else if (rc == COG_OK) {
         cog_store_legacy_files_t files;
         rc = cog_store_file_legacy_probe(dir, &files);
@@ -992,6 +1212,7 @@ static cog_result_t file_acquire_common(cog_store_t *s, const char *id, cog_stor
         if (g == NULL) rc = COG_ERROR_NOMEM;
         else {
             g->store = s; g->fd = lock; g->owner = expected; g->recovery = recovery;
+            g->stream_parent = parent;
             (void)memcpy(g->id, id, strlen(id) + 1U);
             g->next = s->guards; s->guards = g; *out = g;
         }
@@ -1147,6 +1368,7 @@ cog_result_t cog_store_new(cog_store_t **out, const cog_store_config_t *config)
         return COG_ERROR_UNSUPPORTED;
     size_t capacity = c.max_record_bytes == 0U ? STORE_CAP : c.max_record_bytes;
     if (capacity <= GEN_SIZE) return COG_ERROR_INVALID_ARG;
+    if (v == &cog_store_file_backend && capacity > (SIZE_MAX - 256U) / 2U) return COG_ERROR_LIMIT;
     cog_store_t *s = calloc(1U, sizeof(*s));
     if (s == NULL) return COG_ERROR_NOMEM;
     s->backend = v; s->auto_save = c.auto_save; s->require_owner = c.require_owner;
@@ -1154,8 +1376,13 @@ cog_result_t cog_store_new(cog_store_t **out, const cog_store_config_t *config)
     s->context = c.backend_context;
     if (v == &cog_store_file_backend || v == &cog_store_null_backend) s->context = s;
     if (v == &cog_store_file_backend) {
+        /* A delta carries row ordinals, lengths and framing in addition to
+         * the existing per-snapshot budget. Even the smallest row fits the
+         * extra per-row overhead in this bounded reservation. */
+        s->wire_capacity = 2U * capacity + 256U;
         s->base = strdup(c.base_dir == NULL ? "." : c.base_dir);
-        s->write_buffer = malloc(capacity); s->read_buffer = malloc(capacity); s->scratch = malloc(capacity); s->compare_buffer = malloc(capacity);
+        s->write_buffer = malloc(s->wire_capacity); s->read_buffer = malloc(s->wire_capacity);
+        s->scratch = malloc(capacity); s->compare_buffer = malloc(capacity);
         if (s->base == NULL || s->write_buffer == NULL || s->read_buffer == NULL || s->scratch == NULL || s->compare_buffer == NULL) {
             cog_store_free(s); return COG_ERROR_NOMEM;
         }
@@ -1348,4 +1575,84 @@ cog_result_t cog_store_owner_release(cog_store_owner_guard_t *g)
     cog_store_owner_guard_t **p = &s->guards;
     while (*p != NULL && *p != g) p = &(*p)->next;
     assert(*p == g); *p = g->next; free(g); return rc;
+}
+
+bool cog_store_stream_drafts(const cog_store_t *s)
+{ return s != NULL && s->require_owner && s->backend == &cog_store_file_backend; }
+
+static cog_result_t stream_open(cog_store_owner_guard_t *g, manifest_t *m, int *dir)
+{
+    if (!cog_store_stream_drafts(g->store)) return COG_ERROR_UNSUPPORTED;
+    if (g->recovery || g->blocked || find_guard(g->store, g->id) != g) return COG_ERROR_INVALID_STATE;
+    int fd = session_dir(g->store, g->id);
+    if (fd < 0) return COG_ERROR_IO;
+    cog_result_t rc = manifest_read(fd, m);
+    if (rc == COG_OK && !same_owner(m->owner, g->owner)) rc = COG_ERROR_INVALID_STATE;
+    if (rc != COG_OK) (void)close(fd);
+    else *dir = fd;
+    return rc;
+}
+
+cog_result_t cog_store_stream_append(cog_store_owner_guard_t *g, uint64_t parent,
+    size_t offset, const char *text, size_t length)
+{
+    if (g == NULL || text == NULL) return COG_ERROR_NULL_PTR;
+    if (length == 0U || parent == 0U) return COG_ERROR_INVALID_ARG;
+    if (offset > g->store->capacity || length > g->store->capacity - offset) return COG_ERROR_LIMIT;
+    const cog_message_t span = {.role = COG_MESSAGE_ROLE_ASSISTANT, .content = text, .content_len = length};
+    cog_result_t rc = cog_message_validate(&span);
+    if (rc != COG_OK) return rc;
+    manifest_t m;
+    int dir;
+    rc = stream_open(g, &m, &dir);
+    if (rc != COG_OK) return rc;
+    if (m.first_transaction == 0U || parent != g->stream_parent || offset != m.draft_size ||
+        (offset != 0U && parent != m.draft_parent)) rc = COG_ERROR_INVALID_STATE;
+    const unsigned char *p = (const unsigned char *)text;
+    if (rc == COG_OK) rc = append_synced(dir, STREAM_DRAFT, m.draft_size, p, length);
+    if (rc == COG_OK) {
+        m.draft_parent = parent;
+        m.draft_size += length;
+        m.draft_checksum = offset == 0U ? checksum(p, length) : checksum_append(m.draft_checksum, p, length);
+        bool published;
+        rc = manifest_publish(dir, &m, &published);
+        if (published && rc != COG_OK) g->blocked = true;
+    }
+    (void)close(dir);
+    return rc;
+}
+
+cog_result_t cog_store_stream_read(cog_store_owner_guard_t *g, uint64_t parent,
+    char *text, size_t capacity, size_t *length)
+{
+    if (g == NULL || text == NULL || length == NULL) return COG_ERROR_NULL_PTR;
+    manifest_t m;
+    int dir;
+    cog_result_t rc = stream_open(g, &m, &dir);
+    if (rc != COG_OK) return rc;
+    if (m.draft_size == 0U) rc = COG_ERROR_NOT_FOUND;
+    else if (parent != g->stream_parent || parent != m.draft_parent) rc = COG_ERROR_INVALID_STATE;
+    else if (m.draft_size >= capacity || m.draft_size > g->store->capacity) rc = COG_ERROR_LIMIT;
+    if (rc == COG_OK) {
+        int fd = openat(dir, STREAM_DRAFT, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+        const size_t size = (size_t)m.draft_size;
+        unsigned char *buffer = g->store->read_buffer;
+        struct stat st;
+        if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) rc = COG_ERROR_IO;
+        else rc = log_read_bytes(&fd, 0U, buffer, size);
+        if (fd >= 0) (void)close(fd);
+        if (rc == COG_OK && checksum(buffer, size) != m.draft_checksum) rc = COG_ERROR_IO;
+        if (rc == COG_OK) {
+            const cog_message_t span = {.role = COG_MESSAGE_ROLE_ASSISTANT,
+                .content = (const char *)buffer, .content_len = size};
+            if (cog_message_validate(&span) != COG_OK) rc = COG_ERROR_PROTOCOL;
+            else {
+                (void)memcpy(text, buffer, size);
+                text[size] = '\0';
+                *length = size;
+            }
+        }
+    }
+    (void)close(dir);
+    return rc;
 }

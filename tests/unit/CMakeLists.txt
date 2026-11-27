@@ -101,7 +101,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         -fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-strdup)
 endif()
 target_link_options(test_store_fencing PRIVATE
-    -Wl,--wrap=fsync,--wrap=renameat,--wrap=linkat,--wrap=write,--wrap=unlinkat
+    -Wl,--wrap=fsync,--wrap=renameat,--wrap=ftruncate,--wrap=write,--wrap=unlinkat
     -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup)
 target_include_directories(test_store_legacy_admission PRIVATE
     ${PROJECT_SOURCE_DIR}/libraries/cog-core/src)

@@ -1,4 +1,5 @@
 /** @file test_session_codec.c @brief Explicit persistence wire boundary tests. */
+#define _POSIX_C_SOURCE 200809L
 #include "session_store_codec.h"
 #include "session_internal.h"
 #include <stdint.h>
@@ -6,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define CHECK(expr) do { if (!(expr)) { \
     (void)fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); abort(); \
@@ -116,6 +119,80 @@ static void test_unsafe_branch_wire(void)
     cog_session_free(s);
 }
 
+static uint64_t fixture_checksum(const unsigned char *p, size_t n)
+{
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (size_t i = 0U; i < n; ++i) hash = (hash ^ p[i]) * UINT64_C(1099511628211);
+    return hash;
+}
+
+static void fixture_u64(unsigned char *p, uint64_t value)
+{
+    for (unsigned int i = 0U; i < 8U; ++i) p[i] = (unsigned char)(value >> (i * 8U));
+}
+
+static void write_fixture(const char *path, const unsigned char *p, size_t n)
+{
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL && fwrite(p, 1U, n, f) == n && fclose(f) == 0);
+}
+
+static void test_snapshot_to_journal(void)
+{
+    char base[] = "/tmp/cog-codec-upgrade-XXXXXX";
+    CHECK(mkdtemp(base) != NULL);
+    char dir[256], manifest[256], generation[256], journal[256], anchor[256], domain[256];
+    CHECK(snprintf(dir, sizeof(dir), "%s/upgrade", base) > 0 && mkdir(dir, 0700) == 0);
+    CHECK(snprintf(manifest, sizeof(manifest), "%s/manifest.bin", dir) > 0);
+    CHECK(snprintf(generation, sizeof(generation), "%s/generation-00000000000000000007.bin", dir) > 0);
+    CHECK(snprintf(journal, sizeof(journal), "%s/transactions.bin", dir) > 0);
+    CHECK(snprintf(anchor, sizeof(anchor), "%s/.owner.lock", dir) > 0);
+    CHECK(snprintf(domain, sizeof(domain), "%s/.cog-domain.lock", base) > 0);
+    cog_session_t *s = NULL, *loaded = NULL;
+    CHECK(cog_session_new(&s, &(cog_session_config_t){.id="upgrade",.max_nodes=4U,
+        .max_payload_bytes=8192U}) == COG_OK);
+    const unsigned char signature[] = {0U, 255U, 42U};
+    const cog_message_opaque_t opaque = {"fixture", "v1", signature, sizeof(signature)};
+    const cog_message_t reply = {.role=COG_MESSAGE_ROLE_ASSISTANT,.content="before",.content_len=6U,
+        .opaque=&opaque,.opaque_count=1U};
+    CHECK(cog_session_append(s, &reply, NULL) == COG_OK);
+    cog_session_snapshot_t v;
+    CHECK(cog_session_snapshot_view(s, &v) == COG_OK);
+
+    unsigned char data[8192] = "COGGEN2";
+    size_t size = 0U;
+    CHECK(cog_store_codec_encode(&v, data + 40U, sizeof(data) - 40U, &size) == COG_OK);
+    fixture_u64(data + 8U, 7U); fixture_u64(data + 16U, size);
+    fixture_u64(data + 24U, fixture_checksum(data + 40U, size));
+    fixture_u64(data + 32U, fixture_checksum(data, 32U));
+    write_fixture(generation, data, size + 40U);
+    unsigned char m[64] = "COGMAN2";
+    fixture_u64(m + 8U, 2U); fixture_u64(m + 16U, 7U); fixture_u64(m + 24U, size + 40U);
+    fixture_u64(m + 32U, fixture_checksum(data, size + 40U));
+    fixture_u64(m + 56U, fixture_checksum(m, 56U));
+    write_fixture(manifest, m, sizeof(m));
+
+    cog_store_t *store = NULL;
+    CHECK(cog_store_new(&store, &(cog_store_config_t){.base_dir=base,.max_record_bytes=8192U}) == COG_OK);
+    cog_store_load_report_t report;
+    CHECK(cog_store_load_ex(store,"upgrade",COG_STORE_LOAD_REPLAY,&loaded,&report) == COG_OK);
+    CHECK(report.checkpoint_generation == 7U && access(journal,F_OK) != 0);
+    cog_session_free(loaded);
+    const cog_message_t prompt = {.role=COG_MESSAGE_ROLE_USER,.content="after",.content_len=5U};
+    CHECK(cog_session_append(s, &prompt, NULL) == COG_OK && cog_store_save(store,s) == COG_OK);
+    CHECK(cog_store_load_ex(store,"upgrade",COG_STORE_LOAD_REPLAY,&loaded,&report) == COG_OK);
+    CHECK(report.checkpoint_generation == 8U && cog_session_snapshot_view(loaded,&v) == COG_OK &&
+        v.node_count == 2U && v.nodes[0].message->opaque[0].size == sizeof(signature) &&
+        memcmp(v.nodes[0].message->opaque[0].data,signature,sizeof(signature)) == 0);
+    cog_session_free(loaded);
+    CHECK(cog_store_checkpoint_load(store,"upgrade",(cog_store_checkpoint_t){7U},
+        COG_STORE_LOAD_REPLAY,&loaded,&report) == COG_OK);
+    CHECK(cog_session_snapshot_view(loaded,&v) == COG_OK && v.node_count == 1U);
+    cog_session_free(s); cog_session_free(loaded); cog_store_free(store);
+    CHECK(unlink(generation) == 0 && unlink(manifest) == 0 && unlink(journal) == 0 &&
+        unlink(anchor) == 0 && unlink(domain) == 0 && rmdir(dir) == 0 && rmdir(base) == 0);
+}
+
 static const char metadata[] = "{\"version\":1,\"id\":\"bGVnYWN5\",\"parent_id\":null,\"max_nodes\":4,\"node_count\":1,\"next_node_id\":11,\"active_node_id\":10}";
 static const char record[] = "{\"node_id\":10,\"parent_id\":0,\"role\":1,\"content\":\"aGVsbG8=\",\"tool_name\":null,\"tool_args\":null,\"tool_result\":null,\"raw_request\":null,\"raw_response\":null,\"chunk_count\":0,\"timing\":{\"request_sent_ms\":0,\"first_token_ms\":0,\"last_token_ms\":0,\"duration_ms\":0,\"ttft_ms\":0,\"tokens_per_second\":0},\"cost\":{\"input_tokens\":0,\"output_tokens\":0,\"cost_per_input_token\":0,\"cost_per_output_token\":0,\"total_cost\":0},\"model\":null,\"provider\":null}\n";
 static void replace(char *out, size_t capacity, const char *input, const char *from, const char *to)
@@ -195,5 +272,6 @@ static void test_v1(void)
 }
 int main(void)
 {
-    test_v2(); test_v1(); test_unsafe_branch_wire(); puts("bounded session wire codec contracts passed"); return 0;
+    test_v2(); test_v1(); test_unsafe_branch_wire(); test_snapshot_to_journal();
+    puts("bounded session wire codec contracts passed"); return 0;
 }

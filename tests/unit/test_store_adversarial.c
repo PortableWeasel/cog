@@ -138,9 +138,12 @@ static void proposed_denial(const char *base)
 static void corruption(const char *base)
 {
     cog_store_t *st=store(base,false);cog_session_t *s=session("corrupt"),*out=NULL;
-    CHECK(cog_store_save(st,s)==COG_OK);append_user(s);CHECK(cog_store_save(st,s)==COG_OK);
-    char p[1024];CHECK(snprintf(p,sizeof(p),"%s/corrupt/generation-%020u.bin",base,2U)>0);
-    int fd=open(p,O_WRONLY);CHECK(fd>=0);unsigned char x=0U;CHECK(pwrite(fd,&x,1U,60)==1);CHECK(close(fd)==0);
+    CHECK(cog_store_save(st,s)==COG_OK);
+    char p[1024];CHECK(snprintf(p,sizeof(p),"%s/corrupt/transactions.bin",base)>0);
+    struct stat prefix;CHECK(stat(p,&prefix)==0);
+    append_user(s);CHECK(cog_store_save(st,s)==COG_OK);
+    int fd=open(p,O_WRONLY);CHECK(fd>=0);
+    unsigned char x=0U;CHECK(pwrite(fd,&x,1U,prefix.st_size)==1);CHECK(close(fd)==0);
     cog_store_load_report_t r={.source_version=999U};
     CHECK(cog_store_load_ex(st,"corrupt",COG_STORE_LOAD_REPLAY,&out,&r)==COG_ERROR_IO && out==NULL && r.source_version==999U);
     cog_store_owner_t owner={99U,88U};cog_store_checkpoint_t cp={77U};
@@ -149,8 +152,30 @@ static void corruption(const char *base)
     CHECK(cog_store_checkpoint_load(st,"corrupt",(cog_store_checkpoint_t){1U},COG_STORE_LOAD_REPLAY,&out,&r)==COG_OK);
     CHECK(cog_session_is_empty(out));cog_session_free(out);cog_session_free(s);cog_store_free(st);
 }
+static void reordered_ledger(const char *base)
+{
+    cog_store_t *st = store(base,false);
+    cog_session_t *s = session("reordered"), *changed = NULL, *loaded = NULL;
+    const cog_message_tool_call_t calls[] = {{"first","tool","{}",2U},{"second","tool","{}",2U}};
+    const cog_message_t assistant = {.role=COG_MESSAGE_ROLE_ASSISTANT,.tool_calls=calls,.tool_call_count=2U};
+    CHECK(cog_session_append(s,&assistant,NULL) == COG_OK && cog_store_save(st,s) == COG_OK);
+    cog_session_snapshot_t view;
+    CHECK(cog_session_snapshot_view(s,&view) == COG_OK && view.ledger_count == 2U);
+    const cog_tool_ledger_record_t reordered[] = {view.ledger[1],view.ledger[0]};
+    view.ledger = reordered;
+    CHECK(cog_session_restore(&changed,NULL,&view) == COG_OK && cog_store_save(st,changed) == COG_OK);
+    CHECK(cog_store_load(st,"reordered",&loaded) == COG_OK && cog_session_snapshot_view(loaded,&view) == COG_OK);
+    CHECK(strcmp(view.ledger[0].call_id,"second") == 0 && strcmp(view.ledger[1].call_id,"first") == 0);
+    cog_session_free(loaded);
+    cog_store_load_report_t report;
+    CHECK(cog_store_checkpoint_load(st,"reordered",(cog_store_checkpoint_t){1U},
+        COG_STORE_LOAD_REPLAY,&loaded,&report) == COG_OK);
+    CHECK(cog_session_snapshot_view(loaded,&view) == COG_OK && strcmp(view.ledger[0].call_id,"first") == 0);
+    cog_session_free(loaded);cog_session_free(changed);cog_session_free(s);cog_store_free(st);
+}
 int main(void)
 {
     char base[]="/tmp/cog-store-adversarial-XXXXXX";CHECK(mkdtemp(base)!=NULL);
-    ownership(base);recovery(base);proposed_denial(base);corruption(base);cleanup(base);(void)puts("test_store_adversarial: ok");return 0;
+    ownership(base);recovery(base);proposed_denial(base);corruption(base);reordered_ledger(base);
+    cleanup(base);(void)puts("test_store_adversarial: ok");return 0;
 }

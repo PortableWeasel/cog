@@ -23,6 +23,9 @@ typedef struct cog_store_codec_workspace {
  */
 cog_result_t cog_store_codec_encode(const cog_session_snapshot_t *snapshot,
     unsigned char *output, size_t capacity, size_t *out_size);
+/** Measure the same logical snapshot budget without copying its payload. */
+cog_result_t cog_store_codec_measure(const cog_session_snapshot_t *snapshot,
+    size_t capacity, size_t *out_size);
 
 /** Strict binary decode into caller-reserved scratch. No STARTED normalization:
  * return the exact committed snapshot for monotonic-diff checks. For public load,
@@ -33,6 +36,42 @@ cog_result_t cog_store_codec_encode(const cog_session_snapshot_t *snapshot,
  */
 cog_result_t cog_store_codec_decode(const unsigned char *input, size_t size,
     cog_store_codec_workspace_t *workspace, cog_session_snapshot_t *snapshot);
+
+/** Bounded journal replay. The index holds wire ranges selected by the
+ * transactions, in snapshot order. No per-generation allocation is needed. */
+typedef struct cog_store_log_span {
+    uint64_t offset;
+    size_t size;
+} cog_store_log_span_t;
+
+typedef struct cog_store_log_index {
+    cog_session_snapshot_t layout;
+    cog_store_log_span_t identity;
+    cog_store_log_span_t *nodes, *ledger, *contexts, *bindings, *jobs, *prior_ledger;
+    size_t node_count, ledger_count, context_count, binding_count, job_count;
+} cog_store_log_index_t;
+
+typedef cog_result_t (*cog_store_log_read_fn)(void *context, uint64_t offset,
+    unsigned char *output, size_t size);
+
+/** Encode a transaction. A NULL previous snapshot starts the journal with a
+ * baseline. Otherwise inputs have already passed the locked monotonic check. */
+cog_result_t cog_store_log_encode(const cog_session_snapshot_t *snapshot,
+    const cog_session_snapshot_t *previous, unsigned char *output, size_t capacity,
+    size_t *out_size);
+
+/** Reserve table space from the target transaction's fixed layout. */
+cog_result_t cog_store_log_index_init(cog_store_log_index_t *index,
+    const unsigned char *input, size_t size, cog_store_codec_workspace_t *workspace);
+
+/** Apply one checksummed transaction at its absolute payload offset. */
+cog_result_t cog_store_log_index_apply(cog_store_log_index_t *index,
+    const unsigned char *input, size_t size, uint64_t offset);
+
+/** Materialize selected records exactly once into caller-reserved buffers. */
+cog_result_t cog_store_log_materialize(const cog_store_log_index_t *index,
+    cog_store_log_read_fn read, void *context, cog_store_codec_workspace_t *payload,
+    cog_store_codec_workspace_t *descriptors, cog_session_snapshot_t *out);
 
 /** Strict v1 meta.json/nodes.jsonl migration into public snapshot scratch.
  * Requires exactly metadata.node_count validated complete records. Optional tail

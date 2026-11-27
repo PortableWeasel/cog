@@ -70,11 +70,14 @@ cog_result_t cli_runtime_initial_preflight(cog_cli_app_t *app) {
     if(r->config.instruction_mode==COG_RUNTIME_INSTRUCTIONS_ADOPT_LEGACY)
       rc=cog_session_copy_history(app->session,NULL,app->history,CLI_NODES,&count);
     else {
-      for(cog_session_node_t *node=cog_session_active(app->session);node!=NULL;node=cog_node_parent(node))
+      const cog_session_node_t *leaf=cog_session_active(app->session);
+      /* Fresh input after an interrupted reply branches from this parent. */
+      if(leaf!=NULL && app->continuation_required)leaf=cog_node_parent(leaf);
+      for(const cog_session_node_t *node=leaf;node!=NULL;node=cog_node_parent(node))
         if(++count>CLI_NODES){rc=COG_ERROR_LIMIT;break;}
       if(rc==COG_OK) {
         size_t at=count;
-        for(cog_session_node_t *node=cog_session_active(app->session);node!=NULL;node=cog_node_parent(node))
+        for(const cog_session_node_t *node=leaf;node!=NULL;node=cog_node_parent(node))
           app->history[--at]=*cog_node_data(node)->message;
         for(size_t i=0U;i<count;i++) {
           const cog_message_t *m=&app->history[i];

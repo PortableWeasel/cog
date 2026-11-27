@@ -13,6 +13,7 @@
 static void reset_turn(cog_cli_app_t *app)
 {
     app->text_len = 0U; app->text[0] = '\0';
+    app->stream_flush_at = 0U; app->stream_flushed = 0U;
     app->opaque_count = 0U; app->opaque_used = 0U;
     app->call_count = 0U; app->tool_index = 0U;
     app->sequence = 0U; app->delta_ready = false; app->assistant = NULL;
@@ -217,6 +218,9 @@ static cog_result_t accept_delta(cog_cli_app_t *app, cog_state_t *next)
         if (d->data_len > app->opts.max_context_bytes - app->text_len) return COG_ERROR_LIMIT;
         if (d->data_len != 0U) memcpy(app->text + app->text_len, d->data, d->data_len);
         app->text_len += d->data_len; app->text[app->text_len] = '\0';
+        if (d->data_len != 0U && app->stream_flush_at == 0U && cog_store_stream_drafts(app->store))
+            app->stream_flush_at = app->now > UINT64_MAX - COG_RUNTIME_STREAM_FLUSH_MS ?
+                UINT64_MAX : app->now + COG_RUNTIME_STREAM_FLUSH_MS;
         app->display_sequence++;
         if (app->headless == NULL && app->frontend != NULL && app->frontend->text != NULL &&
             app->frontend->text(app,d->data,d->data_len) != COG_OK) return COG_ERROR_IO;
@@ -445,6 +449,23 @@ cog_result_t cli_read_signal(cog_cli_app_t *app)
     } else if (n < 0 && errno != EAGAIN && errno != EINTR) return COG_ERROR_IO;
     return COG_OK;
 }
+static cog_result_t flush_stream(cog_cli_app_t *app, uint64_t now, uint64_t *deadline)
+{
+    if (!app->provider_active || app->stream_flush_at == 0U) return COG_OK;
+    if (now < app->stream_flush_at) {
+        if (app->stream_flush_at < *deadline) *deadline = app->stream_flush_at;
+        return COG_OK;
+    }
+    const cog_session_node_t *parent = cog_session_active(app->session);
+    if (parent == NULL) return COG_ERROR_INVALID_STATE;
+    cog_result_t rc = cog_store_stream_append(app->guard, cog_node_data(parent)->node_id,
+        app->stream_flushed, app->text + app->stream_flushed, app->text_len - app->stream_flushed);
+    if (rc == COG_OK) app->stream_flushed = app->text_len;
+    else app->deferred_error = rc;
+    app->stream_flush_at = 0U;
+    return rc;
+}
+
 cog_result_t cog_cli_service(void *arg, uint64_t now, uint64_t *deadline)
 {
     cog_cli_app_t *app = arg;
@@ -461,6 +482,8 @@ cog_result_t cog_cli_service(void *arg, uint64_t now, uint64_t *deadline)
     if (rc != COG_OK) return rc;
     rc = cog_cli_reload_activate(app);
     if (rc != COG_OK && rc != COG_ERROR_AGAIN) return rc;
+    rc = flush_stream(app, now, deadline);
+    if (rc != COG_OK) return rc;
     if (app->active && (now - app->started_at >= app->opts.max_turn_ms ||
         (app->headless != NULL && app->headless->absolute_deadline_ms != 0U &&
          now >= app->headless->absolute_deadline_ms)) && !app->cancelling) {

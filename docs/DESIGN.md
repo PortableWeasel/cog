@@ -704,7 +704,15 @@ creates the divergent child. Incomplete or unresolved work cannot be forked.
 
 The store uses static backend dispatch, explicit backend-context ownership,
 versioned records, immutable checkpoints, exact owner/epoch compare-and-swap
-and normal/recovery guards. Custom backend contexts outlive all guards and
+and normal/recovery guards. The file backend appends transaction deltas to a
+per-session journal. A manifest publishes the committed prefix and its owner.
+Each message is written once to the journal, with tool/job state changes
+committed alongside their results. Older snapshot files retain their tokens
+after the first journal save. The runtime syncs newly accepted assistant text
+to a guarded draft after one second, including during a provider stall. Resume
+commits a surviving draft as an incomplete node before fresh input. Exact
+checkpoints and provider requests use the committed session tree.
+Custom backend contexts outlive all guards and
 `cog_store_free`; generic free does not destroy them. The
 [store header](../libraries/cog-core/include/cog/session_store.h) and
 [store contract](../libraries/cog-core/contracts/session_store/CONTRACT.md)

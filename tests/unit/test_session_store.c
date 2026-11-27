@@ -1,4 +1,4 @@
-/** @file test_session_store.c @brief Public v2 store and legacy migration contracts. */
+/** @file test_session_store.c @brief Public journal and legacy migration contracts. */
 #define _POSIX_C_SOURCE 200809L
 #include <cog/session_store.h>
 #include <dirent.h>
@@ -110,6 +110,56 @@ static void limits(const char *base)
     CHECK(cog_store_new(&st,&c) == COG_ERROR_UNSUPPORTED && st == NULL);
     cog_session_free(s); cog_session_free(t);
 }
+static void journal_growth(const char *base)
+{
+    const size_t budget = 65536U;
+    cog_store_t *store = NULL;
+    cog_session_t *s = NULL, *loaded = NULL;
+    CHECK(cog_store_new(&store, &(cog_store_config_t){.base_dir=base,.max_record_bytes=budget}) == COG_OK);
+    CHECK(cog_session_new(&s, &(cog_session_config_t){.id="journal",.max_nodes=80U,
+        .max_payload_bytes=budget}) == COG_OK);
+    cog_session_node_t *root = add(s,"root");
+    cog_session_node_t *left = add(s,"left");
+    const cog_message_t right = {.role=COG_MESSAGE_ROLE_USER,.content="right",.content_len=5U};
+    CHECK(cog_session_add_message(s,root,&right,NULL) == COG_OK);
+    CHECK(cog_store_save(store,s) == COG_OK);
+
+    char path[1024];
+    CHECK(snprintf(path,sizeof(path),"%s/journal/transactions.bin",base) > 0);
+    struct stat first, current;
+    CHECK(stat(path,&first) == 0);
+    char text[256];
+    memset(text,'x',sizeof(text)-1U); text[sizeof(text)-1U]='\0';
+    const cog_message_t message = {.role=COG_MESSAGE_ROLE_USER,.content=text,.content_len=sizeof(text)-1U};
+    cog_session_node_t *new_node = NULL;
+    CHECK(cog_session_add_message(s,left,&message,&new_node) == COG_OK);
+    CHECK(cog_store_append(store,s,new_node) == COG_OK);
+    CHECK(stat(path,&current) == 0);
+    const off_t record_size = current.st_size-first.st_size;
+    CHECK(record_size > 0 && record_size < 1024);
+    for (off_t i=2; i<=64; ++i) {
+        CHECK(cog_store_append(store,s,add(s,text)) == COG_OK);
+        CHECK(stat(path,&current) == 0 && current.st_size == first.st_size+i*record_size);
+    }
+    for (size_t i=0U; i<256U; ++i) CHECK(cog_store_save(store,s) == COG_OK);
+    CHECK(stat(path,&current) == 0 && current.st_ino == first.st_ino &&
+        current.st_size > (off_t)budget);
+    cog_store_free(store);
+    CHECK(cog_store_new(&store, &(cog_store_config_t){.base_dir=base,.max_record_bytes=budget}) == COG_OK);
+    cog_store_load_report_t report;
+    CHECK(cog_store_checkpoint_load(store,"journal",(cog_store_checkpoint_t){1U},
+        COG_STORE_LOAD_REPLAY,&loaded,&report) == COG_OK);
+    cog_session_snapshot_t view;
+    CHECK(cog_session_snapshot_view(loaded,&view) == COG_OK && view.node_count == 3U &&
+        strcmp(view.nodes[2].content,"right") == 0);
+    cog_session_free(loaded);
+    CHECK(cog_store_load_ex(store,"journal",COG_STORE_LOAD_REPLAY,&loaded,&report) == COG_OK);
+    CHECK(report.checkpoint_generation == 321U);
+    CHECK(cog_session_snapshot_view(loaded,&view) == COG_OK && view.node_count == 67U &&
+        view.nodes[2].parent_id == cog_node_data(left)->node_id &&
+        strcmp(view.nodes[66].content,"right") == 0);
+    cog_session_free(loaded); cog_session_free(s); cog_store_free(store);
+}
 static void structured(const char *base)
 {
     cog_store_t *st=NULL; CHECK(cog_store_new(&st,&(cog_store_config_t){.base_dir=base}) == COG_OK);
@@ -209,6 +259,7 @@ int main(void)
 {
     char a[]="/tmp/cog-store-v2-XXXXXX",b[]="/tmp/cog-store-limit-XXXXXX",c[]="/tmp/cog-store-structured-XXXXXX";
     CHECK(mkdtemp(a)!=NULL && mkdtemp(b)!=NULL && mkdtemp(c)!=NULL);
-    basics(a);limits(b);structured(c);legacy(a);custom_backend();sparse_committed(a,false);sparse_committed(a,true);
+    basics(a);limits(b);structured(c);legacy(a);journal_growth(c);
+    custom_backend();sparse_committed(a,false);sparse_committed(a,true);
     remove_tree(a);remove_tree(b);remove_tree(c);(void)puts("test_session_store: ok");return 0;
 }

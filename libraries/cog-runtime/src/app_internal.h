@@ -103,9 +103,11 @@ struct cog_cli_app {
     cog_result_t deferred_error;
     cog_toolkit_policy_decision_t policy_decision;
     uint64_t now, started_at, retry_at, sequence, display_sequence, generation, request_serial;
+    uint64_t stream_flush_at;
     uint32_t retries, rounds;
     char *text, *opaque_storage, *delta_storage, *result_storage, *tools_json;
     size_t text_len, opaque_used, opaque_count, call_count, tool_index;
+    size_t stream_flushed;
     size_t delta_capacity, result_capacity, tools_json_len, tools_json_capacity;
     cog_provider_delta_t delta;
     cog_usage_t usage;

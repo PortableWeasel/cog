@@ -40,6 +40,12 @@ typedef struct cog_runtime_instruction_change cog_runtime_instruction_change_t;
 typedef enum cog_runtime_mode {
     COG_RUNTIME_NEW = 0, COG_RUNTIME_RESUME, COG_RUNTIME_RECOVER, COG_RUNTIME_INSPECT
 } cog_runtime_mode_t;
+
+/** @brief Monotonic interval for syncing pending visible text with the owned
+ * file store while the runtime is serviced. A durable RESUME promotes any
+ * surviving draft to an INCOMPLETE assistant node before input admission.
+ * The ordinary continuation rules keep this node out of provider input. */
+#define COG_RUNTIME_STREAM_FLUSH_MS 1000U
 /** @brief Explicit instruction compatibility policy; never inferred from files. */
 typedef enum cog_runtime_instruction_mode {
     COG_RUNTIME_INSTRUCTIONS_DISABLED = 0, /**< Legacy context-free execution;

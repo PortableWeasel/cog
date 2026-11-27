@@ -94,6 +94,22 @@ static cog_result_t save_empty(cog_cli_app_t *app)
     if (rc == COG_ERROR_INDETERMINATE) app->recovery = true;
     return rc;
 }
+static cog_result_t recover_stream(cog_cli_app_t *app)
+{
+    const cog_session_node_t *parent = cog_session_active(app->session);
+    if (parent == NULL || !cog_store_stream_drafts(app->store)) return COG_OK;
+    size_t length;
+    cog_result_t rc = cog_store_stream_read(app->guard, cog_node_data(parent)->node_id,
+        app->text, app->opts.max_context_bytes + 1U, &length);
+    if (rc == COG_ERROR_NOT_FOUND) return COG_OK;
+    if (rc != COG_OK) return rc;
+    const cog_message_t message = {.role = COG_MESSAGE_ROLE_ASSISTANT, .status = COG_MESSAGE_INCOMPLETE,
+        .content = app->text, .content_len = length};
+    rc = cog_session_append(app->session, &message, NULL);
+    app->text[0] = '\0';
+    return rc == COG_OK ? cog_cli_save(app) : rc;
+}
+
 cog_result_t cog_cli_sessions_open(cog_cli_app_t *app)
 {
     if (app == NULL) return COG_ERROR_NULL_PTR;
@@ -182,6 +198,10 @@ cog_result_t cog_cli_sessions_open(cog_cli_app_t *app)
     rc = admit(app, owner, checkpoint, recovery);
     if (rc != COG_OK) return rc;
     app->recovery = recovery;
+    if (!recovery) {
+        rc = recover_stream(app);
+        if (rc != COG_OK) return rc;
+    }
     cog_session_node_t *active = cog_session_active(app->session);
     app->continuation_required = active != NULL && cog_node_data(active)->message->status != COG_MESSAGE_COMPLETE;
     return COG_OK;

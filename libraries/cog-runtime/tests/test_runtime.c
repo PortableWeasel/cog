@@ -227,6 +227,25 @@ static void pinned_resume(void) {
   cog_instruction_snapshot_t *broader=NULL;
   assert(cog_instruction_snapshot_new(&broader,catalog,&c.instruction_limits,&selection,NULL,0U,NULL)==COG_OK);
   assert(cog_runtime_instruction_prepare(&change,r,broader)==COG_ERROR_DENIED && change==NULL);
+  const cog_message_t prompt={.role=COG_MESSAGE_ROLE_USER,.content="prompt",.content_len=6U};
+  cog_session_node_t *parent=NULL;
+  assert(cog_session_append(r->app->session,&prompt,&parent)==COG_OK);
+  assert(cog_store_save(r->app->store,r->app->session)==COG_OK);
+  assert(cog_store_stream_append(r->app->guard,cog_node_data(parent)->node_id,0U,"partial",7U)==COG_OK);
+  assert(cog_runtime_close(&r,COG_OK)==COG_OK);
+  c.mode=COG_RUNTIME_RESUME;c.instructions=NULL;
+  assert(cog_runtime_new(&r,&c)==COG_OK);
+  assert(cog_runtime_begin(r)==COG_OK);
+  assert(cog_runtime_view(r,&view)==COG_OK && view.instruction_snapshot_id==3U && view.continuation_required);
+  assert(view.item_count==2U && view.items[1].status==COG_MESSAGE_INCOMPLETE &&
+      view.items[1].text_bytes==7U && memcmp(view.items[1].text,"partial",7U)==0);
+  assert(cog_runtime_ack(r,view.serial)==COG_OK && cog_runtime_shutdown(r)==COG_OK);
+  step=(cog_runtime_step_t){0};
+  for(size_t i=0U;i<1000U && !step.done;i++) {
+    cog_result_t rc=cog_runtime_step(r,&step);
+    assert(rc==COG_OK || rc==COG_ERROR_AGAIN);
+  }
+  assert(step.done);
   assert(cog_runtime_close(&r,COG_OK)==COG_OK);
   c.mode=COG_RUNTIME_INSPECT;c.session_id="runtime-test";c.instructions=NULL;
   c.provider=(cog_runtime_provider_config_t){0};

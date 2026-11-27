@@ -1,6 +1,6 @@
 /** @file test_store_fencing.c
  * @brief Real exec/OS lock/crash tests and durable transaction syscall faults.
- * Link with --wrap=fsync,--wrap=renameat,--wrap=linkat,--wrap=write.
+ * Link with wrappers around journal and manifest publication syscalls.
  * Fault wrappers call real syscalls except one deliberate EIO or abrupt exit.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -20,7 +20,7 @@
 #define CHECK(c) do { if (!(c)) { (void)fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#c); exit(1); } } while (0)
 /* Test-only fault state, never linked into the production library. */
 static unsigned boundary, trigger;
-static bool crash_fault, enabled, fail_temp_unlink;
+static bool crash_fault, enabled, fail_temp_unlink, fail_tail_truncate;
 static int pause_ready_fd=-1, pause_release_fd=-1;
 static bool watch_parent, fail_parent_sync;
 static struct stat parent_identity;
@@ -49,11 +49,11 @@ int __real_unlinkat(int dir,const char *path,int flags);
 int __wrap_unlinkat(int dir,const char *path,int flags);
 int __real_fsync(int fd);
 int __real_renameat(int olddir,const char *oldname,int newdir,const char *newname);
-int __real_linkat(int olddir,const char *oldname,int newdir,const char *newname,int flags);
+int __real_ftruncate(int fd,off_t length);
 ssize_t __real_write(int fd,const void *p,size_t n);
 int __wrap_fsync(int fd);
 int __wrap_renameat(int olddir,const char *oldname,int newdir,const char *newname);
-int __wrap_linkat(int olddir,const char *oldname,int newdir,const char *newname,int flags);
+int __wrap_ftruncate(int fd,off_t length);
 ssize_t __wrap_write(int fd,const void *p,size_t n);
 static bool fail_now(void)
 {
@@ -77,20 +77,21 @@ int __wrap_fsync(int fd)
 int __wrap_renameat(int a,const char *b,int c,const char *d)
 {
     if(watch_parent && strcmp(d,"manifest.bin")==0){CHECK(parent_syncs!=0U);++watched_publications;}
-    return fail_now() ? -1 : __real_renameat(a,b,c,d);
-}
-int __wrap_linkat(int a,const char *b,int c,const char *d,int flags)
-{
     if(pause_ready_fd>=0){
         char ready='R';CHECK(__real_write(pause_ready_fd,&ready,1U)==1);CHECK(read(pause_release_fd,&ready,1U)==1);
         pause_ready_fd=-1;
     }
-    return fail_now() ? -1 : __real_linkat(a,b,c,d,flags);
+    return fail_now() ? -1 : __real_renameat(a,b,c,d);
 }
 int __wrap_unlinkat(int dir,const char *path,int flags)
 {
-    if(fail_temp_unlink && strcmp(path,".generation.tmp")==0){fail_temp_unlink=false;errno=EIO;return -1;}
+    if(fail_temp_unlink && strcmp(path,".manifest.tmp")==0){fail_temp_unlink=false;errno=EIO;return -1;}
     return fail_now() ? -1 : __real_unlinkat(dir,path,flags);
+}
+int __wrap_ftruncate(int fd,off_t length)
+{
+    if(fail_tail_truncate){fail_tail_truncate=false;errno=EIO;return -1;}
+    return fail_now() ? -1 : __real_ftruncate(fd,length);
 }
 ssize_t __wrap_write(int fd,const void *p,size_t n)
 { return fail_now() ? -1 : __real_write(fd,p,n); }
@@ -327,7 +328,7 @@ static void save_faults(bool crash)
         CHECK(cog_store_checkpoint_load(s,"transaction",(cog_store_checkpoint_t){1U},COG_STORE_LOAD_REPLAY,&out,&r)==COG_OK);
         CHECK(cog_session_snapshot_view(out,&v)==COG_OK && v.node_count==1U &&
             v.ledger[0].state==COG_TOOL_EXECUTION_INDETERMINATE);cog_session_free(out);
-        /* Failed attempts do not make an earlier immutable token reusable. */
+        /* Recovery can retry without making earlier committed tokens reusable. */
         CHECK(cog_store_save(s,c)==COG_OK);
         cog_store_free(s);cog_session_free(c);cleanup(base);
         if(total!=0U)break;
@@ -396,22 +397,61 @@ static void stale_temp_checkpoint(void)
     char base[]="/tmp/cog-store-stale-temp-XXXXXX";CHECK(mkdtemp(base)!=NULL);
     cog_store_t *s=store(base,false);cog_session_t *c=session("stale");
     CHECK(cog_store_save(s,c)==COG_OK);
-    char generation[1024],temporary[1024];
-    CHECK(snprintf(generation,sizeof(generation),"%s/stale/generation-%020u.bin",base,1U)>0);
-    CHECK(snprintf(temporary,sizeof(temporary),"%s/stale/.generation.tmp",base)>0);
-    /* Reproduce an old writer's ignored unlink failure: the temporary name
-     * still aliases an already committed immutable inode. It must never be
-     * opened with O_TRUNC, even if unlink fails again on the next save. */
-    CHECK(link(generation,temporary)==0);
+    char manifest[1024],temporary[1024];
+    CHECK(snprintf(manifest,sizeof(manifest),"%s/stale/manifest.bin",base)>0);
+    CHECK(snprintf(temporary,sizeof(temporary),"%s/stale/.manifest.tmp",base)>0);
+    /* A stale temporary name can alias the committed manifest. Publication
+     * must preserve that inode even when detaching the name fails. */
+    CHECK(link(manifest,temporary)==0);
     const cog_message_t m={.role=COG_MESSAGE_ROLE_USER,.content="later",.content_len=5U};
     CHECK(cog_session_append(c,&m,NULL)==COG_OK);fail_temp_unlink=true;
     CHECK(cog_store_save(s,c)==COG_ERROR_IO);
     cog_session_t *out=NULL;cog_store_load_report_t r;
+    CHECK(cog_store_checkpoint_load(s,"stale",(cog_store_checkpoint_t){2U},COG_STORE_LOAD_REPLAY,&out,&r)==COG_ERROR_NOT_FOUND);
     CHECK(cog_store_checkpoint_load(s,"stale",(cog_store_checkpoint_t){1U},COG_STORE_LOAD_REPLAY,&out,&r)==COG_OK);
     CHECK(cog_session_is_empty(out));cog_session_free(out);
+    fail_tail_truncate=true;
+    CHECK(cog_store_save(s,c)==COG_ERROR_IO);
     CHECK(cog_store_save(s,c)==COG_OK);
     CHECK(cog_store_checkpoint_load(s,"stale",(cog_store_checkpoint_t){1U},COG_STORE_LOAD_REPLAY,&out,&r)==COG_OK);
     CHECK(cog_session_is_empty(out));cog_session_free(out);cog_session_free(c);cog_store_free(s);cleanup(base);
+}
+static void draft_publication(const char *base)
+{
+    cog_store_t *s=store(base,true);
+    cog_session_t *c=session("draft");
+    cog_store_owner_t owner={1U,717U};
+    cog_store_owner_guard_t *g=NULL;
+    cog_store_checkpoint_t checkpoint;
+    CHECK(cog_store_stream_drafts(s));
+    CHECK(cog_store_owner_compare_exchange(s,"draft",(cog_store_owner_t){0},owner,
+        (cog_store_checkpoint_t){0})==COG_OK);
+    CHECK(cog_store_owner_acquire(s,"draft",owner,&g)==COG_OK);
+    const cog_message_t user={.role=COG_MESSAGE_ROLE_USER,.content="prompt",.content_len=6U};
+    CHECK(cog_session_append(c,&user,NULL)==COG_OK && cog_store_save(s,c)==COG_OK);
+    CHECK(cog_store_stream_append(g,2U,0U,"bad",3U)==COG_ERROR_INVALID_STATE);
+    CHECK(cog_store_stream_append(g,1U,0U,"first",5U)==COG_OK);
+    CHECK(cog_store_owner_read(s,"draft",&owner,&checkpoint)==COG_OK && checkpoint.generation==1U);
+    CHECK(cog_store_stream_append(g,1U,0U,"duplicate",9U)==COG_ERROR_INVALID_STATE);
+
+    fail_temp_unlink=true;
+    CHECK(cog_store_stream_append(g,1U,5U,"bad tail",8U)==COG_ERROR_IO);
+    char text[32];
+    size_t length=99U;
+    CHECK(cog_store_stream_read(g,1U,text,5U,&length)==COG_ERROR_LIMIT && length==99U);
+    CHECK(cog_store_stream_read(g,1U,text,sizeof(text),&length)==COG_OK &&
+        length==5U && strcmp(text,"first")==0);
+    CHECK(cog_store_save(s,c)==COG_OK);
+    CHECK(cog_store_stream_append(g,1U,5U," second",7U)==COG_OK);
+    CHECK(cog_store_stream_read(g,1U,text,sizeof(text),&length)==COG_OK &&
+        length==12U && strcmp(text,"first second")==0);
+    CHECK(cog_store_owner_read(s,"draft",&owner,&checkpoint)==COG_OK && checkpoint.generation==2U);
+
+    const cog_message_t reply={.role=COG_MESSAGE_ROLE_ASSISTANT,.content=text,.content_len=length};
+    CHECK(cog_session_append(c,&reply,NULL)==COG_OK && cog_store_save(s,c)==COG_OK);
+    CHECK(cog_store_stream_read(g,2U,text,sizeof(text),&length)==COG_ERROR_NOT_FOUND);
+    CHECK(cog_store_owner_release(g)==COG_OK);
+    cog_session_free(c);cog_store_free(s);
 }
 static void session_limit_race(void)
 {
@@ -423,7 +463,7 @@ static void session_limit_race(void)
     if(pid==0){pause_ready_fd=ready[1];pause_release_fd=release[0];_exit(cog_store_save(first,a)==COG_OK?0:3);}
     CHECK(close(ready[1])==0 && close(release[0])==0);char byte;
     CHECK(read(ready[0],&byte,1U)==1);
-    /* First session holds global admission through immutable installation and
+    /* First session holds global admission through journal append and
      * manifest durability. A distinct session cannot pass its count check. */
     CHECK(cog_store_save(second,b)==COG_ERROR_AGAIN);
     CHECK(write(release[1],"R",1U)==1);int status;CHECK(waitpid(pid,&status,0)==pid && WIFEXITED(status) && WEXITSTATUS(status)==0);
@@ -503,6 +543,7 @@ int main(int argc,char **argv)
     char exe[1024];ssize_t n=readlink("/proc/self/exe",exe,sizeof(exe)-1U);CHECK(n>0);exe[(size_t)n]='\0';
     char base[]="/tmp/cog-store-process-XXXXXX";CHECK(mkdtemp(base)!=NULL);
     job_admission_capacity(base);
+    draft_publication(base);
     recover_background_job(base, false);
     recover_background_job(base, true);
     process_crash(exe,base);cleanup(base);bounded_allocations();session_limit_race();stale_temp_checkpoint();base_parent_durability();save_faults(false);save_faults(true);cas_faults(false);cas_faults(true);

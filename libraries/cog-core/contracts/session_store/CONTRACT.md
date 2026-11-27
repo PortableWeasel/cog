@@ -14,10 +14,12 @@ UNSUPPORTED. Compression is unsupported. A custom backend receives exactly the
 borrowed `backend_context`, including NULL for stateless implementations. The
 wrapper neither interprets nor destroys it. Builtin contexts are constructor-owned.
 
-The file constructor copies base_dir (default `.`) and reserves four separate
-max_record_bytes buffers (default 16 MiB each): encode, read, decode descriptors,
-and exact immutable-node comparison. The reservation is an explicit per-buffer
-ceiling, not an aggregate memory claim. Buffers never grow during operations.
+The file constructor copies base_dir (default `.`) and reserves four buffers.
+The decode descriptors and record-range index/comparison each use
+`max_record_bytes` (default 16 MiB). Transaction encoding and payload storage
+each reserve twice that budget plus 256 bytes for framing. These buffers never
+grow during operations. The record limit bounds the logical snapshot and codec
+workspace. The committed log may exceed it.
 Save, append, owner_read, CAS, guard borrows/returns and checkpoint save perform
 no runtime allocation. Directory scans use Linux getdents64 into fixed caller
 storage rather than opaque allocating DIR handles. List is an explicit caller-owned output constructor;
@@ -35,59 +37,98 @@ It cannot satisfy require_owner or authorize a durable tool intent.
 base_dir/.cog-domain.lock             stable ownership-domain anchor
 base_dir/session_id/.owner.lock      stable independently opened session anchor
 base_dir/session_id/manifest.bin     single atomic owner/data authority
-base_dir/session_id/generation-00000000000000000001.bin
-base_dir/session_id/generation-00000000000000000002.bin
+base_dir/session_id/transactions.bin  committed transaction prefix plus possible unpublished tail
+base_dir/session_id/stream-draft.bin optional visible text for the current response
+base_dir/session_id/generation-*.bin legacy immutable snapshots, when present
 ```
 
-All integer fields below are explicit little-endian uint64 values. Checksums
-are FNV-1a 64-bit for corruption detection, not cryptographic authentication.
-The authoritative manifest is exactly 64 bytes:
+Integers use little-endian uint64 values. Checksums use FNV-1a 64-bit for
+corruption detection. The 88-byte log manifest is the commit point.
 
 | Offset | Field |
 | --- | --- |
-| 0 | Eight-byte `COGMAN2\0` marker |
-| 8 | Format version, 2 |
-| 16 | Exact current immutable generation, or zero before first checkpoint |
-| 24 | Complete generation file byte length, including envelope |
-| 32 | Checksum of complete generation file |
+| 0 | Eight-byte `COGMAN3\0` marker |
+| 8 | Manifest version, 3 |
+| 16 | Latest committed generation |
+| 24 | Exclusive end of the committed log prefix |
+| 32 | Checksum of the latest complete transaction |
 | 40 | Owner epoch, or zero for unowned |
 | 48 | Owner process incarnation, or zero for unowned |
-| 56 | Checksum of preceding 56 manifest bytes |
+| 56 | First journal generation |
+| 64 | Start of the latest transaction |
+| 72 | Last legacy snapshot generation, or zero |
+| 80 | Checksum of the preceding 80 bytes |
 
-Each immutable generation has a 40-byte envelope followed by the private codec
-payload:
+Each transaction starts with the eight-byte `COGTXN1\0` marker, followed by
+generation, payload length, payload checksum, equivalent complete snapshot size
+(including the legacy envelope), prior transaction checksum (zero for the
+first), and the checksum of the preceding 48 header bytes.
 
-| Offset | Field |
-| --- | --- |
-| 0 | Eight-byte `COGGEN2\0` marker |
-| 8 | Exact generation token |
-| 16 | Payload byte length |
-| 24 | Payload checksum |
-| 32 | Checksum of preceding 32 envelope bytes |
-| 40 | Complete `COGSNAP2` snapshot payload |
+The payload starts with active node ID, node ID high-water, audit high-water,
+context high-water, binding high-water and selected binding ID. It then records
+the one-byte inspection flag and five counts in section order. The first
+transaction adds a byte length and the two legacy-format strings for session and
+parent IDs. The sections that follow hold nodes, tool ledger, contexts, bindings
+and jobs in that order. They use the existing record codecs and append the
+binding ID to each node. Each row has a destination ordinal and a byte length.
+An all-ones ordinal ends its section. A one-byte flag at the start of the ledger
+section declares whether it contains aliases. A ledger row with length zero
+then carries the source ordinal from the preceding generation. Only inserted
+nodes, added contexts and bindings, and added or changed ledger and job rows
+need to appear in a delta.
 
-Publication first detaches any stale temporary name and exclusively creates a
-fresh inode (never truncating an existing potentially hardlinked checkpoint).
-Unlink errors fail closed. It writes `.generation.tmp`, fsyncs the complete file, installs an
-immutable generation with linkat (never replacing an existing token), writes
-and fsyncs `.manifest.tmp`, renames it over manifest.bin, and fsyncs the session
-directory. The new manifest is the sole transaction commit point. Immutable
-files left before publication are harmless orphans; generation selection probes
-existing names and never reuses their tokens. Files retain mode 0600. New session/anchor
-creation is fsynced through the session and base directories before admission.
-A configured root created by the backend also has its actual parent directory
-fsynced before ownership-domain creation/publication. Existing-root retries
-confirm that parent again, so an earlier uncertain mkdir/fsync never turns into
-an assumed durable root. Parent open/fsync failure returns IO before publication.
-Readers validate exact size, checksums and decoded semantic associations; they
-never substitute an older generation after corrupt authoritative data.
+Under the same writer lock, a writer validates the authoritative checkpoint
+and the prospective changes. It appends the transaction and syncs the log.
+Before the first log publication it also syncs the log's directory entry.
+It writes and syncs an exclusively created `.manifest.tmp`, renames it over
+`manifest.bin`, then syncs the session directory. Stale temporary names are
+detached before creation. New anchors are synced through the session and base
+directories. The base directory's parent is synced before ownership-domain
+creation or publication, including retry after uncertain directory creation.
 
-Prepublication errors return IO and leave the old manifest authoritative. A
-failed final directory sync returns IO for save and INDETERMINATE for owner CAS;
-the caller must not infer rollback or start effects. The held guard blocks new
-execution borrows after uncertain save publication. An identical owner retry
-revalidates and fsync-confirms the committed generation/manifest/directory before
-returning OK. A later successful save can durably confirm a new transaction.
+A failure before manifest replacement leaves the old committed prefix
+authoritative. Readers ignore any bytes beyond that prefix. A writer may
+truncate only the unpublished tail before retrying under the exclusive lock.
+A missing or corrupt committed byte fails closed. A failed final directory
+sync returns IO for save and INDETERMINATE for owner CAS. The held guard blocks
+new execution borrows after uncertain save publication. An identical owner CAS
+retry revalidates and syncs the current data, manifest and directory.
+
+Exact journal loads replay the committed prefix through the requested token.
+Replay tracks file ranges for selected records and materializes each selected
+record once. Existing `COGMAN2` manifests and `COGGEN2` snapshots remain
+readable. A first successful write starts the journal at a new generation
+with one baseline. Legacy snapshots and their exact generation tokens stay
+in place. Loading, listing and inspecting never migrate any files.
+
+## Streaming draft and resume
+
+The owned file backend can sync a draft under the same normal owner guard as
+the active committed parent. Each call takes the last acknowledged text offset
+and the next accepted UTF-8 span. It appends only that span and syncs the file.
+The same atomic manifest then publishes its committed end and checksum.
+A manifest with a draft uses `COGMAN4\0`, version 4, and 112 bytes. It keeps the
+fields through offset 72. Offsets 80, 88 and 96 hold the active parent node ID,
+draft byte length and whole-prefix checksum. Offset 104 holds the manifest
+checksum. Draft publication leaves the session generation unchanged.
+
+Draft reads require a normal owner guard. A failed append before publication
+leaves its previous prefix readable and retry discards only the unpublished
+tail. An uncertain manifest sync blocks new execution borrows. Ordinary
+checkpoint loads and public inspection retain the exact committed tree.
+An unrelated save that keeps the same active parent and context binding
+preserves the draft reference. A save which advances the active node or context
+drops that reference in the same atomic publication. The file is reused for
+the next draft.
+
+The runtime arms a one-second monotonic deadline at the first unsynced text
+delta. It flushes that text when the owner loop reaches the deadline, including
+if the transport is stalled. Terminal success, cancellation and failure use
+their ordinary immediate message save. On normal resume the runtime acquires
+ownership, verifies any draft, appends one incomplete assistant node with its
+text, and saves it before accepting input. The ordinary continuation gate keeps
+the interrupted reply out of provider history. Tool calls, arguments and
+provider continuation are handled by the normal terminal message path.
 
 ## Monotonic committed history
 
@@ -125,14 +166,15 @@ guard holds the lock across save operations. Unguarded saves cannot change
 owned state, regardless of require_owner. CAS returns AGAIN while a guard or
 writer holds the anchor; it compares exact old owner and latest checkpoint,
 checks monotonic epoch without wrap, and publishes owner+checkpoint in one
-manifest transaction. Existing unowned v2 adoption validates exact safe data;
-v1 must first be explicitly migrated to v2. Coherent PROPOSED may acquire a normal
-guard. STARTED/INDETERMINATE requires the explicit recovery path.
+manifest transaction. Adopting an unowned structured checkpoint validates
+the exact data. A v1 session needs an explicit save before adoption. Coherent
+PROPOSED may acquire a normal guard. STARTED/INDETERMINATE requires the explicit
+recovery path.
 
 No store path unlinks or replaces either anchor. Any session containing an
 ownership anchor or manifest is undeletable through delete/delete_, including
-unowned v2 or after every guard releases. Only unowned legacy deletion is
-supported, with a complete known-file preflight before any removal. An operator
+unowned structured sessions after every guard releases. Only unowned legacy
+deletion is supported, with a complete known-file preflight before any removal. An operator
 must not externally remove/replace lock anchors while the store is in use.
 Callers fence/reap any old owned process group before admitting a fresh process
 incarnation; the store does not pretend an OS lock alone proves remote effects.
@@ -153,12 +195,12 @@ Failed public load sets out=NULL; report and owner/checkpoint outputs remain
 unchanged on failure. Load never rewrites disk. No advisory index is required.
 
 The original v1 meta.json/nodes.jsonl input is preserved. Replay-safe text
-migrates only in memory; explicit save publishes v2. Unidentified legacy tools
+migrates only in memory. Explicit save starts its journal. Unidentified legacy tools
 require INSPECT and cannot invent call IDs or authorize replay. Embedded-NUL
 legacy fields that cannot be represented losslessly return UNSUPPORTED. Tail
 recovery is optional and discards only one unterminated record beyond the
-validated committed v1 count. v2 is a complete binary transaction: truncation,
-trailing bytes and corruption fail closed even with tail recovery enabled.
+validated committed v1 count. Legacy binary snapshots and committed journal
+records fail closed on truncation or corruption, independently of v1 tail recovery.
 
 Session IDs are nonempty printable path components excluding slash, backslash,
 `.`/`..` and the reserved `.cog-domain.lock`. Controls fail INVALID_ARG; lengths
@@ -170,27 +212,30 @@ a full store returns LIMIT and never prunes stored sessions. Capacity failures r
 
 ## Executable evidence
 
-`test_session_store` covers public lifecycle/error paths, v2 complete generations,
-append, replacement-save refusal, list order, limit rejection without pruning,
+`test_session_store` covers public lifecycle/error paths, journal checkpoints,
+constant bytes per equally sized message, branching within the saved preorder,
+logs larger than a snapshot budget, replacement-save refusal, list order,
+limit rejection without pruning,
 opaque embedded-NUL bytes, known usage, explicit v1 migration and exact custom
-backend_context/public snapshot restore. `test_store_adversarial` covers exact
+backend_context/public snapshot restore. `test_session_codec` opens a legacy
+binary fixture, continues it through the journal and loads the original token. `test_store_adversarial` covers exact
 old checkpoints, stale CAS/guards, same-process contention, borrow lifetime,
 PROPOSED eligibility, recovery-only normalization/reconciliation, replacement
 result immutability and corrupt-latest refusal without fallback.
 
 `test_store_fencing` uses real fork+exec children and independently opened locks,
 SIGKILL/reap after durable STARTED, fresh-epoch recovery, and anchor inode
-stability. Test-only linker wrappers inject EIO and abrupt process exit at all
-16 write/fsync/link/unlink/rename boundaries of STARTED->SUCCEEDED+result publication,
-and all eleven owner CAS boundaries. Every restart observes exactly complete old
+stability. Test-only linker wrappers inject EIO and abrupt process exit at write,
+sync, unlink and rename boundaries of STARTED->SUCCEEDED+result publication
+and owner CAS. A retry fixture also injects unpublished-tail truncate failure. Every restart observes exactly complete old
 or complete new state, old exact checkpoint remains valid, and identical CAS
 retry durably resolves uncertain publication. The same test injects every store
 constructor allocation failure and proves zero direct Cog allocations during
 save/read/CAS/checkpoint/borrow/release (explicit guard constructor OOM is tested).
 The wrappers call real syscalls and are absent from production builds. A
 deterministic multiprocess admission race verifies max_sessions across distinct
-IDs. A retained-temp hardlink fixture and repeated unlink EIO prove that retries
-never truncate a committed checkpoint. Successful or uncertain publication marks
+IDs. A retained manifest-temp hardlink fixture and injected unlink EIO verify that retries
+preserve the committed manifest and journal prefix. Successful or uncertain publication marks
 source nodes committed; generic custom-save bookkeeping is conservative on IO,
 and reset/discard cannot erase those source nodes, including live occupied slots
 beyond holes left by discarded drafts. Parent-directory syscall ordering is

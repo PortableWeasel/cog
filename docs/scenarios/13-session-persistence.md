@@ -1,10 +1,49 @@
-# Scenario 13: Session persistence, recovery and v1→v2 migration
+# Scenario 13: Session persistence, recovery and migration
+
+## File journal publication and restart
+
+1. The runtime saves the user node before provider admission. The store
+   validates the locked checkpoint, appends the new node and selected
+   position, and syncs the journal. The new manifest publishes that
+   transaction. A later save adds the assistant and proposed calls.
+2. Tool intent and its terminal result use the same commit path. A crash
+   before manifest replacement leaves the previous prefix authoritative.
+   Retry under the writer lock may discard the unpublished tail. A published
+   STARTED intent is uncertain after a crash and requires recovery.
+3. On restart, `cog_store_load_ex` reconstructs the latest committed checkpoint.
+   `cog_store_checkpoint_load` reconstructs the exact requested prefix or
+   reads the original file for an earlier v2–v4 token. An existing snapshot
+   session starts a journal on its next successful save.
+
+The store, codec and fencing tests cover constant bytes per equally sized
+append, fork order, logs larger than the snapshot budget, retention of the
+original checkpoint after migration, and failures at publication boundaries.
+
+## Crash during a provider stream
+
+1. Accept text after the prompt checkpoint. The runtime arms its one-second
+   deadline and advances it through the normal service loop while the provider
+   is stalled. Each timed flush syncs only the new text bytes and atomically
+   publishes the draft frontier without advancing the session checkpoint.
+2. Kill the process after two flushes. The exact prompt checkpoint remains
+   readable. Explicit resume takes ownership and commits the surviving draft
+   once as INCOMPLETE. A subsequent resume sees the same node.
+3. Submit fresh input. It creates a sibling of the interrupted assistant node.
+   The provider receives only that selected, replay-safe path.
+
+`cli-session-ux` runs the SIGKILL trace with a delayed mock provider.
+`unit-store-fencing` injects a prepublication failure, retries the append, and
+verifies that finishing the reply retires the draft. `runtime-headless` checks
+that pinned instruction preflight uses the same replay-safe parent while the
+runtime view exposes the incomplete node.
+
+## Original snapshot trace
 
 Stage 14.D pass-2 retrace from public-contract baseline `29b41e8`.
 This replaces the earlier schematic SVG as the normative call trace. The SVG is
 retained as historical design material and is not current API coverage.
 
-## Sequence diagram
+### Sequence diagram
 
 ```mermaid
 sequenceDiagram

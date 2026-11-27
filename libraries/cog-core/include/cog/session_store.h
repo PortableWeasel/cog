@@ -10,7 +10,7 @@
  * usage and tool execution ledger. v1 text-only sessions migrate losslessly in
  * memory; v1 tool records lack stable call IDs and are inspection-only, never
  * assigned invented IDs or executed/replayed. Unknown versions fail UNSUPPORTED.
- * No on-disk rewrite during load; explicit save publishes v2 atomically.
+ * No on-disk rewrite during load. Explicit save starts an atomic journal.
  * The backend is selected via a static dispatch table. The default
  * implementation is file-based (JSONL + index).
  *
@@ -63,11 +63,10 @@ extern "C" {
  * reserved storage and input. Truncation/malformed input PROTOCOL; unknown
  * version UNSUPPORTED; reserved-space exhaustion LIMIT. Validate associations.
  *
- * Generation framing stays COGGEN2 followed by NUL (8 bytes), u64 generation,
- * u64 payload size, u64 payload checksum, u64 header checksum. This existing
- * 40-byte envelope is version-neutral framing; checksum covers the full v3
- * payload. Owner/manifest/checkpoint transaction stays unchanged. Saves with
- * any context history/high-water use v3; context-free saves may remain v2.
+ * Legacy snapshot framing is COGGEN2 followed by NUL (8 bytes), u64 generation,
+ * u64 payload size, u64 payload checksum, u64 header checksum. A journal
+ * reports the equivalent logical snapshot schema. Context history/high-water
+ * uses v3 unless a later schema is required.
  * File load derives explicit context record/binding/byte reservations from the
  * validated bounded snapshot before calling session_restore; default zero
  * context capacity is not used for a v3 context-bearing load. Load remains an
@@ -94,8 +93,8 @@ extern "C" {
  * bytes. Reject trailing bytes, malformed or incoherent data with PROTOCOL;
  * no native layouts, timestamps, process IDs or descriptors.
  *
- * Use the same COGGEN2 envelope and owner transaction; checksum includes all
- * job bytes. Choose V4 whenever any retained job exists. V1–V3 load no jobs.
+ * Legacy V4 uses the same COGGEN2 envelope. The journal checksums all job
+ * bytes and reports V4 whenever any retained job exists. V1–V3 load no jobs.
  * V4 load validates bounded rows and derives constructor reservations before
  * restore. Writer admission preserves sufficient max_record_bytes capacity
  * for all unresolved jobs' reserved terminal state, audit and result overhead.
@@ -107,8 +106,8 @@ typedef enum cog_store_load_mode {
 } cog_store_load_mode_t;
 /** @brief Facts returned by version-aware load; never stored credentials. */
 typedef struct cog_store_load_report {
-    uint32_t source_version;
-    uint64_t checkpoint_generation; /**< Exact v2–V4 immutable generation; 0 for v1. */
+    uint32_t source_version; /**< Logical snapshot schema independently of file framing. */
+    uint64_t checkpoint_generation; /**< Exact committed generation; 0 for v1. */
     bool migrated_in_memory;
     bool recovered_truncated_tail;
     size_t discarded_tail_bytes;
@@ -361,8 +360,9 @@ typedef struct cog_store_config {
      * complete line, invalid association, bad checksum/version/index metadata
      * or middle corruption always fails IO/PROTOCOL; never skip records. */
     bool recover_truncated_tail;
-    /** Constructor-reserved read/write/codec workspace; 0 selects 16 MiB.
-     * Above capacity returns LIMIT, never hidden growth or partial publication. */
+    /** Constructor-reserved logical snapshot and codec capacity; 0 selects
+     * 16 MiB. The file journal can grow beyond this total size. An individual
+     * materialized checkpoint above capacity returns LIMIT without publication. */
     size_t max_record_bytes;
     bool require_owner; /**< Same-host fenced execution profile. Legacy save/append
        consult this context's live guard and return INVALID_STATE without one;
@@ -417,12 +417,13 @@ void cog_store_free(cog_store_t *store);
 /* ------------------------------------------------------------------ */
 
 /**
- * @brief Durably publish a complete v2 session generation.
+ * @brief Durably publish a complete session generation.
  *
  * All structured messages, opaque byte lengths/bytes, usage availability and
- * tool ledger are saved together. Write temporary files, fsync files, atomically
- * publish a generation manifest, then fsync the directory; readers observe the
- * complete old or complete new generation. Replacing nodes/index separately
+ * tool ledger are saved together. The file backend appends and syncs one
+ * transaction, atomically publishes a generation manifest, then syncs the
+ * directory. Readers observe the complete old or complete new generation.
+ * Replacing nodes/index separately
  * without an atomic generation commit is insufficient. Save failure before
  * publication leaves the old generation; a failed final durability sync returns
  * IO and caller treats effects as uncertain, never authorizing tool execution.
@@ -447,7 +448,7 @@ void cog_store_free(cog_store_t *store);
  * groups close. When a previously committed unresolved group remains unresolved,
  * no new binding or selected-cursor change is permitted. Publishing before a
  * new group is proposed, or after the old group fully closes, remains valid
- * when all snapshot associations validate. Save the whole snapshot in one generation, never a sidecar.
+ * when all snapshot associations validate. All changes belong to one generation.
  * Public save/append/checkpoint reject UNSUPPORTED BEFORE backend callbacks if
  * any context records/bindings/high-water/cursor/node bindings exist but backend
  * lacks CONTEXT_V3, regardless of configured required_capabilities. Failed or
@@ -486,10 +487,10 @@ cog_result_t cog_store_save(cog_store_t *store,
                              const cog_session_t *session);
 
 /**
- * @brief Load replay-safe v1 text or v2; equivalent to load_ex(REPLAY).
+ * @brief Load a replay-safe session, equivalent to load_ex(REPLAY).
  *
  * Unsafe legacy tool identity fails UNSUPPORTED with *out=NULL. Outstanding
- * STARTED v2 entries become INDETERMINATE in memory; never rerun. The caller
+ * STARTED entries become INDETERMINATE in memory; never rerun. The caller
  * inspects/reconciles them before continuation; ordinary history building fails.
  * V4 restore projects job INTENT/ACCEPTED to INDETERMINATE before granting
  * replay; REPLAY refuses such a snapshot. INSPECT exposes the projected job
@@ -538,7 +539,7 @@ cog_result_t cog_store_load_ex(cog_store_t *store, const char *id,
  *
  * Uses the same durable generation transaction as save; cannot expose a result
  * without its final ledger state. Existing-node/ledger updates require save.
- * A v1 store must first be explicitly saved as v2; append returns UNSUPPORTED.
+ * A v1 store must first be explicitly saved; until then append returns UNSUPPORTED.
  *
  * @param[in] store   Store instance.
  * @param[in] session Session containing the node.
@@ -660,9 +661,9 @@ cog_result_t cog_store_owner_read(cog_store_t *store, const char *id,
  * CAS takes the same exclusive independent-open-description lock as acquire,
  * atomically/fsyncs owner+checkpoint manifest, then releases it. Bootstrap
  * (absent->epoch1,checkpoint0) only when no owner/data exists. An existing
- * unowned v2 checkpoint may be adopted at epoch1 only when its exact current
+ * unowned structured checkpoint may be adopted at epoch1 only when its exact current
  * token is supplied, replay-safe data validates and all old writers are quiescent.
- * v1 must first be explicitly saved as unowned v2; load alone never rewrites it.
+ * v1 must first be explicitly saved unowned. Load alone never rewrites it.
  * All new-profile file save/append operations take this same session lock,
  * including unowned contexts; an unguarded context cannot modify owned data.
  * Identical retries
@@ -719,7 +720,7 @@ cog_result_t cog_store_owner_acquire(cog_store_t *store, const char *id,
 /**
  * @brief Acquire the exclusive lock for explicit recovery, never execution.
  * @param[in,out] store Fenced-profile context; one owner thread.
- * @param[in] id Session ID with a coherent v2 generation.
+ * @param[in] id Session ID with a coherent structured generation.
  * @param[in] expected Newly admitted current incarnation/epoch after old owned
  * process groups are fenced/reaped; never impersonate the dead incarnation.
  * @param[out] out_guard Owned recovery guard, NULL on failure; release normally.
@@ -791,6 +792,35 @@ bool cog_store_requires_owner(const cog_store_t *store);
  */
 cog_result_t cog_store_owner_release(cog_store_owner_guard_t *guard);
 
+/** @brief Whether this store supports guarded streaming drafts.
+ * Currently available with the owned builtin file backend. */
+bool cog_store_stream_drafts(const cog_store_t *store);
+
+/** @brief Append and sync a new span of accepted visible assistant text.
+ *
+ * The normal owner guard must match the current committed active parent.
+ * Offset is the prior acknowledged byte count for that parent, initially
+ * zero. Text is nonempty, complete UTF-8 without NUL. Success durably
+ * publishes the longer draft without advancing the checkpoint generation.
+ * A failed append cannot rewrite any previously published text. After an
+ * uncertain publication, recover under a fresh guard or complete a durable
+ * session save. Draft bytes carry no calls, effects or provider continuation.
+ */
+cog_result_t cog_store_stream_append(cog_store_owner_guard_t *guard, uint64_t parent,
+    size_t offset, const char *text, size_t length);
+
+/** @brief Copy a durably published draft under the normal owner guard.
+ *
+ * The active parent is the same committed node required by stream_append.
+ * Returns NOT_FOUND when no draft is published and LIMIT when the caller
+ * buffer cannot fit the prefix and a NUL terminator. Output changes only
+ * on success. This call never alters immutable checkpoints or admits replay.
+ * A later session save that advances the active node or its context removes
+ * the draft reference in the same manifest publication.
+ */
+cog_result_t cog_store_stream_read(cog_store_owner_guard_t *guard, uint64_t parent,
+    char *text, size_t capacity, size_t *length);
+
 /* ------------------------------------------------------------------ */
 /* Built-in backends                                                   */
 /* ------------------------------------------------------------------ */
@@ -803,9 +833,11 @@ cog_result_t cog_store_owner_release(cog_store_owner_guard_t *guard);
  *   - nodes.jsonl: append-only node log
  *   - index.bin: node_id → offset index for fast lookups
  *
- * v2 uses immutable generation files plus one atomically replaced manifest;
- * the names above describe the legacy v1 layout. Migration and commit contracts
- * above govern the v2 representation; unsupported compression fails explicitly.
+ * The names above describe the legacy v1 layout. Legacy v2–v4 snapshot files
+ * remain readable at their original tokens. A save starts or appends to a
+ * journal, and the atomic manifest authorizes its committed prefix. A retry
+ * may discard bytes beyond that prefix under the exclusive writer lock.
+ * Committed records are never rewritten. Compression is unsupported.
  * This backend is always available.
  */
 extern const cog_store_vtable_t cog_store_file_backend;

@@ -50,7 +50,7 @@ static void bytes(wire_t *w, void *value, size_t size)
     }
     if (size != 0U) {
         if (w->input != NULL) (void)memcpy(value, w->input + w->at, size);
-        else (void)memcpy(w->output + w->at, value, size);
+        else if (w->output != NULL) (void)memcpy(w->output + w->at, value, size);
     }
     w->at += size;
 }
@@ -114,7 +114,7 @@ static void blob(wire_t *w, const unsigned char **data, size_t *length)
         *data = w->input + w->at;
         w->at += *length;
     } else {
-        if (*length != 0U) (void)memcpy(w->output + w->at, *data, *length);
+        if (*length != 0U && w->output != NULL) (void)memcpy(w->output + w->at, *data, *length);
         w->at += *length;
     }
     unsigned char zero = 0U;
@@ -281,6 +281,26 @@ static void job_record(wire_t *w, cog_tool_job_record_t *j)
     }
 }
 
+static void context_record(wire_t *w, cog_session_context_t *c)
+{
+    uint64_t format = c->format;
+    u64(w, &c->context_id); string(w, &c->namespace_id); u64(w, &format);
+    blob(w, &c->data, &c->data_bytes);
+    if (w->error != COG_OK) return;
+    if (format == 0U || format > UINT32_MAX || c->namespace_id == NULL || c->namespace_id[0] == '\0' ||
+        ((c->data == NULL) != (c->data_bytes == 0U))) {
+        w->error = COG_ERROR_PROTOCOL;
+        return;
+    }
+    c->format = (uint32_t)format;
+}
+
+static void binding_record(wire_t *w, cog_session_context_binding_t *b)
+{
+    u64(w, &b->binding_id); u64(w, &b->previous_binding_id);
+    u64(w, &b->anchor_node_id); u64(w, &b->context_id);
+}
+
 static void snapshot(wire_t *w, cog_session_snapshot_t *s)
 {
     unsigned char magic[8] = {'C','O','G','S','N','A','P','2'};
@@ -328,12 +348,7 @@ static void snapshot(wire_t *w, cog_session_snapshot_t *s)
     if (s->context_count != 0U && s->contexts == NULL) { w->error = COG_ERROR_PROTOCOL; return; }
     for (size_t k = 0U; k < s->context_count && w->error == COG_OK; ++k) {
         cog_session_context_t c = w->input == NULL ? s->contexts[k] : (cog_session_context_t){0};
-        uint64_t format = c.format;
-        u64(w, &c.context_id); string(w, &c.namespace_id); u64(w, &format);
-        blob(w, &c.data, &c.data_bytes);
-        if (format == 0U || format > UINT32_MAX || c.namespace_id == NULL || c.namespace_id[0] == '\0' ||
-            ((c.data == NULL) != (c.data_bytes == 0U))) { w->error = COG_ERROR_PROTOCOL; return; }
-        c.format = (uint32_t)format;
+        context_record(w, &c);
         if (w->input != NULL) contexts[k] = c;
     }
     count(w, &s->context_binding_count);
@@ -344,8 +359,7 @@ static void snapshot(wire_t *w, cog_session_snapshot_t *s)
     if (s->context_binding_count != 0U && s->context_bindings == NULL) { w->error = COG_ERROR_PROTOCOL; return; }
     for (size_t k = 0U; k < s->context_binding_count && w->error == COG_OK; ++k) {
         cog_session_context_binding_t b = w->input == NULL ? s->context_bindings[k] : (cog_session_context_binding_t){0};
-        u64(w, &b.binding_id); u64(w, &b.previous_binding_id);
-        u64(w, &b.anchor_node_id); u64(w, &b.context_id);
+        binding_record(w, &b);
         if (w->input != NULL) bindings[k] = b;
     }
     size_t node_bindings = s->node_count;
@@ -398,6 +412,324 @@ cog_result_t cog_store_codec_decode(const unsigned char *input, size_t size,
     if (w.error == COG_OK && w.at != size) return COG_ERROR_PROTOCOL;
     if (w.error == COG_OK) *out = decoded;
     return w.error;
+}
+
+cog_result_t cog_store_codec_measure(const cog_session_snapshot_t *s, size_t capacity, size_t *out_size)
+{
+    cog_session_snapshot_t copy = *s;
+    wire_t w = {NULL, NULL, capacity, 0U, NULL, COG_OK};
+    snapshot(&w, &copy);
+    if (w.error == COG_OK) *out_size = w.at;
+    return w.error;
+}
+
+/* Journal layouts have fixed-width counts even when there are no changed rows. */
+static void log_size(wire_t *w, size_t *size)
+{
+    uint64_t n = (uint64_t)*size;
+    u64(w, &n);
+    if (n > SIZE_MAX) w->error = COG_ERROR_PROTOCOL;
+    if (w->error == COG_OK) *size = (size_t)n;
+}
+
+static void log_layout(wire_t *w, cog_session_snapshot_t *s)
+{
+    u64(w, &s->active_node_id); u64(w, &s->node_id_high_water); u64(w, &s->audit_high_water);
+    u64(w, &s->context_high_water); u64(w, &s->context_binding_high_water);
+    u64(w, &s->selected_context_binding_id); boolean(w, &s->inspection_only);
+    log_size(w, &s->node_count); log_size(w, &s->ledger_count);
+    log_size(w, &s->context_count); log_size(w, &s->context_binding_count);
+    log_size(w, &s->tool_job_count);
+}
+
+static void log_node(wire_t *w, cog_node_data_t *n)
+{
+    node(w, n);
+    u64(w, &n->context_binding_id);
+}
+
+static size_t log_row_begin(wire_t *w, uint64_t index)
+{
+    u64(w, &index);
+    size_t at = w->at, zero = 0U;
+    log_size(w, &zero);
+    return at;
+}
+
+static void log_row_end(wire_t *w, size_t at)
+{
+    if (w->error != COG_OK) return;
+    wire_t patch = *w;
+    patch.at = at;
+    size_t size = w->at - at - sizeof(uint64_t);
+    log_size(&patch, &size);
+}
+
+static void log_section_end(wire_t *w)
+{
+    uint64_t end = UINT64_MAX;
+    u64(w, &end);
+}
+
+static bool same_ledger_key(const cog_tool_ledger_record_t *a, const cog_tool_ledger_record_t *b)
+{
+    return a->assistant_node_id == b->assistant_node_id && strcmp(a->call_id, b->call_id) == 0;
+}
+
+static void log_write_ledger(wire_t *w, const cog_session_snapshot_t *s,
+    const cog_session_snapshot_t *old)
+{
+    bool aliases = false;
+    size_t flag_at = w->at;
+    boolean(w, &aliases);
+    for (size_t i = 0U; i < s->ledger_count && w->error == COG_OK; ++i) {
+        cog_tool_ledger_record_t row = s->ledger[i];
+        size_t prior = i;
+        if (prior >= old->ledger_count || !same_ledger_key(&row, &old->ledger[prior])) {
+            for (prior = 0U; prior < old->ledger_count; ++prior)
+                if (same_ledger_key(&row, &old->ledger[prior])) break;
+        }
+        if (prior < old->ledger_count && row.audit_count == old->ledger[prior].audit_count) {
+            if (prior != i) {
+                (void)log_row_begin(w, (uint64_t)i); /* Size zero denotes an alias. */
+                log_size(w, &prior);
+                aliases = true;
+            }
+        } else {
+            size_t at = log_row_begin(w, (uint64_t)i);
+            ledger(w, &row);
+            log_row_end(w, at);
+        }
+    }
+    if (w->error == COG_OK && aliases) w->output[flag_at] = 1U;
+    log_section_end(w);
+}
+
+cog_result_t cog_store_log_encode(const cog_session_snapshot_t *s,
+    const cog_session_snapshot_t *previous, unsigned char *output, size_t capacity,
+    size_t *out_size)
+{
+    const cog_session_snapshot_t empty = {0};
+    const cog_session_snapshot_t *old = previous == NULL ? &empty : previous;
+    wire_t w = {output, NULL, capacity, 0U, NULL, COG_OK};
+    cog_session_snapshot_t layout = *s;
+    log_layout(&w, &layout);
+    if (previous == NULL) {
+        size_t at = w.at, zero = 0U;
+        log_size(&w, &zero);
+        string(&w, &layout.session_id); string(&w, &layout.parent_session_id);
+        log_row_end(&w, at);
+    }
+    size_t old_node = 0U;
+    for (size_t i = 0U; i < s->node_count && w.error == COG_OK; ++i) {
+        cog_node_data_t row = s->nodes[i];
+        if (old_node < old->node_count && row.node_id == old->nodes[old_node].node_id) {
+            ++old_node;
+            continue;
+        }
+        size_t at = log_row_begin(&w, (uint64_t)i);
+        log_node(&w, &row);
+        log_row_end(&w, at);
+    }
+    log_section_end(&w);
+    log_write_ledger(&w, s, old);
+    for (size_t i = old->context_count; i < s->context_count && w.error == COG_OK; ++i) {
+        cog_session_context_t row = s->contexts[i];
+        size_t at = log_row_begin(&w, (uint64_t)i);
+        context_record(&w, &row);
+        log_row_end(&w, at);
+    }
+    log_section_end(&w);
+    for (size_t i = old->context_binding_count; i < s->context_binding_count && w.error == COG_OK; ++i) {
+        cog_session_context_binding_t row = s->context_bindings[i];
+        size_t at = log_row_begin(&w, (uint64_t)i);
+        binding_record(&w, &row);
+        log_row_end(&w, at);
+    }
+    log_section_end(&w);
+    for (size_t i = 0U; i < s->tool_job_count && w.error == COG_OK; ++i) {
+        cog_tool_job_record_t row = s->tool_jobs[i];
+        if (i < old->tool_job_count && old->tool_jobs[i].state == row.state) continue;
+        size_t at = log_row_begin(&w, (uint64_t)i);
+        job_record(&w, &row);
+        log_row_end(&w, at);
+    }
+    log_section_end(&w);
+    if (w.error == COG_OK) *out_size = w.at;
+    return w.error;
+}
+
+cog_result_t cog_store_log_index_init(cog_store_log_index_t *index,
+    const unsigned char *input, size_t size, cog_store_codec_workspace_t *workspace)
+{
+    wire_t w = {NULL, input, size, 0U, workspace, COG_OK};
+    *index = (cog_store_log_index_t){0};
+    cog_session_snapshot_t *s = &index->layout;
+    log_layout(&w, s);
+    const size_t width = sizeof(cog_store_log_span_t);
+    index->nodes = array(&w, s->node_count, width);
+    index->ledger = array(&w, s->ledger_count, width);
+    index->prior_ledger = array(&w, s->ledger_count, width);
+    index->contexts = array(&w, s->context_count, width);
+    index->bindings = array(&w, s->context_binding_count, width);
+    index->jobs = array(&w, s->tool_job_count, width);
+    return w.error;
+}
+
+static cog_store_log_span_t log_span(wire_t *w, uint64_t offset, size_t size)
+{
+    if (w->error != COG_OK || size == 0U || size > w->capacity - w->at ||
+        UINT64_MAX - offset < w->at) {
+        w->error = COG_ERROR_PROTOCOL;
+        return (cog_store_log_span_t){0};
+    }
+    cog_store_log_span_t span = {offset + w->at, size};
+    w->at += size;
+    return span;
+}
+
+typedef enum log_row_mode {
+    LOG_INSERT, LOG_REPLACE, LOG_EXTEND
+} log_row_mode_t;
+
+static void log_apply_section(wire_t *w, uint64_t offset, cog_store_log_span_t *rows,
+    size_t *count_, size_t total, log_row_mode_t mode, const cog_store_log_span_t *prior)
+{
+    size_t count = *count_, prior_count = count, next = 0U;
+    while (w->error == COG_OK) {
+        uint64_t index = 0U;
+        u64(w, &index);
+        if (index == UINT64_MAX || w->error != COG_OK) break;
+        if (index < next || index > count || index >= total ||
+            (mode == LOG_INSERT && count == total) || (mode == LOG_EXTEND && index != count)) {
+            w->error = COG_ERROR_PROTOCOL;
+            return;
+        }
+        size_t at = (size_t)index, size = 0U;
+        log_size(w, &size);
+        cog_store_log_span_t span;
+        if (size == 0U && prior != NULL) {
+            size_t alias = 0U;
+            log_size(w, &alias);
+            if (w->error != COG_OK) return;
+            if (alias >= prior_count) { w->error = COG_ERROR_PROTOCOL; return; }
+            span = prior[alias];
+        } else {
+            span = log_span(w, offset, size);
+            if (w->error != COG_OK) return;
+        }
+        if (mode == LOG_INSERT) {
+            (void)memmove(rows + at + 1U, rows + at, (count - at) * sizeof(*rows));
+            ++count;
+        } else if (at == count) ++count;
+        rows[at] = span;
+        next = at + 1U;
+    }
+    if (count != total) w->error = COG_ERROR_PROTOCOL;
+    if (w->error == COG_OK) *count_ = count;
+}
+
+cog_result_t cog_store_log_index_apply(cog_store_log_index_t *index,
+    const unsigned char *input, size_t size, uint64_t offset)
+{
+    wire_t w = {NULL, input, size, 0U, NULL, COG_OK};
+    cog_session_snapshot_t step = {0};
+    log_layout(&w, &step);
+    if (w.error != COG_OK) return w.error;
+    const cog_session_snapshot_t *cap = &index->layout;
+    if (step.node_count > cap->node_count || step.ledger_count > cap->ledger_count ||
+        step.context_count > cap->context_count || step.context_binding_count > cap->context_binding_count ||
+        step.tool_job_count > cap->tool_job_count) return COG_ERROR_PROTOCOL;
+    if (index->identity.size == 0U) {
+        size_t length = 0U;
+        log_size(&w, &length);
+        index->identity = log_span(&w, offset, length);
+    }
+    log_apply_section(&w, offset, index->nodes, &index->node_count, step.node_count, LOG_INSERT, NULL);
+    bool aliases = false;
+    boolean(&w, &aliases);
+    if (w.error != COG_OK) return w.error;
+    if (aliases && index->ledger_count != 0U)
+        (void)memcpy(index->prior_ledger, index->ledger, index->ledger_count * sizeof(*index->ledger));
+    log_apply_section(&w, offset, index->ledger, &index->ledger_count, step.ledger_count,
+        LOG_REPLACE, aliases ? index->prior_ledger : NULL);
+    log_apply_section(&w, offset, index->contexts, &index->context_count, step.context_count, LOG_EXTEND, NULL);
+    log_apply_section(&w, offset, index->bindings, &index->binding_count, step.context_binding_count, LOG_EXTEND, NULL);
+    log_apply_section(&w, offset, index->jobs, &index->job_count, step.tool_job_count, LOG_REPLACE, NULL);
+    if (w.error == COG_OK && w.at != size) return COG_ERROR_PROTOCOL;
+    return w.error;
+}
+
+static wire_t log_record(cog_store_log_span_t span, cog_store_log_read_fn read, void *context,
+    cog_store_codec_workspace_t *payload, cog_store_codec_workspace_t *descriptors)
+{
+    wire_t w = {NULL, payload->data + payload->used, span.size, 0U, descriptors, COG_OK};
+    if (span.size > payload->capacity - payload->used) w.error = COG_ERROR_LIMIT;
+    else {
+        w.error = read(context, span.offset, payload->data + payload->used, span.size);
+        if (w.error == COG_OK) payload->used += span.size;
+    }
+    return w;
+}
+
+static cog_result_t log_record_end(const wire_t *w)
+{
+    if (w->error != COG_OK) return w->error;
+    return w->at == w->capacity ? COG_OK : COG_ERROR_PROTOCOL;
+}
+
+cog_result_t cog_store_log_materialize(const cog_store_log_index_t *index,
+    cog_store_log_read_fn read, void *context, cog_store_codec_workspace_t *payload,
+    cog_store_codec_workspace_t *descriptors, cog_session_snapshot_t *out)
+{
+    cog_session_snapshot_t v = index->layout;
+    if (index->node_count != v.node_count || index->ledger_count != v.ledger_count ||
+        index->context_count != v.context_count || index->binding_count != v.context_binding_count ||
+        index->job_count != v.tool_job_count) return COG_ERROR_PROTOCOL;
+    wire_t w = log_record(index->identity, read, context, payload, descriptors);
+    string(&w, &v.session_id); string(&w, &v.parent_session_id);
+    cog_result_t rc = log_record_end(&w);
+    if (rc != COG_OK) return rc;
+    cog_node_data_t *nodes = array(&w, v.node_count, sizeof(*nodes));
+    cog_tool_ledger_record_t *records = array(&w, v.ledger_count, sizeof(*records));
+    cog_session_context_t *contexts = array(&w, v.context_count, sizeof(*contexts));
+    cog_session_context_binding_t *bindings = array(&w, v.context_binding_count, sizeof(*bindings));
+    cog_tool_job_record_t *jobs = array(&w, v.tool_job_count, sizeof(*jobs));
+    if (w.error != COG_OK) return w.error;
+    for (size_t i = 0U; i < v.node_count; ++i) {
+        w = log_record(index->nodes[i], read, context, payload, descriptors);
+        log_node(&w, &nodes[i]);
+        rc = log_record_end(&w);
+        if (rc != COG_OK) return rc;
+    }
+    for (size_t i = 0U; i < v.ledger_count; ++i) {
+        w = log_record(index->ledger[i], read, context, payload, descriptors);
+        ledger(&w, &records[i]);
+        rc = log_record_end(&w);
+        if (rc != COG_OK) return rc;
+    }
+    for (size_t i = 0U; i < v.context_count; ++i) {
+        w = log_record(index->contexts[i], read, context, payload, descriptors);
+        context_record(&w, &contexts[i]);
+        rc = log_record_end(&w);
+        if (rc != COG_OK) return rc;
+    }
+    for (size_t i = 0U; i < v.context_binding_count; ++i) {
+        w = log_record(index->bindings[i], read, context, payload, descriptors);
+        binding_record(&w, &bindings[i]);
+        rc = log_record_end(&w);
+        if (rc != COG_OK) return rc;
+    }
+    for (size_t i = 0U; i < v.tool_job_count; ++i) {
+        w = log_record(index->jobs[i], read, context, payload, descriptors);
+        job_record(&w, &jobs[i]);
+        rc = log_record_end(&w);
+        if (rc != COG_OK) return rc;
+    }
+    v.nodes = nodes; v.ledger = records; v.contexts = contexts;
+    v.context_bindings = bindings; v.tool_jobs = jobs;
+    *out = v;
+    return COG_OK;
 }
 
 /* The v1 writer emitted a deliberately narrow JSON schema: all payload strings
