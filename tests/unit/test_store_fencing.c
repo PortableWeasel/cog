@@ -247,7 +247,8 @@ static void recover_background_job(const char *base, bool accepted)
     cog_store_load_report_t report;
     CHECK(cog_store_load_ex(st, id, COG_STORE_LOAD_REPLAY, &conversation, &report) == COG_ERROR_INDETERMINATE);
     CHECK(conversation == NULL);
-    CHECK(cog_store_checkpoint_load(st, id, cp, COG_STORE_LOAD_INSPECT, &conversation, &report) == COG_OK);
+    CHECK(cog_store_history_load(st, id, &conversation, &report) == COG_OK);
+    CHECK(report.checkpoint_generation == cp.generation);
     CHECK(report.indeterminate_jobs == 1U && report.indeterminate_tools == (accepted ? 0U : 1U));
     CHECK(!report.replay_safe && report.source_version == 4U);
     cog_tool_job_record_t job;
@@ -419,19 +420,29 @@ static void stale_temp_checkpoint(void)
 static void draft_publication(const char *base)
 {
     cog_store_t *s=store(base,true);
+    cog_store_t *reader=store(base,true);
     cog_session_t *c=session("draft");
+    cog_session_t *loaded=NULL;
+    cog_store_load_report_t report={0};
     cog_store_owner_t owner={1U,717U};
     cog_store_owner_guard_t *g=NULL;
     cog_store_checkpoint_t checkpoint;
     CHECK(cog_store_stream_drafts(s));
     CHECK(cog_store_owner_compare_exchange(s,"draft",(cog_store_owner_t){0},owner,
         (cog_store_checkpoint_t){0})==COG_OK);
+    CHECK(cog_store_history_load(reader,"draft",&loaded,&report)==COG_ERROR_NOT_FOUND);
+    CHECK(loaded==NULL && report.checkpoint_generation==0U);
     CHECK(cog_store_owner_acquire(s,"draft",owner,&g)==COG_OK);
     const cog_message_t user={.role=COG_MESSAGE_ROLE_USER,.content="prompt",.content_len=6U};
     CHECK(cog_session_append(c,&user,NULL)==COG_OK && cog_store_save(s,c)==COG_OK);
     CHECK(cog_store_stream_append(g,2U,0U,"bad",3U)==COG_ERROR_INVALID_STATE);
     CHECK(cog_store_stream_append(g,1U,0U,"first",5U)==COG_OK);
     CHECK(cog_store_owner_read(s,"draft",&owner,&checkpoint)==COG_OK && checkpoint.generation==1U);
+    CHECK(cog_store_history_load(reader,"draft",&loaded,&report)==COG_OK);
+    CHECK(report.checkpoint_generation==1U && report.replay_safe);
+    cog_session_snapshot_t history;
+    CHECK(cog_session_snapshot_view(loaded,&history)==COG_OK && history.node_count==1U);
+    CHECK(strcmp(history.nodes[0].content,"prompt")==0);
     CHECK(cog_store_stream_append(g,1U,0U,"duplicate",9U)==COG_ERROR_INVALID_STATE);
 
     fail_temp_unlink=true;
@@ -450,7 +461,17 @@ static void draft_publication(const char *base)
     const cog_message_t reply={.role=COG_MESSAGE_ROLE_ASSISTANT,.content=text,.content_len=length};
     CHECK(cog_session_append(c,&reply,NULL)==COG_OK && cog_store_save(s,c)==COG_OK);
     CHECK(cog_store_stream_read(g,2U,text,sizeof(text),&length)==COG_ERROR_NOT_FOUND);
+    CHECK(cog_session_snapshot_view(loaded,&history)==COG_OK && history.node_count==1U);
+    cog_session_free(loaded);
+    loaded=NULL;
+    CHECK(cog_store_history_load(reader,"draft",&loaded,&report)==COG_OK);
+    CHECK(report.checkpoint_generation==3U);
+    CHECK(cog_session_snapshot_view(loaded,&history)==COG_OK && history.node_count==2U);
+    CHECK(history.nodes[1].parent_id==history.nodes[0].node_id);
+    CHECK(strcmp(history.nodes[1].content,"first second")==0);
     CHECK(cog_store_owner_release(g)==COG_OK);
+    cog_session_free(loaded);
+    cog_store_free(reader);
     cog_session_free(c);cog_store_free(s);
 }
 static void session_limit_race(void)

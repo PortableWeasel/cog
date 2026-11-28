@@ -210,6 +210,25 @@ counting/publication, including owner bootstrap, so distinct session IDs cannot
 oversubscribe it. Concurrent admission may return AGAIN; after the winner commits
 a full store returns LIMIT and never prunes stored sessions. Capacity failures return LIMIT without publication.
 
+## Frontend history inspection
+
+A frontend opens a store on its owning thread and calls
+`cog_store_history_list` with a count limit. The file backend returns a sorted,
+owned result or an error with empty outputs. It checks the count before
+allocating. The existing custom backend interface has no bounded list callback,
+so custom backends may continue to use `cog_store_list`.
+
+The frontend passes a selected ID to `cog_store_history_load`. The file backend
+pins the generation from the published manifest and materializes that exact
+committed tree within the configured checkpoint capacity. A newer commit from
+another context may become visible on the next call. The returned owned session
+supplies node and parent IDs through `cog_session_snapshot_view`. The report
+identifies the generation and preserves uncertainty about prior tool and job
+effects. An absent session or owner-only reservation returns NOT_FOUND. Loading
+history acquires no execution guard, recovers no streaming draft, and performs no
+provider or tool work. Resume, fork, and recovery retain their existing authority
+checks and APIs.
+
 ## Executable evidence
 
 `test_session_store` covers public lifecycle/error paths, journal checkpoints,

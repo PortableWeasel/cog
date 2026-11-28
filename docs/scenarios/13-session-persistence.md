@@ -37,6 +37,28 @@ verifies that finishing the reply retires the draft. `runtime-headless` checks
 that pinned instruction preflight uses the same replay-safe parent while the
 runtime view exposes the incomplete node.
 
+## Browse history while a runtime owns the session
+
+1. A frontend opens a separate store context and calls
+   `cog_store_history_list` with its session count limit. If the list exceeds
+   the limit, the call returns LIMIT and exposes no partial list.
+2. The user selects a session. `cog_store_history_load` opens the published
+   checkpoint in inspect mode. An owner-only reservation returns NOT_FOUND.
+   A committed checkpoint returns its exact generation and uncertainty counts,
+   even while another context holds the execution guard.
+3. The frontend reads the branch tree with `cog_session_snapshot_view` and
+   releases the owned session with `cog_session_free`. An active streaming
+   draft stays out of the tree. A later load sees newly published replies
+   without changing a previously loaded tree.
+4. A subsequent resume request still goes through runtime ownership admission.
+   In the GUI, the user can browse a session while its owner is live, then
+   resume only after the owner has released it.
+
+`unit-session-store` covers the bounded listing and absent session.
+`unit-store-fencing` covers the live guard, draft exclusion, stable checkpoint
+identity, and uncertain job evidence. The GUI browser suite exercises browsing
+with a competing owner, resume, and branching.
+
 ## Original snapshot trace
 
 Stage 14.D pass-2 retrace from public-contract baseline `29b41e8`.

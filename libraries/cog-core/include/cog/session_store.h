@@ -587,6 +587,46 @@ cog_result_t cog_store_list(cog_store_t *store,
                              size_t *out_count);
 
 /**
+ * @brief List session IDs for a frontend with a caller-specified count bound.
+ * @param[in,out] store Store used on its owning thread.
+ * @param[in] max_count Maximum number of IDs to return. Zero permits no IDs.
+ * @param[out] out_ids Sorted caller-owned strings and array, as in cog_store_list.
+ * @param[out] out_count Number of IDs.
+ * @return OK, NULL_PTR, LIMIT when the scan exceeds max_count, AGAIN if
+ * the allocated array fills first after growth between scans, IO, NOMEM,
+ * or UNSUPPORTED for custom backends (their list callback has no count limit).
+ * The file backend checks the count before allocating. The in-memory null
+ * backend returns an empty list. No partial listing escapes on error.
+ * Provided output slots are reset to NULL and zero before validation.
+ * This read-only listing grants no ownership. An ID can cease to be available
+ * or have no committed checkpoint when subsequently inspected.
+ */
+cog_result_t cog_store_history_list(cog_store_t *store, size_t max_count,
+                                   char ***out_ids, size_t *out_count);
+
+/**
+ * @brief Load the session tree from a committed checkpoint for display.
+ * @param[in,out] store Store used on its owning thread.
+ * @param[in] id Session ID.
+ * @param[out] out Owned session copy, freed with cog_session_free. Borrow its
+ * nodes, selected path, and context history via cog_session_snapshot_view.
+ * @param[out] report Inspection evidence including the exact nonzero
+ * checkpoint generation, replay safety and unresolved tool/job counts.
+ * @return OK, NULL_PTR, INVALID_ARG, OVERFLOW, NOT_FOUND when no generation
+ * is published, or the underlying inspection errors, including LIMIT, IO,
+ * PROTOCOL and UNSUPPORTED. Out is NULL and report unchanged on failure.
+ * The file backend reads one published manifest and loads that exact
+ * generation within its configured checkpoint capacity. Fenced custom
+ * backends use their owner_read and exact checkpoint inspection callbacks.
+ * A separate context may publish a newer generation during the read.
+ * No guard, draft recovery, disk write, or provider or tool work is performed.
+ * An owner-only reservation and generation-zero legacy history are not
+ * committed checkpoints for this API.
+ */
+cog_result_t cog_store_history_load(cog_store_t *store, const char *id,
+                                   cog_session_t **out, cog_store_load_report_t *report);
+
+/**
  * @brief Check if a session exists.
  *
  * @param[in] store Store instance.

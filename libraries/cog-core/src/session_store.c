@@ -1022,7 +1022,7 @@ static cog_result_t file_append(void *ctx, const cog_session_t *session, const c
     if (!session_contains(session, node)) return COG_ERROR_INVALID_STATE;
     return file_commit(s, session, find_guard(s, cog_session_id(session)), false, true, node, NULL);
 }
-static cog_result_t file_load_common(cog_store_t *s, const char *id, uint64_t exact,
+static cog_result_t file_load_common(cog_store_t *s, const char *id, uint64_t exact, bool committed_only,
     cog_store_load_mode_t mode, cog_session_t **out, cog_store_load_report_t *report)
 {
     if (out != NULL) *out = NULL;
@@ -1045,7 +1045,9 @@ static cog_result_t file_load_common(cog_store_t *s, const char *id, uint64_t ex
                 (context_history(&v) ? COG_STORE_FORMAT_V3 : COG_STORE_FORMAT_V2)) :
                 (uint32_t)(s->read_buffer[GEN_SIZE + 7U] - '0');
         r.checkpoint_generation = g;
-    } else if (rc == COG_OK) rc = legacy_read(s, dir, id, mode, &v, &r);
+    } else if (rc == COG_OK) {
+        rc = committed_only ? COG_ERROR_NOT_FOUND : legacy_read(s, dir, id, mode, &v, &r);
+    }
     (void)close(dir);
     if (rc != COG_OK) return rc;
     if (!str_eq(v.session_id, id)) return COG_ERROR_PROTOCOL;
@@ -1092,12 +1094,12 @@ static cog_result_t file_load_common(cog_store_t *s, const char *id, uint64_t ex
 }
 static cog_result_t file_load_ex(void *ctx, const char *id, cog_store_load_mode_t mode,
     cog_session_t **out, cog_store_load_report_t *report)
-{ return file_load_common(ctx, id, 0U, mode, out, report); }
+{ return file_load_common(ctx, id, 0U, false, mode, out, report); }
 static cog_result_t file_load(void *ctx, const char *id, cog_session_t **out)
 { cog_store_load_report_t report; return file_load_ex(ctx, id, COG_STORE_LOAD_REPLAY, out, &report); }
 static cog_result_t file_checkpoint_load(void *ctx, const char *id, cog_store_checkpoint_t cp,
     cog_store_load_mode_t mode, cog_session_t **out, cog_store_load_report_t *report)
-{ return cp.generation == 0U ? COG_ERROR_NOT_FOUND : file_load_common(ctx, id, cp.generation, mode, out, report); }
+{ return cp.generation == 0U ? COG_ERROR_NOT_FOUND : file_load_common(ctx, id, cp.generation, true, mode, out, report); }
 static cog_result_t file_checkpoint_save(void *ctx, const cog_session_t *session, const void *guard,
     cog_store_checkpoint_t *out)
 {
@@ -1284,9 +1286,8 @@ static cog_result_t file_delete(void *ctx, const char *id)
 }
 static int compare_ids(const void *a, const void *b)
 { return strcmp(*(char *const *)a, *(char *const *)b); }
-static cog_result_t file_list(void *ctx, char ***out, size_t *count)
+static cog_result_t file_list_bounded(cog_store_t *s, size_t max_count, char ***out, size_t *count)
 {
-    cog_store_t *s = ctx;
     if (s == NULL || out == NULL || count == NULL) return COG_ERROR_NULL_PTR;
     *out = NULL; *count = 0U;
     int base = open_base(s, false);
@@ -1296,8 +1297,11 @@ static cog_result_t file_list(void *ctx, char ***out, size_t *count)
     if (rc != COG_OK) return rc;
     /* list is explicitly an output constructor; allocation belongs to caller. */
     size_t n = 0U; const char *name;
-    while ((rc = directory_next(&cursor, &name)) == COG_OK && name != NULL)
-        if (file_exists(s, name)) ++n;
+    while ((rc = directory_next(&cursor, &name)) == COG_OK && name != NULL) {
+        if (!file_exists(s, name)) continue;
+        if (n == max_count) { rc = COG_ERROR_LIMIT; break; }
+        ++n;
+    }
     if (rc != COG_OK) { (void)close(cursor.fd); return rc; }
     if (n > SIZE_MAX / sizeof(char *)) { (void)close(cursor.fd); return COG_ERROR_LIMIT; }
     char **ids = n == 0U ? NULL : calloc(n, sizeof(*ids));
@@ -1305,7 +1309,7 @@ static cog_result_t file_list(void *ctx, char ***out, size_t *count)
     if (lseek(cursor.fd, 0, SEEK_SET) < 0) { (void)close(cursor.fd); free(ids); return COG_ERROR_IO; }
     cursor.at = 0U; cursor.size = 0U; size_t at = 0U;
     while ((rc = directory_next(&cursor, &name)) == COG_OK && name != NULL) if (file_exists(s, name)) {
-        if (at == n) { rc = COG_ERROR_AGAIN; break; }
+        if (at == n) { rc = at == max_count ? COG_ERROR_LIMIT : COG_ERROR_AGAIN; break; }
         ids[at] = strdup(name);
         if (ids[at] == NULL) { rc = COG_ERROR_NOMEM; break; }
         ++at;
@@ -1315,6 +1319,8 @@ static cog_result_t file_list(void *ctx, char ***out, size_t *count)
     if (at > 1U) qsort(ids, at, sizeof(*ids), compare_ids);
     *out = ids; *count = at; return COG_OK;
 }
+static cog_result_t file_list(void *ctx, char ***out, size_t *count)
+{ return file_list_bounded(ctx, SIZE_MAX, out, count); }
 static cog_result_t null_save(void *ctx, const cog_session_t *s)
 { (void)ctx; (void)s; return COG_ERROR_UNSUPPORTED; }
 static cog_result_t null_append(void *ctx, const cog_session_t *s, const cog_session_node_t *n)
@@ -1464,6 +1470,37 @@ cog_result_t cog_store_list(cog_store_t *s, char ***ids, size_t *count)
 {
     if (s == NULL || ids == NULL || count == NULL) return COG_ERROR_NULL_PTR;
     *ids = NULL; *count = 0U; return s->backend->list(s->context, ids, count);
+}
+cog_result_t cog_store_history_list(cog_store_t *s, size_t max_count, char ***ids, size_t *count)
+{
+    if (ids != NULL) *ids = NULL;
+    if (count != NULL) *count = 0U;
+    if (s == NULL || ids == NULL || count == NULL) return COG_ERROR_NULL_PTR;
+    if (s->backend == &cog_store_file_backend)
+        return file_list_bounded(s, max_count, ids, count);
+    return s->backend == &cog_store_null_backend ? COG_OK : COG_ERROR_UNSUPPORTED;
+}
+cog_result_t cog_store_history_load(cog_store_t *s, const char *id, cog_session_t **out,
+    cog_store_load_report_t *report)
+{
+    if (out != NULL) *out = NULL;
+    if (s == NULL || out == NULL || report == NULL) return COG_ERROR_NULL_PTR;
+    if (s->backend == &cog_store_file_backend)
+        return file_load_common(s, id, 0U, true, COG_STORE_LOAD_INSPECT, out, report);
+
+    cog_store_owner_t owner;
+    cog_store_checkpoint_t checkpoint;
+    cog_result_t rc = cog_store_owner_read(s, id, &owner, &checkpoint);
+    if (rc != COG_OK) return rc;
+    if (checkpoint.generation == 0U) return COG_ERROR_NOT_FOUND;
+
+    cog_store_load_report_t inspection = {0};
+    rc = cog_store_checkpoint_load(s, id, checkpoint, COG_STORE_LOAD_INSPECT, out, &inspection);
+    if (rc == COG_OK) {
+        inspection.checkpoint_generation = checkpoint.generation;
+        *report = inspection;
+    }
+    return rc;
 }
 /** @brief Query presence without granting replay or execution. */
 bool cog_store_exists(cog_store_t *s, const char *id)

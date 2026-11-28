@@ -79,6 +79,16 @@ static void basics(const char *base)
     CHECK(strcmp(ids[0],"a") == 0 && strcmp(ids[1],"z") == 0);
     for (size_t i=0U;i<count;++i) free(ids[i]);
     free(ids);
+    ids = NULL;
+    CHECK(cog_store_history_list(st, 1U, &ids, &count) == COG_ERROR_LIMIT);
+    CHECK(ids == NULL && count == 0U);
+    CHECK(cog_store_history_list(st, 2U, &ids, &count) == COG_OK && count == 2U);
+    CHECK(strcmp(ids[0], "a") == 0 && strcmp(ids[1], "z") == 0);
+    for (size_t i = 0U; i < count; ++i) free(ids[i]);
+    free(ids);
+    const uint64_t previous_generation = report.checkpoint_generation;
+    CHECK(cog_store_history_load(st, "absent", &loaded, &report) == COG_ERROR_NOT_FOUND);
+    CHECK(loaded == NULL && report.checkpoint_generation == previous_generation);
     CHECK(cog_store_load(st,"absent",&loaded) == COG_ERROR_NOT_FOUND && loaded == NULL);
     const char *const bad[] = {"", ".", "..", "a/b", "a\\b", "bad\001", ".cog-domain.lock"};
     for (size_t i=0U;i<sizeof(bad)/sizeof(bad[0]);++i) {
@@ -249,6 +259,8 @@ static void custom_backend(void)
     CHECK(cog_store_load(st,"custom",&out)==COG_OK && out!=NULL); CHECK(cog_store_exists(st,"custom"));
     CHECK(cog_store_delete(st,"custom")==COG_ERROR_UNSUPPORTED);
     char **ids=NULL;size_t n=0U;CHECK(cog_store_list(st,&ids,&n)==COG_OK && ids==NULL && n==0U);
+    CHECK(cog_store_history_list(st, 1U, &ids, &n) == COG_ERROR_UNSUPPORTED);
+    CHECK(ids == NULL && n == 0U);
     CHECK(c.calls==6U); CHECK(cog_session_reset(s)==COG_ERROR_INVALID_STATE);
     CHECK(cog_session_discard_node(s,cog_session_active(s))==COG_ERROR_INVALID_STATE); cog_store_free(st); cog_session_free(s); cog_session_free(out);
     cog_store_vtable_t bad=custom_vtable;bad.load_ex=NULL;
