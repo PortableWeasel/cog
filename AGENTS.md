@@ -194,6 +194,8 @@ PoC code is reference material, not library code: port ideas into
 
 ## Working here
 
+- Maintain standalone documentation diagrams directly in SVG.
+
 - **Headers before implementation.** Always. No exceptions.
 - **Trace scenarios to find gaps.** Every new feature gets a scenario trace.
 - **Iterate at least 3 times.** The first design is never right.

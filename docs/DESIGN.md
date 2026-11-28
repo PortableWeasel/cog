@@ -297,7 +297,7 @@ library dependency from core to the application or provider implementation.
 
 ![Instruction support block diagram](instruction-blocks.svg)
 
-[Editable Graphviz source](instruction-blocks.dot). Diagram pass 1 mapped the
+The first diagram pass mapped the
 seven blocks onto existing processes/libraries. Pass 2 made caller-supplied
 sources bypass the shared reader for every catalog/scope path. Pass 3 separated
 the implemented lifecycle from the still-open durable/worker capsule contracts.
