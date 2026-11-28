@@ -260,12 +260,27 @@ static cog_result_t finish_launch(cog_cli_app_t *app,cog_result_t disposition,co
     return cli_execution_barrier(app,CLI_AFTER_TOOL_SAVE,CLI_POLICY,next);
 }
 
+static void preview_output(void *user, const char *text, size_t bytes)
+{
+    cog_cli_app_t *app = user;
+    if (bytes > app->opts.max_tool_output_bytes - app->tool_preview_bytes) return;
+    memcpy(app->result_storage + app->tool_preview_bytes, text, bytes);
+    app->tool_preview_bytes += bytes;
+}
+
 cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
 {
     *next = CLI_POLICY;
     if(app->runtime_owner!=NULL && app->runtime_owner->scope_replaced){app->runtime_owner->scope_replaced=false;return cli_execution_barrier(app,CLI_AFTER_TOOL_SAVE,CLI_POLICY,next);}
     if (app->terminal_result_pending) return app->tool_result_error;
+    if (app->execution != NULL && !app->tool_done &&
+        app->published_tool_bytes < app->tool_preview_bytes) {
+        app->published_tool_bytes = app->tool_preview_bytes;
+        app->display_sequence++;
+        return cli_execution_barrier(app, CLI_AFTER_TEXT, CLI_TOOL, next);
+    }
     if (app->execution != NULL && app->tool_done) {
+        app->tool_preview_bytes = app->published_tool_bytes = 0U;
         cog_toolkit_result_t result = {0};
         size_t required = 0U;
         /* Capture beyond the result prefix; record_result uses memmove. */
@@ -394,6 +409,10 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
             .max_json_depth = 64U, .codec_workspace_bytes = CLI_CODEC_BYTES,
             .timeout_ms = app->opts.max_tool_ms, .terminate_grace_ms = 100U,
             .user = userdata, .owner_guard = app->guard};
+        if (!launch && runtime != NULL && app->runtime_config.stream_tool_output) {
+            config.output_chunk = preview_output;
+            config.output_user = app;
+        }
         if(launch){
             config.max_output_bytes=runtime->config.session.max_tool_job_output_bytes;
             config.timeout_ms=runtime->config.background_job_timeout_ms;

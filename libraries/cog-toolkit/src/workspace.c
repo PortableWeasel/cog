@@ -188,6 +188,8 @@ cog_result_t cog_workspace_free(cog_workspace_t *workspace)
     return COG_OK;
 }
 
+static void sanitize_capture(workspace_execution_t *execution);
+
 void cog_workspace_capture(workspace_execution_t *execution, const char *bytes, size_t length)
 {
     size_t left = execution->config.max_output_bytes - execution->output.output_len;
@@ -196,6 +198,7 @@ void cog_workspace_capture(workspace_execution_t *execution, const char *bytes, 
     execution->output.output_len += copy;
     execution->capture[execution->output.output_len] = '\0';
     if (copy != length) { execution->output.truncated = true; }
+    if (execution->config.output_chunk != NULL && copy != 0U) sanitize_capture(execution);
 }
 
 /* Keep the public result a valid UTF-8 C string, including at the capture edge.
@@ -204,13 +207,14 @@ static void sanitize_capture(workspace_execution_t *execution)
 {
     unsigned char *text = (unsigned char *)execution->capture;
     size_t length = execution->output.output_len;
-    size_t i = 0U;
+    size_t i = execution->sanitized_bytes;
     while (i < length) {
         unsigned char ch = text[i];
         if (ch != 0U && ch < 0x80U) { i++; continue; }
         size_t count = ch >= 0xC2U && ch <= 0xDFU ? 2U :
                        ch >= 0xE0U && ch <= 0xEFU ? 3U :
                        ch >= 0xF0U && ch <= 0xF4U ? 4U : 0U;
+        if (count > length - i && !execution->done) break;
         if (count != 0U && count > length - i && execution->output.truncated) {
             execution->output.output_len = i; text[i] = 0U; break;
         }
@@ -220,6 +224,11 @@ static void sanitize_capture(workspace_execution_t *execution)
         if (valid && count == 4U) { valid = !(ch == 0xF0U && text[i + 1U] < 0x90U) && !(ch == 0xF4U && text[i + 1U] >= 0x90U); }
         if (valid) { i += count; } else { text[i++] = '?'; }
     }
+    if (execution->config.output_chunk != NULL && i > execution->sanitized_bytes) {
+        execution->config.output_chunk(execution->config.output_user,
+            execution->capture + execution->sanitized_bytes, i - execution->sanitized_bytes);
+    }
+    execution->sanitized_bytes = i;
 }
 
 void cog_workspace_finish(workspace_execution_t *execution, cog_result_t status)
@@ -549,11 +558,14 @@ static cog_result_t file_step(workspace_execution_t *execution)
     ssize_t bytes = read(execution->fd, execution->file + execution->file_len, count);
     if (bytes < 0) { return errno == EINTR ? COG_OK : COG_ERROR_IO; }
     if ((size_t)bytes > left) { return COG_ERROR_LIMIT; }
+    if (execution->operation == WORKSPACE_READ && bytes > 0 && execution->config.output_chunk != NULL)
+        cog_workspace_capture(execution, execution->file + execution->file_len, (size_t)bytes);
     execution->file_len += (size_t)bytes;
     if (bytes != 0) { return COG_OK; }
     execution->file[execution->file_len] = '\0';
     if (execution->operation == WORKSPACE_READ) {
-        cog_workspace_capture(execution, execution->file, execution->file_len);
+        if (execution->config.output_chunk == NULL)
+            cog_workspace_capture(execution, execution->file, execution->file_len);
         cog_workspace_finish(execution, COG_OK);
     } else if (execution->operation == WORKSPACE_EDIT) { return prepare_edit(execution); }
     else {

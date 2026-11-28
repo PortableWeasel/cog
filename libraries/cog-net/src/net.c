@@ -167,6 +167,27 @@ static int connection_ready(void *data, char *primary_ip, char *local_ip,
     if (r->ctx->budget != 0U) --r->ctx->budget;
     return CURL_PREREQFUNC_OK;
 }
+static void inspect_http(net_request_t *r, cog_net_http_part_t part, const char *bytes, size_t len)
+{
+    if (r->ctx->http_inspector != NULL) {
+        r->ctx->observing = true;
+        r->ctx->http_inspector(r->ctx->http_user, r->ctx, r->id, part, bytes, len);
+        r->ctx->observing = false;
+    }
+}
+
+static int inspect_transfer(CURL *easy, curl_infotype kind, char *data, size_t size, void *user)
+{
+    net_request_t *r = user;
+    if (r->easy == easy && r->active) {
+        if (kind == CURLINFO_HEADER_IN) inspect_http(r, COG_NET_RESPONSE_HEADERS, data, size);
+        if (kind == CURLINFO_DATA_IN) inspect_http(r, COG_NET_RESPONSE_BODY, data, size);
+        if (kind == CURLINFO_HEADER_OUT) inspect_http(r, COG_NET_REQUEST_HEADERS, data, size);
+        if (kind == CURLINFO_DATA_OUT) inspect_http(r, COG_NET_REQUEST_BODY, data, size);
+    }
+    return 0;
+}
+
 static size_t receive_body(char *ptr, size_t size, size_t nmemb, void *data)
 {
     net_request_t *r = data;
@@ -354,6 +375,8 @@ cog_result_t cog_net_new(cog_net_ctx_t **out, const cog_net_config_t *config)
     ctx->stall_ms = config->stall_timeout_ms != 0U ? config->stall_timeout_ms : 30000U;
     ctx->quantum = config->service_quantum != 0U ? config->service_quantum : 16U;
     ctx->global_selected = NO_SELECTION;
+    ctx->http_inspector = config->http_inspector;
+    ctx->http_user = config->http_user;
     ctx->observer = config->observer; ctx->observer_user = config->observer_user;
     if (ctx->chunks == SIZE_MAX || ctx->header_bytes == SIZE_MAX ||
         !mul_ok(ctx->max_connections, sizeof(*ctx->requests), &total) ||
@@ -512,6 +535,11 @@ cog_result_t cog_net_request(cog_net_ctx_t *ctx, const char *method, const char 
     SETOPT(r, CURLOPT_NOSIGNAL, 1L);
     SETOPT(r, CURLOPT_PROTOCOLS_STR, "https");
     SETOPT(r, CURLOPT_CONNECTTIMEOUT_MS, (long)ctx->connect_ms);
+    if (ctx->http_inspector != NULL) {
+        SETOPT(r, CURLOPT_DEBUGFUNCTION, inspect_transfer);
+        SETOPT(r, CURLOPT_DEBUGDATA, r);
+        SETOPT(r, CURLOPT_VERBOSE, 1L);
+    }
     SETOPT(r, CURLOPT_WRITEFUNCTION, receive_body);
     SETOPT(r, CURLOPT_WRITEDATA, r);
     SETOPT(r, CURLOPT_HEADERFUNCTION, receive_header);

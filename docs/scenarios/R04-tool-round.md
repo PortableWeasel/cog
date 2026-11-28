@@ -175,3 +175,18 @@ already-recorded matching results; older groups must be complete. Store/ledger/
 guard/policy checks still determine effect admission. After results are durable,
 normal send requires COMPLETE history and revalidates future bytes. Header-only
 [three-pass gate](../DESIGN.md#providers-messages-and-prompts); no runtime pass claimed.
+
+### Embedded GUI streaming and node inspection
+
+With `stream_tool_output` enabled, foreground workspace polls emit bounded
+UTF-8 fragments through `cog_tool_async_config_t.output_chunk`. A view can
+contain one transient TOOL row with node ID zero. A receipt releases its frozen
+copy. Completion, cancellation and timeout use the usual single result-save
+path before the follow-up provider send. Background job receipts stay separate.
+
+The GUI joins each provider HTTP exchange to the last committed request context
+node and the assistant child published for that round. Retries have distinct
+request IDs. The optional `cog_net_config_t.http_inspector` sees application
+headers and entity bytes, including streamed SSE. The worker redacts header
+values before retaining an exchange. Selection reads bounded worker memory,
+including after browser reconnect. Store recovery has no HTTP recording.

@@ -523,6 +523,14 @@ cog_result_t cog_cli_service(void *arg, uint64_t now, uint64_t *deadline)
                 *deadline = now;
             }
             if (app->shutdown) cog_core_stop(app->core);
+            else if (h->publication_pending && h->resume_state == CLI_TOOL &&
+                     app->execution != NULL && !app->tool_done && !app->cancelling) {
+                /* Keep draining output and enforcing the tool timeout while a
+                   renderer holds its immutable preview. Commit after receipt. */
+                rc = cog_toolkit_execution_poll(app->execution, now, &app->tool_done, &next);
+                if (rc != COG_OK) return rc;
+                if (next < *deadline) *deadline = next;
+            }
             else if (h->publication_pending && app->active && app->cancelling) {
                 /* Preserve the borrowed frame while servicing the interrupted turn. */
                 bool done;
@@ -569,7 +577,7 @@ cog_result_t cog_cli_service(void *arg, uint64_t now, uint64_t *deadline)
         rc = cog_toolkit_execution_poll(app->execution, now, &app->tool_done, &next);
         if (rc != COG_OK) return rc;
         if (next < *deadline) *deadline = next;
-        if (app->tool_done) return schedule(app, COG_EVENT_TOOL_RESULT);
+        if (app->tool_done || app->tool_preview_bytes > app->published_tool_bytes) return schedule(app, COG_EVENT_TOOL_RESULT);
     }
     if (!app->active && !app->event_queued && !app->shutdown) {
         cli_input_t *oldest = NULL;

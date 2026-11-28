@@ -97,7 +97,7 @@ struct cog_cli_app {
     bool terminal_result_pending, result_node_added, assistant_pending;
     cog_message_status_t pending_assistant_status;
     cog_result_t assistant_error;
-    size_t pending_result_len;
+    size_t pending_result_len, tool_preview_bytes, published_tool_bytes;
     cog_result_t tool_result_error;
     int signal_fd;
     cog_result_t deferred_error;

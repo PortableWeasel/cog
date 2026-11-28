@@ -90,6 +90,11 @@ typedef struct cog_tool_async_config {
     void *user; /**< Borrowed workspace/policy config; valid until destroy. */
     cog_store_owner_guard_t *owner_guard; /**< Required for owned-session effects;
        borrowed by execution constructor until destroy, validated before start. */
+    /** Optional owner-thread sink for append-only, valid UTF-8 output fragments.
+     * Bytes are borrowed until return. Copy within max_output_bytes, without
+     * blocking or reentering the tool. The final result remains authoritative. */
+    void (*output_chunk)(void *user, const char *text, size_t bytes);
+    void *output_user;
 } cog_tool_async_config_t;
 
 /** @brief Borrowed final tool outcome, retained until destroy. */

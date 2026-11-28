@@ -934,3 +934,9 @@ dependencies, O's source/review/integration/finalize tickets and later fixes.
 `tix show bcc629b` maps all removed document paths to their verbatim ticket
 records, with source revision and content hashes. Historical draft/gate wording
 in those attachments does not supersede current headers or reopen completed work.
+
+Embedded controllers can opt into foreground tool output in acknowledged runtime
+views. Tool previews share the transient node ID and incomplete status used for
+assistant text. The terminal tool result remains the durable record. A separate
+optional transport inspector exposes HTTP message bytes to the host for
+node-scoped examination. The existing lifecycle observer remains payload-free.

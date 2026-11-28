@@ -66,6 +66,20 @@ struct cog_net_observation;
 typedef cog_result_t (*cog_net_observer_fn)(void *user,
     const cog_net_ctx_t *ctx, const struct cog_net_observation *observation);
 
+/** @brief HTTP message bytes at the TLS application boundary. Body slices
+ * include HTTP transfer framing. Header and body callback boundaries are
+ * independent of TCP packets. Request header fragments may split a line. */
+typedef enum cog_net_http_part {
+    COG_NET_REQUEST_HEADERS, COG_NET_REQUEST_BODY,
+    COG_NET_RESPONSE_HEADERS, COG_NET_RESPONSE_BODY
+} cog_net_http_part_t;
+
+/** @brief Optional privileged HTTP inspector. Bytes may contain credentials.
+ * Synchronous owner-thread borrow only. Do not block or reenter. The host
+ * owns redaction and bounded retention. Independent of numeric observations. */
+typedef void (*cog_net_http_fn)(void *user, const cog_net_ctx_t *ctx,
+    cog_request_id_t id, cog_net_http_part_t part, const char *bytes, size_t len);
+
 /** @brief Context constructor settings; zero limits select documented defaults. */
 typedef struct cog_net_config {
     size_t max_connections; /**< Transfer slots; default 4, includes terminal retained. */
@@ -84,6 +98,8 @@ typedef struct cog_net_config {
     const char *ca_bundle; /**< Optional copied trust path; NULL uses system trust. */
     cog_net_observer_fn observer; /**< Optional numeric lifecycle feed; NULL off. */
     void *observer_user; /**< Borrowed host state, not copied/freed by Cog. */
+    cog_net_http_fn http_inspector; /**< NULL disables HTTP byte inspection. */
+    void *http_user;
 } cog_net_config_t;
 
 /** @brief Sanitized per-transfer failure class; HTTP is not a transport failure. */

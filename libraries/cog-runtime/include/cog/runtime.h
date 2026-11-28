@@ -237,6 +237,9 @@ typedef struct cog_runtime_config {
      * Recovery/inspection accept job reservations with no timeout or tools.
      */
     uint32_t background_job_timeout_ms;
+    /** Publish transient incomplete TOOL rows (node_id zero) as foreground tools
+     * produce output. A committed result replaces the preview. Default off. */
+    bool stream_tool_output;
 } cog_runtime_config_t;
 /** @brief Slice status, returned even after valid-call driver error. Continue
  * stepping to drain, preserve first failure. done does not imply effect undo. */

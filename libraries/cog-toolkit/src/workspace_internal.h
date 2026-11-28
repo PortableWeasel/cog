@@ -36,6 +36,7 @@ typedef struct workspace_execution {
     const char *new_text;
     const char *command;
     char *capture;
+    size_t sanitized_bytes;
     char *file;
     char *replacement;
     size_t file_len;

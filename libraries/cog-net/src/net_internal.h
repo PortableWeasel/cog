@@ -49,6 +49,8 @@ struct cog_net_ctx {
     cog_net_observer_fn observer;
     void *observer_user;
     cog_result_t observer_result;
+    cog_net_http_fn http_inspector;
+    void *http_user;
     bool observing;
     char *ca_bundle;
     size_t global_selected, fair_next, service_next;
