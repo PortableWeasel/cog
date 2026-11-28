@@ -194,6 +194,8 @@ PoC code is reference material, not library code: port ideas into
 
 ## Working here
 
+- Follow the [frontend coordination rules](docs/FRONTEND-COORDINATION.md) when changing a public contract or validating downstream builds.
+
 - Maintain standalone documentation diagrams directly in SVG.
 
 - **Headers before implementation.** Always. No exceptions.
