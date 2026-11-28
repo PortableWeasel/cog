@@ -60,6 +60,17 @@ install_context(cog_cli_app_t *app,
   }
   return rc;
 }
+static void restrict_prompt_tools(cog_runtime_t *r, cog_prompt_bundle_t *prompt) {
+  if (r->disabled_tool_count == 0U)
+    return;
+  size_t count = 0U;
+  for (size_t i = 0U; i < prompt->tool_count; i++) {
+    if (!cli_runtime_tool_disabled(r, prompt->tools[i].descriptor))
+      r->prompt_bindings[count++] = prompt->tools[i];
+  }
+  prompt->tools = r->prompt_bindings;
+  prompt->tool_count = count;
+}
 cog_result_t cli_runtime_initial_preflight(cog_cli_app_t *app) {
   if(app==NULL)return COG_ERROR_NULL_PTR;
   cog_runtime_t *r=app->runtime_owner;
@@ -102,6 +113,7 @@ cog_result_t cli_runtime_initial_preflight(cog_cli_app_t *app) {
       .messages=app->history,.message_count=count,.max_tokens=input.prompt.max_output_tokens,
       .configuration_generation=r->config.provider.endpoint->generation,.stream=true};
   cog_provider_request_t compiled=input.request;
+  if(rc==COG_OK)restrict_prompt_tools(r,&input.prompt);
   if(rc==COG_OK && r->compiler!=NULL)rc=cog_provider_prompt_compile(r->compiler,r->config.provider.endpoint->vtable,&input,&compiled);
   else if(rc==COG_OK && app->tools_json_len>2U){compiled.tools_json=app->tools_json;compiled.tools_json_len=app->tools_json_len;}
   if(rc==COG_OK)rc=cog_provider_preflight(app->provider,&compiled,missing!=0U ? COG_PROVIDER_PREFLIGHT_PENDING_TOOLS : COG_PROVIDER_PREFLIGHT_COMPLETE);
@@ -495,6 +507,19 @@ cog_result_t cli_runtime_new_admitted(cog_runtime_t **out,
     for(size_t j=0U;j<cog_runtime_delegation_tools.count;j++)
       if(config->tools.bindings[i].descriptor==&cog_runtime_delegation_tools.tools[j])
         coordinated=true;
+  if (config->mutable_tool_availability && (coordinated || override != NULL || r->offline)) {
+    rc = COG_ERROR_UNSUPPORTED;
+    goto fail;
+  }
+  if (config->mutable_tool_availability && config->tools.binding_count != 0U) {
+    r->disabled_tools = calloc(config->tools.binding_count, sizeof(*r->disabled_tools));
+    r->prompt_bindings = calloc(config->tools.binding_count, sizeof(*r->prompt_bindings));
+    r->tools_json_scratch = malloc(config->limits.max_context_bytes);
+    if (!r->disabled_tools || !r->prompt_bindings || !r->tools_json_scratch) {
+      rc = COG_ERROR_NOMEM;
+      goto fail;
+    }
+  }
   if(coordinated) {
     r->host_root_owner=true;
     cog_cli_host_runtime_config_t host={.headless=true,.runtime_config=&r->config,.runtime_owner=r,.signal_fd=-1,.projection_bytes=config->limits.max_view_bytes};
@@ -622,9 +647,11 @@ cog_result_t cli_runtime_compile(cog_cli_app_t *app,
         .tool_count = r->config.tools.binding_count};
     rc = COG_OK;
   }
-  if (rc == COG_OK)
+  if (rc == COG_OK) {
+    restrict_prompt_tools(r, &input.prompt);
     rc = cog_provider_prompt_compile(
         r->compiler, r->config.provider.endpoint->vtable, &input, request);
+  }
   return rc;
 }
 cog_result_t cog_runtime_begin(cog_runtime_t *r) {
@@ -855,6 +882,54 @@ cog_result_t cog_runtime_fork(cog_runtime_t *r, uint64_t node_id) {
     rc = current_snapshot(r);
   return rc;
 }
+cog_result_t cog_runtime_set_disabled_tools(cog_runtime_t *r,
+    const cog_tool_t *const *tools, size_t count) {
+  if (!r || (count != 0U && !tools))
+    return COG_ERROR_NULL_PTR;
+  if (r->offline || r->shutdown || r->foreground_done || r->app->recovery)
+    return COG_ERROR_INVALID_STATE;
+  if (!r->config.mutable_tool_availability || r->host)
+    return COG_ERROR_UNSUPPORTED;
+  cog_cli_app_t *app = r->app;
+  if (r->in_call || r->future_provider || r->control_change || r->instruction_job)
+    return COG_ERROR_AGAIN;
+  if (r->begun) {
+    if (app->active || app->event_queued || app->resuming_policy || app->execution ||
+        app->headless->publication_pending || app->headless->policy_pending)
+      return COG_ERROR_AGAIN;
+    for (size_t i = 0U; i < CLI_INPUTS; i++) {
+      if (app->inputs[i].used)
+        return COG_ERROR_AGAIN;
+    }
+  }
+  if (count > r->config.tools.binding_count)
+    return COG_ERROR_INVALID_ARG;
+  for (size_t i = 0U; i < count; i++) {
+    size_t j = 0U;
+    while (j < r->config.tools.binding_count && r->bindings[j].descriptor != tools[i])
+      j++;
+    if (j == r->config.tools.binding_count)
+      return COG_ERROR_INVALID_ARG;
+    for (j = 0U; j < i; j++) {
+      if (tools[j] == tools[i])
+        return COG_ERROR_INVALID_ARG;
+    }
+  }
+  if (count == 0U && r->disabled_tool_count == 0U)
+    return COG_OK;
+  char *previous = app->tools_json;
+  app->tools_json = r->tools_json_scratch;
+  cog_result_t rc = cli_runtime_tools_json(app, tools, count);
+  if (rc != COG_OK) {
+    app->tools_json = previous;
+    return rc;
+  }
+  r->tools_json_scratch = previous;
+  if (count != 0U)
+    memcpy(r->disabled_tools, tools, count * sizeof(*tools));
+  r->disabled_tool_count = count;
+  return COG_OK;
+}
 cog_result_t cog_runtime_reconcile(cog_runtime_t *r, uint64_t node_id,
                                    const char *call_id,
                                    cog_tool_execution_state_t outcome,
@@ -916,6 +991,9 @@ cog_result_t cog_runtime_close(cog_runtime_t **owner, cog_result_t primary) {
   free(r->scope_bindings);
   free(r->scope_strings);
   free(r->bindings);
+  free(r->disabled_tools);
+  free(r->prompt_bindings);
+  free(r->tools_json_scratch);
   free(r->items);
   free(r);
   *owner = NULL;
@@ -1074,6 +1152,7 @@ cog_runtime_instruction_prepare(cog_runtime_instruction_change_t **out,
         .configuration_generation = r->app->configuration_generation};
     if (rc == COG_OK) rc = cog_instruction_prompt_view(c->snapshot, &input.prompt);
     cog_provider_request_t compiled;
+    if (rc == COG_OK) restrict_prompt_tools(r, &input.prompt);
     if (rc == COG_OK) rc = cog_provider_prompt_compile(r->compiler,
         r->config.provider.endpoint->vtable, &input, &compiled);
     if (rc == COG_OK) rc = cog_provider_preflight(r->app->provider, &compiled,
@@ -1259,6 +1338,7 @@ cog_runtime_reload(cog_runtime_t *r,
             .tool_count = r->config.tools.binding_count};
       if(rc==COG_OK && input.request.max_tokens>input.prompt.max_output_tokens)
         input.request.max_tokens=input.prompt.max_output_tokens;
+      if (rc == COG_OK) restrict_prompt_tools(r, &input.prompt);
       if (rc == COG_OK)
         rc = cog_provider_prompt_compile(compiler, provider->endpoint->vtable,
                                          &input, &request);

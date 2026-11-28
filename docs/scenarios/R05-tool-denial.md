@@ -94,3 +94,19 @@ process-tree cancellation/reaping. Strict and ASan/UBSan writer suites pass;
 delivery evidence (`tix show 03f60d7`) records exact scope and limits.
 Independent review and library integration passed after one correction cycle.
 Application durable-loop integration remains with K.
+
+## Live tool availability
+
+The standalone owner opts in with `cog_runtime_config_t.mutable_tool_availability`.
+Before begin or between turns, `cog_runtime_set_disabled_tools` takes an exact
+set of distinct constructor descriptors. Both prompt compilation paths omit
+the disabled bindings. Dispatch denies an unsolicited call to an omitted tool.
+An empty set restores the constructor and pinned context policies. There is no
+new approval or change to the selected context, session identity, or history.
+
+| Scenario | Expected result |
+| --- | --- |
+| A turn is streaming, an approval is pending, or a view is unacknowledged | Apply returns `AGAIN`. The existing turn can complete with its original policy. |
+| The replacement contains a foreign or duplicate descriptor | Apply returns `INVALID_ARG`. Provider declarations and dispatch retain the previous setting. |
+| The host disables a job-start descriptor after a receipt is committed | Existing jobs and their receipts remain available to the host. New proposals for the disabled descriptor are denied. |
+| A GUI reopens the durable session | The full constructor profile still resolves pinned history and job records. The GUI reapplies its stored disabled set before `cog_runtime_begin`. An older store with no settings file starts with its launch policy. |

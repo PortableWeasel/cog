@@ -35,6 +35,10 @@ struct cog_runtime {
     root outlives children. NULL means this runtime owns its reader. Child jobs
     retain child snapshot/execution identity; source operations lease owner only. */
   cog_prompt_tool_binding_t *bindings;
+  const cog_tool_t **disabled_tools;
+  size_t disabled_tool_count;
+  cog_prompt_tool_binding_t *prompt_bindings;
+  char *tools_json_scratch;
   cog_runtime_scope_binding_t *scope_bindings;
   char *scope_strings;
   cog_runtime_view_item_t *items;
@@ -83,6 +87,9 @@ cog_result_t cli_runtime_job_view_reserve(cog_runtime_t *runtime);
 cog_result_t cli_runtime_job_view_copy(cog_runtime_t *runtime);
 cog_result_t cli_runtime_job_service(cog_runtime_t *runtime, uint64_t *deadline);
 const cog_tool_table_t *cli_runtime_job_table(const cog_tool_t *tool);
+bool cli_runtime_tool_disabled(const cog_runtime_t *runtime, const cog_tool_t *tool);
+cog_result_t cli_runtime_tools_json(cog_cli_app_t *app,
+    const cog_tool_t *const *disabled, size_t count);
 cog_result_t cli_runtime_new_admitted(cog_runtime_t **out,
     const cog_runtime_config_t *config, const cog_cli_execution_admission_t *admission);
 cog_result_t cli_runtime_app_close(cog_cli_app_t **app, cog_result_t primary);

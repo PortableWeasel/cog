@@ -6,6 +6,19 @@
 #include <stdio.h>
 #include <string.h>
 
+static bool disabled_tool(const cog_tool_t *tool,
+                          const cog_tool_t *const *disabled, size_t count)
+{
+    for (size_t i = 0; i < count; ++i)
+        if (disabled[i] == tool) return true;
+    return false;
+}
+
+bool cli_runtime_tool_disabled(const cog_runtime_t *runtime, const cog_tool_t *tool)
+{
+    return runtime && disabled_tool(tool, runtime->disabled_tools, runtime->disabled_tool_count);
+}
+
 static cog_prompt_tool_policy_t runtime_policy(const cog_cli_app_t *app,
     const char *name)
 {
@@ -34,6 +47,7 @@ cog_result_t cli_tools_binding(const cog_cli_app_t *app, const char *name,
         for(size_t i=0U;i<configured->binding_count;i++){
             const cog_prompt_tool_binding_t *b=&configured->bindings[i];
             if(strcmp(b->descriptor->name,name)!=0)continue;
+            if(cli_runtime_tool_disabled(app->runtime_owner,b->descriptor))return COG_ERROR_NOT_FOUND;
             if(runtime_policy(app,name)==COG_PROMPT_TOOL_DENY)return COG_ERROR_NOT_FOUND;
             for(size_t j=0U;j<cog_runtime_delegation_tools.count;j++) {
                 if(b->descriptor!=&cog_runtime_delegation_tools.tools[j])continue;
@@ -107,12 +121,13 @@ static bool json_quote(cog_cli_app_t *app,size_t *used,const char *text) {
     }
     return json_append(app,used,"\"",1U);
 }
-static cog_result_t runtime_tools_json(cog_cli_app_t *app) {
+cog_result_t cli_runtime_tools_json(cog_cli_app_t *app,
+    const cog_tool_t *const *disabled, size_t disabled_count) {
     size_t used=0U,count=0U;
     if(!json_append(app,&used,"[",1U))return COG_ERROR_LIMIT;
     for(size_t i=0U;i<app->runtime_config.tools.binding_count;i++) {
         const cog_prompt_tool_binding_t *b=&app->runtime_config.tools.bindings[i];
-        if(b->policy==COG_PROMPT_TOOL_DENY)continue;
+        if(b->policy==COG_PROMPT_TOOL_DENY || disabled_tool(b->descriptor,disabled,disabled_count))continue;
         bool child=app->headless!=NULL && (app->headless->kind==COG_CLI_EXECUTION_LOCAL_CHILD || app->headless->kind==COG_CLI_EXECUTION_REMOTE_CHILD);
         bool role_ok=true;
         for(size_t j=0U;j<cog_runtime_delegation_tools.count;j++)
@@ -137,7 +152,7 @@ cog_result_t cog_cli_tools_json(cog_cli_app_t *app)
     static const cog_tool_table_t *const tables[] = {&cog_workspace_tools, &cog_cli_delegation_tools};
     size_t used = 0U, count = 0U;
     app->tools_json[used++] = '[';
-    if(app->runtime_resolved)return runtime_tools_json(app);
+    if(app->runtime_resolved)return cli_runtime_tools_json(app,NULL,0U);
     for (size_t t = 0U; t < 2U; ++t) for (size_t i = 0U; i < tables[t]->count; ++i) {
         const cog_tool_t *tool = &tables[t]->tools[i]; const cog_tool_table_t *selected = NULL;
         cog_result_t rc = cli_tools_binding(app, tool->name, &selected, NULL);

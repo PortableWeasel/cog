@@ -240,6 +240,8 @@ typedef struct cog_runtime_config {
     /** Publish transient incomplete TOOL rows (node_id zero) as foreground tools
      * produce output. A committed result replaces the preview. Default off. */
     bool stream_tool_output;
+    /** Reserve storage for host changes to tool availability on a local runtime. */
+    bool mutable_tool_availability;
 } cog_runtime_config_t;
 /** @brief Slice status, returned even after valid-call driver error. Continue
  * stepping to drain, preserve first failure. done does not imply effect undo. */
@@ -364,6 +366,22 @@ cog_result_t cog_runtime_ack(cog_runtime_t *runtime, uint64_t serial);
  * persist STARTED before effects. No matching by name or input-text inference.
  */
 cog_result_t cog_runtime_answer(cog_runtime_t *runtime, const cog_runtime_policy_t *policy, bool allow);
+/** @brief Replace the host's disabled-tool set for a standalone local runtime.
+ * Each descriptor must be an exact, distinct constructor binding. An empty
+ * set restores the policies granted by the constructor and selected context.
+ * The runtime copies the set; original descriptor lifetimes are unchanged.
+ * Disabled tools are omitted from provider declarations and denied at dispatch.
+ * Historical instructions, approvals and job receipts are preserved. Existing
+ * background jobs continue and their host status/cancellation APIs remain usable.
+ * Owner thread only. Valid before begin or between turns with no queued input,
+ * active approval, unacknowledged view or pending configuration change.
+ * @return OK; NULL_PTR; INVALID_ARG unknown/duplicate binding; AGAIN busy;
+ * INVALID_STATE offline/stopped; UNSUPPORTED without an opt-in or on a
+ * coordinated runtime; LIMIT if declarations cannot fit the reserved buffer.
+ * Failure leaves the previous disabled set effective.
+ */
+cog_result_t cog_runtime_set_disabled_tools(cog_runtime_t *runtime,
+    const cog_tool_t *const *tools, size_t count);
 /** @brief Explicit constructor operation preparing resolved future generation.
  * @param[in,out] runtime Owner. @param[in] provider Immutable new settings.
  * @param[in] instructions Optional matching future snapshot, deep-copied during
