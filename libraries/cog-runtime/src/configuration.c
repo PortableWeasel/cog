@@ -915,6 +915,7 @@ static cog_result_t bootstrap_valid(const bootstrap_view_t *v)
     char text[FIELD_BYTES];
     size_t aggregate = 0U;
     bool unsupported_endpoint = false;
+    bool chat = false;
     const cog_cli_options_t *o = &v->options;
     const cog_net_config_t *n = &v->transport;
     if (v->generation == 0U || v->mask > 15U ||
@@ -951,8 +952,11 @@ static cog_result_t bootstrap_valid(const bootstrap_view_t *v)
         memcpy(text, v->field[i], len); text[len] = '\0';
         if (!cog_cli_utf8_valid(text)) return COG_ERROR_PROTOCOL;
         if ((i == B_MODEL || i == B_ENDPOINT) && !token(text)) return COG_ERROR_PROTOCOL;
-        if (i == B_ENDPOINT && strcmp(text, "openrouter") != 0) unsupported_endpoint = true;
-        if (i == B_URL && !cog_settings_base_url_valid(text)) return COG_ERROR_PROTOCOL;
+        if (i == B_ENDPOINT) {
+            chat = is_chat_endpoint(text);
+            unsupported_endpoint = !chat && strcmp(text, "openrouter") != 0;
+        }
+        if (i == B_URL && !endpoint_url_valid(chat ? "openai.chat-completions" : "openrouter", text)) return COG_ERROR_PROTOCOL;
         if (i == B_REFERENCE && strncmp(text, "env:", 4U) == 0 &&
             !environment_name_valid(text + 4)) return COG_ERROR_PROTOCOL;
         if ((i == B_WORKSPACE && len != 0U) || i == B_STORE)
@@ -967,6 +971,7 @@ static cog_result_t bootstrap_valid(const bootstrap_view_t *v)
             if (cog_cli_session_options_validate(&selector) != COG_OK) return COG_ERROR_PROTOCOL;
         }
     }
+    if (o->parallel_tool_calls_set && !chat) return COG_ERROR_PROTOCOL;
     return unsupported_endpoint ? COG_ERROR_UNSUPPORTED : COG_OK;
 }
 /* Validate full outer framing/hash allocation-free, then borrow validated slices.
@@ -1003,7 +1008,8 @@ static cog_result_t bootstrap_read(const void *input, size_t length, bootstrap_v
     uint64_t number;
     if (length < 4U) return COG_ERROR_PROTOCOL;
     bool scoped = memcmp(input, "CGB3", 4U) == 0;
-    if (!scoped && memcmp(input, "CGB1", 4U) != 0)
+    bool parallel = memcmp(input, "CGB4", 4U) == 0;
+    if (!parallel && !scoped && memcmp(input, "CGB1", 4U) != 0)
         return memcmp(input, "CGB", 3U) == 0 ? COG_ERROR_UNSUPPORTED : COG_ERROR_PROTOCOL;
     memset(v, 0, sizeof(*v)); r.p = (const unsigned char *)input + 4U; r.left = length - 4U;
 #define READ(bytes, target, type) do { if (!read_number(&r, bytes, &number)) return COG_ERROR_PROTOCOL; target = (type)number; } while (0)
@@ -1034,7 +1040,14 @@ static cog_result_t bootstrap_read(const void *input, size_t length, bootstrap_v
     READ(4U, v->transport.service_quantum, uint32_t);
 #undef READ
 #undef READ_SIZE
-    if (!read_field(&r, v, B_CA) || (scoped && (!read_field(&r, v, B_SCOPE) || !v->length[B_SCOPE])) || r.left != 0U) return COG_ERROR_PROTOCOL;
+    if (!read_field(&r, v, B_CA) || ((scoped || parallel) && !read_field(&r, v, B_SCOPE)) ||
+        (scoped && !v->length[B_SCOPE])) return COG_ERROR_PROTOCOL;
+    if (parallel) {
+        if (!read_number(&r, 1U, &number) || number < 1U || number > 2U) return COG_ERROR_PROTOCOL;
+        v->options.parallel_tool_calls_set = true;
+        v->options.parallel_tool_calls = number == 2U;
+    }
+    if (r.left) return COG_ERROR_PROTOCOL;
     return bootstrap_valid(v);
 }
 static void write_number(unsigned char **p, uint64_t number, size_t bytes)
@@ -1075,7 +1088,9 @@ cog_result_t cog_cli_configuration_bootstrap_encode(const cog_cli_configuration_
     fields[B_CA] = transport->ca_bundle;
     fields[B_SCOPE] = c->options.tool_scope_base;
     bool scoped = fields[B_SCOPE] != NULL && fields[B_SCOPE][0] != 0;
-    if (scoped) bytes += 4U;
+    bool parallel = c->options.parallel_tool_calls_set;
+    if (scoped || parallel) bytes += 4U;
+    if (parallel) ++bytes;
     v.generation = c->generation; v.mask = c->tool_mask; v.options = c->options;
     v.probe = *probe; v.transport = *transport;
 #define DEFAULT(member, value) if (v.transport.member == 0U) v.transport.member = value
@@ -1104,7 +1119,7 @@ cog_result_t cog_cli_configuration_bootstrap_encode(const cog_cli_configuration_
     if (c->instruction_attached) {
         memcpy(p, "CGB2", 4U); p += 4U; write_number(&p, bytes, 4U);
     }
-    memcpy(p, scoped ? "CGB3" : "CGB1", 4U); p += 4;
+    memcpy(p, parallel ? "CGB4" : scoped ? "CGB3" : "CGB1", 4U); p += 4;
 #define WRITE(member, width) write_number(&p, (uint64_t)(member), width)
     WRITE(v.generation, 8U); WRITE(v.options.tool_policy, 1U); WRITE(v.mask, 1U);
     WRITE(v.options.max_output_tokens, 4U); WRITE(v.options.max_tool_rounds, 4U);
@@ -1119,7 +1134,8 @@ cog_result_t cog_cli_configuration_bootstrap_encode(const cog_cli_configuration_
     WRITE(v.transport.chunks_per_request, 4U); WRITE(v.transport.service_quantum, 4U);
 #undef WRITE
     write_field(&p, &v, B_CA);
-    if (scoped) write_field(&p, &v, B_SCOPE);
+    if (scoped || parallel) write_field(&p, &v, B_SCOPE);
+    if (parallel) write_number(&p, c->options.parallel_tool_calls ? 2U : 1U, 1U);
     if (c->instruction_attached) {
         write_number(&p, c->instructions.identity.catalog_generation, 8U);
         write_number(&p, c->instructions.identity.snapshot_id, 8U);
@@ -1221,7 +1237,7 @@ cog_result_t cli_configuration_runtime_paths(cog_cli_configuration_t *c,
     if(c==NULL || store==NULL)return COG_ERROR_NULL_PTR;
     if(c->origin!=ORIGIN_CLONE || c->resolved_endpoint==NULL || c->bound)return COG_ERROR_INVALID_STATE;
     if(!canonical_path(store) || (workspace!=NULL && !canonical_path(workspace)) ||
-       (workspace!=NULL)!=(c->options.workspace_root!=NULL))return COG_ERROR_INVALID_ARG;
+       (workspace==NULL && c->options.workspace_root!=NULL))return COG_ERROR_INVALID_ARG;
     size_t a=workspace==NULL?0U:strlen(workspace)+1U,b=strlen(store)+1U;
     if(a>FIELD_BYTES || b>FIELD_BYTES || a>STRING_BYTES-c->used || b>STRING_BYTES-c->used-a)return COG_ERROR_LIMIT;
     if(a!=0U){memcpy(c->strings+c->used,workspace,a);c->options.workspace_root=c->strings+c->used;c->used+=a;}
@@ -1254,7 +1270,8 @@ cog_result_t cli_configuration_runtime_new(cog_cli_configuration_t **out,const c
  o->tool_policy=COG_CLI_TOOL_POLICY_ASK;
  if(config->workers!=NULL) {
    const cog_endpoint_t *endpoint=config->provider.endpoint;
-   if(endpoint==NULL || endpoint->vtable!=&cog_openrouter_provider_vtable ||
+   bool chat = endpoint && endpoint->vtable == &cog_chat_completions_provider_vtable;
+   if(endpoint==NULL || (!chat && endpoint->vtable!=&cog_openrouter_provider_vtable) ||
       endpoint->implementation_config==NULL || endpoint->api_key==NULL || endpoint->api_key[0]=='\0') {
      cog_cli_configuration_free(c);return COG_ERROR_UNSUPPORTED;
    }
@@ -1264,7 +1281,7 @@ cog_result_t cli_configuration_runtime_new(cog_cli_configuration_t **out,const c
      cog_cli_configuration_free(c);return model_result!=COG_OK?model_result:COG_ERROR_UNSUPPORTED;
    }
    if((config->instruction_mode!=COG_RUNTIME_INSTRUCTIONS_DISABLED || config->provider.prompt_template!=NULL) &&
-      config->provider.prompt_template!=&cog_openrouter_prompt_template) {
+      config->provider.prompt_template!=(chat ? &cog_chat_completions_prompt_template : &cog_openrouter_prompt_template)) {
      cog_cli_configuration_free(c);return COG_ERROR_UNSUPPORTED;
    }
    if((endpoint->api_version!=NULL && endpoint->api_version[0]!='\0') ||
@@ -1277,9 +1294,14 @@ cog_result_t cli_configuration_runtime_new(cog_cli_configuration_t **out,const c
        (unsigned char)endpoint->api_key[i]==127U){cog_cli_configuration_free(c);return COG_ERROR_INVALID_ARG;}
    memcpy(c->secret,endpoint->api_key,secret_bytes+1U);
    o->credential_ref="resolved";
-   o->endpoint_name="openrouter";
+   o->endpoint_name=chat ? "openai.chat-completions" : "openrouter";
    o->workspace_root=config->workers->workspace_root;
-   o->net=((const cog_openrouter_config_t *)endpoint->implementation_config)->net;
+   if (chat) {
+     const cog_chat_completions_config_t *adapter = endpoint->implementation_config;
+     o->net = adapter->net;
+     o->parallel_tool_calls_set = adapter->parallel_tool_calls_set;
+     o->parallel_tool_calls = adapter->parallel_tool_calls;
+   } else o->net=((const cog_openrouter_config_t *)endpoint->implementation_config)->net;
    bool allow=false,ask=false;
    for(size_t i=0U;i<config->tools.binding_count;i++) {
      const cog_prompt_tool_binding_t *binding=&config->tools.bindings[i];

@@ -163,3 +163,15 @@ release blocked until pending spawn/cancel handlers return (including errors);
 owned deferred config after release; no implicit remote wire send. This design
 commit supplies declarations/traces only; writer and independent code review
 must establish those runtime results before package completion.
+
+### Installed coordinator with saved settings
+
+The CLI resolves the named profile or agent, opens its durable session and binds the root prompt. The controller submits a task over the UI socket. The coordinator derives a child snapshot with its tool ceiling, authenticates the worker, and transfers the resolved adapter, credential and child instructions. The parent receives the correlated tool result. Compatible resume restores the saved prompt before accepting controller input.
+
+
+The [installed CLI fixture](../../applications/cog-cli/tests/run_chat_completions.py)
+attaches during worker startup, identifies the processes making the two HTTP
+child requests, checks the tool declarations and parent result, then resumes
+after removing the original instructions. An invalid profile fails before the
+provider request. Dispatch uses the existing [runtime](../../libraries/cog-runtime/include/cog/runtime.h)
+and [instruction selection](../../libraries/cog-runtime/include/cog/runtime_instructions.h) contracts.

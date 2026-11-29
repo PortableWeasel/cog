@@ -1,9 +1,11 @@
 #include <cog/runtime_instructions.h>
+#include <cog/chat_completions.h>
 /* Trusted builtin worker profile restoration. No source reader or discovery. */
 #define WORKER_INSTRUCTION_TOOLS 16U
 typedef struct worker_instruction_profile {
     cog_instruction_snapshot_t *snapshot;
     cog_instruction_manifest_t manifest;
+    const cog_provider_prompt_template_t *prompt_template;
     cog_prompt_tool_binding_t bindings[WORKER_INSTRUCTION_TOOLS];
     size_t binding_count;
     cog_instruction_limits_t limits;
@@ -35,12 +37,14 @@ static cog_result_t worker_instruction_restore(cog_cli_worker_host_t *worker,
     cog_instruction_manifest_t m;
     if(rc==COG_OK) rc=cog_instruction_snapshot_view(inspection,&m);
     const cog_cli_options_t *o=cog_cli_configuration_options(configuration);
+    p->prompt_template = strcmp(o->endpoint_name, "openai.chat-completions") == 0 ?
+        &cog_chat_completions_prompt_template : &cog_openrouter_prompt_template;
     uint32_t mask=0U;
     if(rc==COG_OK) rc=cog_cli_configuration_tool_mask(configuration,&mask);
     if(rc==COG_OK && (m.catalog_generation!=capsule->identity.catalog_generation ||
         m.snapshot_id!=capsule->identity.snapshot_id || strcmp(m.model_id,o->model_id)!=0 ||
-        strcmp(m.template_id,cog_openrouter_prompt_template.id)!=0 ||
-        m.template_revision!=cog_openrouter_prompt_template.revision ||
+        strcmp(m.template_id,p->prompt_template->id)!=0 ||
+        m.template_revision!=p->prompt_template->revision ||
         m.max_context_bytes>o->max_context_bytes || m.max_output_tokens>o->max_output_tokens ||
         m.max_tool_rounds>o->max_tool_rounds)) rc=COG_ERROR_PROTOCOL;
     if(rc==COG_OK && m.tool_count>WORKER_INSTRUCTION_TOOLS) rc=COG_ERROR_LIMIT;
@@ -89,14 +93,14 @@ static cog_result_t worker_instruction_preflight(cog_cli_worker_host_t *worker,
         NULL,NULL,&limits);
     cog_provider_prompt_compiler_t *compiler=NULL;
     cog_provider_t *provider=NULL;
-    if(rc==COG_OK) rc=cog_provider_prompt_compiler_new(&compiler,&cog_openrouter_prompt_template,
+    if(rc==COG_OK) rc=cog_provider_prompt_compiler_new(&compiler,profile.prompt_template,
         &profile.compiler_limits);
     cog_provider_prompt_input_t input={0};cog_provider_request_t request={0};
     if(rc==COG_OK) rc=cog_instruction_prompt_view(profile.snapshot,&input.prompt);
     input.request=(cog_provider_request_t){.model_id=o->model_id,.stream=true,
         .max_tokens=profile.manifest.max_output_tokens,
         .configuration_generation=cli_configuration_generation(configuration)};
-    if(rc==COG_OK) rc=cog_provider_prompt_compile(compiler,&cog_openrouter_provider_vtable,&input,&request);
+    if(rc==COG_OK) rc=cog_provider_prompt_compile(compiler,cog_cli_configuration_endpoint(bound)->vtable,&input,&request);
     if(rc==COG_OK) rc=cog_provider_connect(cog_cli_configuration_endpoint(bound),&provider);
     if(rc==COG_OK) rc=cog_provider_preflight(provider,&request,COG_PROVIDER_PREFLIGHT_COMPLETE);
     if(provider!=NULL) { cog_result_t closed=cog_provider_disconnect(provider);if(rc==COG_OK)rc=closed; }
@@ -136,7 +140,7 @@ static cog_result_t worker_instruction_execution(cog_cli_worker_host_t *worker,
             .max_retry_elapsed_ms=o->max_retry_elapsed_ms};
         config.provider=(cog_runtime_provider_config_t){
             cog_cli_configuration_endpoint(admission->configuration),o->model_id,
-            &cog_openrouter_prompt_template,p.compiler_limits};
+            p.prompt_template,p.compiler_limits};
         config.tools=(cog_runtime_tool_config_t){.table=&cog_workspace_tools,
             .bindings=p.bindings,.binding_count=p.binding_count};
         config.instructions=config.mode==COG_RUNTIME_NEW ? p.snapshot : NULL;config.instruction_limits=p.limits;

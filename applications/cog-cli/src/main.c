@@ -59,6 +59,7 @@ static cog_result_t run_coordinator(cog_cli_host_options_t *options, int signal_
             }
         }
     }
+    if (primary != COG_OK) fputs("cog-cli: headless coordinator failed\n", stderr);
     return cog_cli_host_runtime_close(&host, primary);
 }
 static cog_result_t run_worker(cog_cli_host_options_t *options, int signal_fd,
@@ -144,11 +145,13 @@ int main(int argc, char **argv)
     cog_cli_saved_selection_t selection = {0};
     if (host_options.profile || host_options.agent) {
         rc = cog_cli_load_selection(host_options.profile, host_options.agent, &options, &selection);
-        if (rc != COG_OK) goto done;
+        if (rc != COG_OK) { fputs("cog-cli: could not resolve saved profile or agent\n", stderr); goto done; }
     }
     bool pinned = host_options.agent || selection.profile.system_prompt_file[0];
     if (host_options.adopt_legacy && !pinned) { rc = COG_ERROR_INVALID_ARG; goto done; }
-    if (host_options.role != COG_CLI_HOST_STANDALONE) {
+    host_options.application = options;
+    bool pinned_host = pinned && host_options.role == COG_CLI_HOST_HEADLESS;
+    if (host_options.role != COG_CLI_HOST_STANDALONE && !pinned_host) {
         (void)sigemptyset(&signals);
         (void)sigaddset(&signals, SIGINT); (void)sigaddset(&signals, SIGTERM);
         if (sigprocmask(SIG_BLOCK, &signals, &old_mask) != 0) { rc = COG_ERROR_IO; goto done; }
@@ -162,6 +165,7 @@ int main(int argc, char **argv)
         }
         const cog_net_config_t template = {.host_runtime_initialized = transport,
             .dependency_memory = COG_NET_DEPENDENCY_MEMORY_DYNAMIC,
+            .ca_bundle = selection.profile.ca_bundle[0] ? selection.profile.ca_bundle : NULL,
             .max_request_bytes = 8U * 16U * 1024U * 1024U, .max_connections = 4U};
         size_t role = (size_t)host_options.role;
         if (role >= sizeof(host_roles) / sizeof(host_roles[0]) || host_roles[role] == NULL)
@@ -181,18 +185,19 @@ int main(int argc, char **argv)
     if (pinned && (!real || effective->store_mode != COG_CLI_STORE_DURABLE)) {
         rc = COG_ERROR_UNSUPPORTED; goto done;
     }
-    if (execution) {
+    if (execution && !pinned_host) {
         rc = cog_cli_observer_new(&observer, 4U);
         if (rc != COG_OK) goto done;
     }
+    cog_net_config_t config = {0};
     if (real) {
         if (context > SIZE_MAX / 8U) { rc = COG_ERROR_LIMIT; goto done; }
         if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) { rc = COG_ERROR_NOMEM; goto done; }
         runtime = true;
-        cog_net_config_t config = {.host_runtime_initialized = true,
+        config = (cog_net_config_t){.host_runtime_initialized = true,
             .dependency_memory = COG_NET_DEPENDENCY_MEMORY_DYNAMIC,
             .max_request_bytes = context * 8U, .max_connections = 4U,
-            .observer = cog_cli_observer_capture, .observer_user = observer,
+            .observer = observer ? cog_cli_observer_capture : NULL, .observer_user = observer,
             .ca_bundle = selection.profile.ca_bundle[0] ? selection.profile.ca_bundle : NULL};
         rc = cog_net_new(&net, &config);
         if (rc != COG_OK) goto done;
@@ -205,8 +210,18 @@ int main(int argc, char **argv)
     signal_fd = signalfd(-1, &signals, SFD_CLOEXEC | SFD_NONBLOCK);
     if (signal_fd < 0) { rc = COG_ERROR_IO; goto done; }
     if (pinned) {
+        if (pinned_host && options.session_action != COG_CLI_SESSION_NEW && options.session_action != COG_CLI_SESSION_RESUME) {
+            fputs("cog-cli: pinned headless sessions support new sessions and --resume\n", stderr);
+            rc = COG_ERROR_UNSUPPORTED; goto done;
+        }
+        if (pinned_host) {
+            host_options.runtime.root_options = effective;
+            host_options.runtime.net_config = &config;
+            host_options.runtime.signal_fd = signal_fd;
+            host_options.runtime.executable = "/proc/self/exe";
+        }
         rc = cog_cli_terminal_run_saved(candidate, &selection, host_options.agent,
-            host_options.adopt_legacy, net, observer, signal_fd);
+            host_options.adopt_legacy, net, observer, signal_fd, pinned_host ? &host_options.runtime : NULL);
         goto done;
     }
     cog_cli_configuration_free(candidate); candidate = NULL;

@@ -530,7 +530,12 @@ and the headless runtime. Contract tests cover publication, effect admission,
 source-free resume and paired reload; an actual native process verifies named
 local/native child parity through guarded resource transactions. Native V1 uses
 the fixed profile documented in `runtime.h`; the public root executes locally,
-and optional native workers execute bounded children.
+and optional native workers execute bounded children. The installed headless
+CLI uses that same root for saved prompts and agent profiles, with its UI socket
+serving the controller. Chat Completions workers use the selected contract's
+URL rules and prompt template. CGB4 preserves an explicit parallel-tool-call
+setting and scope. Pinned capsules accept CGIM v2 with the provider connection
+identity, as well as CGIM v1.
 
 ## Tools and effect admission
 

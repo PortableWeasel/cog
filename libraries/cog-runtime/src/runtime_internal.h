@@ -94,6 +94,13 @@ const cog_tool_table_t *cli_runtime_job_table(const cog_tool_t *tool);
 bool cli_runtime_tool_disabled(const cog_runtime_t *runtime, const cog_tool_t *tool);
 cog_result_t cli_runtime_tools_json(cog_cli_app_t *app,
     const cog_tool_t *const *disabled, size_t count);
+/** Apply this coordinator's child ceiling to one effective parent binding. */
+cog_prompt_tool_policy_t cli_runtime_child_policy(const cog_runtime_t *runtime,
+    const cog_prompt_tool_binding_t *binding);
+
+/** Create a pinned root with an installed UI coordinator. Host options are borrowed during construction. */
+cog_result_t cli_runtime_new_coordinator(cog_runtime_t **out, const cog_runtime_config_t *config,
+    const cog_cli_host_runtime_config_t *host);
 cog_result_t cli_runtime_new_admitted(cog_runtime_t **out,
     const cog_runtime_config_t *config, const cog_cli_execution_admission_t *admission);
 cog_result_t cli_runtime_app_close(cog_cli_app_t **app, cog_result_t primary);

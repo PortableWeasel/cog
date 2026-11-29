@@ -590,7 +590,8 @@ static cog_result_t host_ui_hello(cog_cli_host_runtime_t *r, const cog_event_ipc
     if (version != 1U || (role != 1U && role != 2U)) return COG_ERROR_PROTOCOL;
     cog_cli_projection_view_t view;
     cog_result_t rc = cog_cli_projection_snapshot(r->projection, &view);
-    if (rc != COG_OK) return rc;
+    bool waiting_for_root = rc == COG_ERROR_AGAIN;
+    if (rc != COG_OK && !waiting_for_root) return rc;
     bool initial = message->runtime_incarnation == 0U && message->session_id[0] == '\0';
     if (!initial && (message->runtime_incarnation != r->runtime_incarnation ||
         strcmp(message->session_id, r->primary_session) != 0)) return COG_ERROR_INVALID_STATE;
@@ -660,7 +661,7 @@ static cog_result_t host_ui_hello(cog_cli_host_runtime_t *r, const cog_event_ipc
     client->peer = event->peer; client->proof = event->peer_info; client->connected = true;
     client->rendered_generation = generation; client->rendered_sequence = sequence;
     client->queued_sequence = sequence;
-    client->awaiting_resync = initial || generation != view.display.generation ||
+    client->awaiting_resync = initial || waiting_for_root || generation != view.display.generation ||
         sequence > view.display.through_sequence;
     client->receipts_until_ms = r->now_ms + r->fixed.client_receipt_ms;
     return host_client_queue(client, &h->reply);
@@ -1213,8 +1214,11 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
         rc = host_directory(options->store_dir, true, &r->canonical_store, &r->store_directory_fd);
         if (rc != COG_OK) goto fail;
     }
-    if (options->workspace_root != NULL) {
-        rc = host_directory(options->workspace_root, false, &r->canonical_workspace, &r->workspace_directory_fd);
+    const char *workspace = options->workspace_root;
+    if (config->runtime_config && config->root_options && !workspace)
+        workspace = config->root_options->workspace_root;
+    if (workspace != NULL) {
+        rc = host_directory(workspace, false, &r->canonical_workspace, &r->workspace_directory_fd);
         if (rc != COG_OK) goto fail;
     }
     cli_executor_slot_t *root = &r->executors[0];
@@ -1248,7 +1252,7 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
         rc = cog_cli_configuration_finish_host(resolved, root->net, r->canonical_workspace, r->canonical_store);
         if (rc != COG_OK) goto fail;
     }
-    if(config->runtime_config!=NULL && config->workers!=0U) {
+    if(config->runtime_config!=NULL && (config->workers!=0U || config->root_options)) {
         rc=cli_configuration_runtime_paths(resolved,r->canonical_workspace,r->canonical_store);
         if(rc!=COG_OK)goto fail;
     }
@@ -1598,14 +1602,7 @@ static cog_result_t host_local_admit(cog_cli_host_runtime_t *r, cli_executor_slo
         if(child_bindings==NULL)return COG_ERROR_NOMEM;
         for(size_t i=0U;i<child_config.tools.binding_count;i++) {
             child_bindings[i]=child_config.tools.bindings[i];
-            if(cli_runtime_tool_disabled(owner,child_bindings[i].descriptor) ||
-               cli_runtime_job_table(child_bindings[i].descriptor)!=NULL || child_bindings[i].policy==COG_PROMPT_TOOL_ASK ||
-               child_bindings[i].descriptor==&cog_runtime_delegation_tools.tools[0])
-                child_bindings[i].policy=COG_PROMPT_TOOL_DENY;
-            if(owner->config.workers!=NULL)for(size_t j=0U;j<cog_workspace_tools.count;j++)
-                if(child_bindings[i].descriptor==&cog_workspace_tools.tools[j] &&
-                   (owner->config.workers->tool_mask&(uint32_t)(1U<<j))==0U)
-                    child_bindings[i].policy=COG_PROMPT_TOOL_DENY;
+            child_bindings[i].policy = cli_runtime_child_policy(owner, &child_bindings[i]);
         }
         child_config.tools.bindings=child_bindings;
         rc=cog_cli_configuration_clone_new(&admission.configuration,parent->configuration,NULL);
@@ -2263,6 +2260,7 @@ static void host_mirror_retire(cog_cli_host_runtime_t *r)
 static cog_result_t host_reload(cog_cli_host_runtime_t *r, cli_executor_slot_t *slot,
     cli_command_record_t *record, const cog_cli_command_t *command)
 {
+    if (r->fixed.runtime_config) return COG_ERROR_UNSUPPORTED; /* Resolved providers reload with a matching snapshot. */
     cli_forwarded_operation_t *op = &slot->command;
     if (op->used && (op->lease != record->lease || op->request_wire != record->request_wire)) return COG_ERROR_AGAIN;
     if (!op->used) {

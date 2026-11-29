@@ -139,7 +139,7 @@ static cog_result_t capsule_valid(const cog_cli_instruction_capsule_t *c,
   const unsigned char *p = c->bytes;
   if (memcmp(p, "CGIM", 4U) != 0)
     return COG_ERROR_PROTOCOL;
-  if (little32(p + 4U) != 1U || little32(p + 8U) != 1U)
+  if ((little32(p + 4U) != 1U && little32(p + 4U) != 2U) || little32(p + 8U) != 1U)
     return COG_ERROR_UNSUPPORTED;
   unsigned char hash[32];
   nt_hash(c->bytes, c->length, hash);
@@ -240,7 +240,8 @@ static cog_result_t bootstrap_shape(const cog_cli_instruction_bootstrap_t *b,
     return COG_ERROR_LIMIT;
   if (b->configuration == NULL || b->configuration_bytes < 4U)
     return COG_ERROR_PROTOCOL;
-  if (memcmp(b->configuration, "CGB1", 4U) != 0 && memcmp(b->configuration, "CGB3", 4U) != 0)
+  if (memcmp(b->configuration, "CGB1", 4U) != 0 && memcmp(b->configuration, "CGB3", 4U) != 0 &&
+      memcmp(b->configuration, "CGB4", 4U) != 0)
     return memcmp(b->configuration, "CGB", 3U) == 0 ? COG_ERROR_UNSUPPORTED
                                                     : COG_ERROR_PROTOCOL;
   cog_result_t rc = capsule_valid(&b->instructions, true);

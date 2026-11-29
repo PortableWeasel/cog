@@ -6,6 +6,9 @@
 #include <cog/runtime_instructions.h>
 #include <cog/workspace.h>
 #include <string.h>
+#include <errno.h>
+#include <poll.h>
+#include <limits.h>
 
 enum { INSTRUCTION_BYTES = 256U * 1024U, CONTEXT_SLOTS = 16U };
 
@@ -39,9 +42,32 @@ static cog_result_t saved_directory(const cog_runtime_config_t *config, char *pa
     return rc;
 }
 
+static cog_result_t drive_socket_runtime(cog_runtime_t *runtime, int signal_fd)
+{
+    cog_result_t primary = cog_runtime_begin(runtime);
+    if (primary != COG_OK) (void)cog_runtime_shutdown(runtime);
+    while (runtime->begun) {
+        cog_runtime_step_t step = {0};
+        cog_result_t rc = cog_runtime_step(runtime, &step);
+        if (rc != COG_OK && rc != COG_ERROR_AGAIN) {
+            if (primary == COG_OK) primary = rc;
+            (void)cog_runtime_shutdown(runtime);
+        }
+        if (step.done) break;
+        struct pollfd ready = {signal_fd, POLLIN, 0};
+        int timeout = step.max_wait_ms > INT_MAX ? INT_MAX : (int)step.max_wait_ms;
+        if (poll(&ready, 1U, timeout) < 0 && errno != EINTR) {
+            if (primary == COG_OK) primary = COG_ERROR_IO;
+            (void)cog_runtime_shutdown(runtime);
+        }
+    }
+    return primary;
+}
+
 cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     const cog_cli_saved_selection_t *saved, const char *agent, bool adopt_legacy,
-    cog_net_ctx_t *net, cog_cli_observer_t *observer, int signal_fd)
+    cog_net_ctx_t *net, cog_cli_observer_t *observer, int signal_fd,
+    const cog_cli_host_runtime_config_t *host)
 {
     const cog_cli_options_t *options = cog_cli_configuration_options(startup);
     const size_t context = options->max_context_bytes;
@@ -52,6 +78,8 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     cog_instruction_snapshot_t *snapshot = NULL;
     cog_runtime_t *runtime = NULL;
     cog_endpoint_t endpoint = {0};
+    cog_model_t model;
+    cog_model_table_t models;
     const cog_provider_limits_t provider_limits = {
         .request_bytes = context * 4U, .parser_bytes = context * 16U,
         .writer_bytes = context * 8U, .max_json_depth = 64U, .max_frame_bytes = context,
@@ -89,14 +117,17 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     char root[4096], directory[4096], owner_directory[4096];
     const cog_instruction_source_root_t workspace = {config.workspace_root_id, root};
     const cog_instruction_source_config_t reader = {&workspace, 1U, reader_limits};
-    cog_prompt_tool_binding_t bindings[4];
+    cog_prompt_tool_binding_t bindings[7];
     cog_runtime_scope_binding_t scopes[4];
     cog_result_t rc = COG_OK;
+    const cog_prompt_tool_policy_t policy = options->tool_policy == COG_CLI_TOOL_POLICY_ALLOW ?
+        COG_PROMPT_TOOL_ALLOW : options->tool_policy == COG_CLI_TOOL_POLICY_ASK ?
+        COG_PROMPT_TOOL_ASK : COG_PROMPT_TOOL_DENY;
     if (options->workspace_root) {
         rc = cog_workspace_resolve_directory(options->workspace_root, ".", root, sizeof(root));
         if (rc != COG_OK) goto done;
         const char *selected = options->working_directory ? options->working_directory : ".";
-        if (adopt_legacy) {
+        if (adopt_legacy || (host && !fresh)) {
             rc = saved_directory(&config, owner_directory, sizeof(owner_directory));
             if (rc != COG_OK) goto done;
             selected = owner_directory;
@@ -109,17 +140,31 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
         config.sources = &reader;
         config.tools.table = &cog_workspace_tools;
         config.tools.bindings = bindings;
-        config.tools.binding_count = sizeof(bindings) / sizeof(bindings[0]);
+        config.tools.binding_count = sizeof(scopes) / sizeof(scopes[0]);
         config.scopes = scopes;
         config.scope_count = config.tools.binding_count;
-        const cog_prompt_tool_policy_t policy = options->tool_policy == COG_CLI_TOOL_POLICY_ALLOW ?
-            COG_PROMPT_TOOL_ALLOW : options->tool_policy == COG_CLI_TOOL_POLICY_ASK ?
-            COG_PROMPT_TOOL_ASK : COG_PROMPT_TOOL_DENY;
         for (size_t i = 0; i < config.tools.binding_count; ++i) {
             const cog_tool_t *tool = &cog_workspace_tools.tools[i];
             const bool file = i == 0U || i == 2U;
             bindings[i] = (cog_prompt_tool_binding_t){tool, policy};
             scopes[i] = (cog_runtime_scope_binding_t){tool, i == 3U ? "cwd" : "path", file ? NULL : "", file};
+        }
+    }
+    cog_runtime_workers_t workers = {0};
+    if (host) {
+        config.tools.bindings = bindings;
+        if (cog_runtime_delegation_tools.count > sizeof(bindings) / sizeof(bindings[0]) - config.tools.binding_count) return COG_ERROR_LIMIT;
+        for (size_t i = 0; i < cog_runtime_delegation_tools.count; ++i)
+            bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_runtime_delegation_tools.tools[i], policy};
+        if (host->workers) {
+            workers = (cog_runtime_workers_t){.executable = host->executable, .socket_path = host->worker_socket,
+                .workspace_root = options->workspace_root, .net_config = host->net_config,
+                .workers = host->workers, .children = host->children ? host->children : 4U,
+                .request_budget = host->child_requests ? host->child_requests : 64U,
+                .tool_mask = host->child_profile.tools, .shutdown_ms = 3000U,
+                .frame_bytes = 8U * 1024U * 1024U + 512U, .instruction_bytes = INSTRUCTION_BYTES};
+            config.workers = &workers;
+            config.session.max_payload_bytes = context * 16U;
         }
     }
     rc = cog_cli_configuration_clone_new(&configuration, startup, net);
@@ -128,6 +173,12 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     if (rc != COG_OK) goto done;
     endpoint = *cog_cli_configuration_endpoint(configuration);
     endpoint.name = saved->profile.provider_name;
+    if (host) {
+        model = endpoint.models->models[0];
+        model.capabilities |= COG_MODEL_CAPABILITY_TOOLS; /* The coordinator supplies delegation. */
+        models = (cog_model_table_t){&model, 1U};
+        endpoint.models = &models;
+    }
     config.provider.prompt_template = endpoint.vtable == &cog_chat_completions_provider_vtable ?
         &cog_chat_completions_prompt_template : &cog_openrouter_prompt_template;
     if (fresh || adopt_legacy) {
@@ -145,13 +196,21 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
             .max_tool_rounds = options->max_tool_rounds,
             .bindings = config.tools.bindings, .binding_count = config.tools.binding_count};
         rc = cog_runtime_settings_snapshot_new(&snapshot, &sources, &config.instruction_limits, &selection);
-        if (rc != COG_OK) goto done;
+        if (rc != COG_OK) {
+            if (host) fputs("cog-cli: could not prepare saved instructions for headless session\n", stderr);
+            goto done;
+        }
         config.instructions = snapshot;
     }
     const cog_cli_execution_admission_t admission = {
         .kind = COG_CLI_EXECUTION_ROOT, .configuration = configuration, .observer = observer};
-    rc = cli_runtime_new_admitted(&runtime, &config, &admission);
-    configuration = NULL; /* The admitted app owns this configuration. */
+    if (host) {
+        rc = cli_runtime_new_coordinator(&runtime, &config, host);
+        if (rc != COG_OK) fputs("cog-cli: could not open pinned headless session or initialize workers\n", stderr);
+    } else {
+        rc = cli_runtime_new_admitted(&runtime, &config, &admission);
+        configuration = NULL; /* Admission consumes the configuration on success and failure. */
+    }
     if (rc == COG_OK && !fresh && !adopt_legacy) {
         cog_instruction_manifest_t manifest;
         rc = cog_instruction_snapshot_view(runtime->instructions, &manifest);
@@ -167,7 +226,11 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
             }
         }
     }
-    if (rc == COG_OK)
+    if (rc == COG_OK && host) {
+        runtime->app->opts.prompt = options->prompt;
+        runtime->app->opts.queue_text = options->queue_text;
+        rc = drive_socket_runtime(runtime, signal_fd);
+    } else if (rc == COG_OK)
         rc = cog_cli_terminal_drive(runtime, options->interactive, options->show_usage, signal_fd);
 done:
     rc = cog_runtime_close(&runtime, rc);

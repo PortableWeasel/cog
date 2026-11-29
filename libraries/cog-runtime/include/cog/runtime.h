@@ -157,7 +157,7 @@ extern const cog_tool_table_t cog_runtime_delegation_tools;
  * Only builtin serializable provider/tool profiles supported; arbitrary native
  * implementation_config/user pointers fail UNSUPPORTED before launching.
  * Native workers require the builtin guarded file store; custom stores cannot
- * be serialized by V1. V1 uses the builtin OpenRouter template and STREAMING|TOOLS model profile.
+ * be serialized by V1. Workers use the matching builtin OpenRouter or OpenAI Chat Completions template and STREAMING|TOOLS model profile.
  * Version overrides are unsupported; output ceiling must fit any known model
  * context window. Model display/cost metadata is not part of the worker profile.
  * Worker adapter reservations/service quantum use the fixed bounded profile

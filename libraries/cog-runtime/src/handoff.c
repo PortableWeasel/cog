@@ -140,6 +140,7 @@ cog_result_t cog_cli_handoff_request(cog_cli_handoff_t *h, cog_worker_id_t targe
 {
     if (h == NULL) return COG_ERROR_NULL_PTR;
     cog_cli_host_runtime_t *r = h->runtime;
+    if (r->fixed.runtime_config) return COG_ERROR_UNSUPPORTED; /* The runtime owns its local root. */
     if (h->phase != CLI_HANDOFF_IDLE || r->shutdown || r->done || r->admission_frozen ||
         r->coordinator_failed || !r->begun || r->primary_slot > 1U ||
         handoff_worker_equal(target, r->primary_worker)) return COG_ERROR_INVALID_STATE;

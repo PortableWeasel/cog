@@ -194,7 +194,7 @@ to choose a directory and an independent draft. Invocations share editor
 `default` unless named. The committed file is `settings.conf`; its revision
 header and dotted assignments are written together. The settings editor and
 the legacy runtime `--config` input have distinct file schemas. Saving a
-revision is an offline operation; standalone chat resolves an explicitly selected committed profile at startup.
+revision is an offline operation. Standalone and headless sessions resolve an explicitly selected committed profile at startup.
 
 For a provider with a model catalog, `profiles.<name>.model` selects a local
 alias from `providers.<provider>.models`; each alias stores its exact service
@@ -247,3 +247,20 @@ host policy. The CLI refuses a role whose required tools the host did not
 grant. The durable snapshot preserves the role, its instructions and effective
 grants. Compatible resume restores those values and rechecks workspace scopes
 before new effects.
+
+
+## Headless sessions and child workers
+
+`cog --headless` accepts the same committed `--profile` and `--agent`
+selection as standalone chat. Supply a durable store and a UI socket. A pinned
+headless session supports creation and compatible resume. Select the same agent
+when resuming. Its saved instruction text survives edits or removal of the
+original prompt and agent files. The coordinator owns the pinned root locally.
+Select a different connection or model through a compatible session start.
+The explicit legacy adoption command above runs in standalone mode.
+
+Use distinct UI and worker sockets when setting `--workers`. The parent resolves
+the credential once and transfers the selected adapter, model, transport and
+effective child instructions over authenticated worker IPC. A child can use
+only tools admitted by its snapshot and the coordinator's child policy.
+See the [headless launch and attach example](../../docs/README.md#headless-coordinator-controller-and-watcher).

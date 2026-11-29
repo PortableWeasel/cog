@@ -3,6 +3,7 @@
 #include "execution_internal.h"
 #include "composition_internal.h"
 #include "runtime_internal.h"
+#include <cog/chat_completions.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -251,7 +252,8 @@ static cog_result_t validate_config(const cog_runtime_config_t *c, bool host_gen
          c->session.max_context_bytes<w->instruction_bytes*16U)))return COG_ERROR_UNSUPPORTED;
     if((c->instruction_mode==COG_RUNTIME_INSTRUCTIONS_DISABLED)!=(w->instruction_bytes==0U))
       return COG_ERROR_INVALID_ARG;
-    if(c->provider.endpoint==NULL || c->provider.endpoint->vtable!=&cog_openrouter_provider_vtable ||
+    if(c->provider.endpoint==NULL || (c->provider.endpoint->vtable!=&cog_openrouter_provider_vtable &&
+        c->provider.endpoint->vtable!=&cog_chat_completions_provider_vtable) ||
         c->tools.user!=NULL)
       return COG_ERROR_UNSUPPORTED;
   }
@@ -371,12 +373,12 @@ static cog_result_t validate_config(const cog_runtime_config_t *c, bool host_gen
     return COG_ERROR_NULL_PTR;
   return COG_OK;
 }
-cog_result_t cli_runtime_new_admitted(cog_runtime_t **out,
-    const cog_runtime_config_t *config, const cog_cli_execution_admission_t *override) {
+static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config_t *config,
+    const cog_cli_execution_admission_t *override, const cog_cli_host_runtime_config_t *installed) {
   cog_cli_configuration_t *supplied=override==NULL ? NULL : override->configuration;
   if (out == NULL) { cog_cli_configuration_free(supplied); return COG_ERROR_NULL_PTR; }
   *out = NULL;
-  cog_result_t rc = validate_config(config, supplied != NULL);
+  cog_result_t rc = validate_config(config, supplied != NULL || installed != NULL);
   if (rc != COG_OK) { cog_cli_configuration_free(supplied); return rc; }
   cog_runtime_t *r = calloc(1U, sizeof(*r));
   if (r == NULL) { cog_cli_configuration_free(supplied); return COG_ERROR_NOMEM; }
@@ -522,7 +524,7 @@ cog_result_t cli_runtime_new_admitted(cog_runtime_t **out,
     if (rc != COG_OK)
       goto fail;
   }
-  bool coordinated = override == NULL && config->workers != NULL;
+  bool coordinated = installed != NULL || (override == NULL && config->workers != NULL);
   for(size_t i=0U;override==NULL && i<config->tools.binding_count;i++)
     for(size_t j=0U;j<cog_runtime_delegation_tools.count;j++)
       if(config->tools.bindings[i].descriptor==&cog_runtime_delegation_tools.tools[j])
@@ -543,6 +545,11 @@ cog_result_t cli_runtime_new_admitted(cog_runtime_t **out,
   if(coordinated) {
     r->host_root_owner=true;
     cog_cli_host_runtime_config_t host={.headless=true,.runtime_config=&r->config,.runtime_owner=r,.signal_fd=-1,.projection_bytes=config->limits.max_view_bytes};
+    if (installed) {
+      host = *installed;
+      host.runtime_config = &r->config;
+      host.runtime_owner = r;
+    }
     if(config->workers!=NULL) {
       r->workers=*config->workers;
       r->config.workers=&r->workers;
@@ -638,6 +645,14 @@ fail:
   cog_cli_configuration_free(supplied);
   (void)cog_runtime_close(&r, rc);
   return rc;
+}
+cog_result_t cli_runtime_new_coordinator(cog_runtime_t **out, const cog_runtime_config_t *config,
+    const cog_cli_host_runtime_config_t *host) {
+  return runtime_create(out, config, NULL, host);
+}
+cog_result_t cli_runtime_new_admitted(cog_runtime_t **out, const cog_runtime_config_t *config,
+    const cog_cli_execution_admission_t *admission) {
+  return runtime_create(out, config, admission, NULL);
 }
 cog_result_t cog_runtime_new(cog_runtime_t **out,const cog_runtime_config_t *config) {
   return cli_runtime_new_admitted(out,config,NULL);
@@ -1717,6 +1732,22 @@ cog_result_t cli_runtime_select_for_continuation(cog_runtime_t *r) {
     return COG_OK;
   return activate_provider(r, true);
 }
+cog_prompt_tool_policy_t cli_runtime_child_policy(const cog_runtime_t *r,
+    const cog_prompt_tool_binding_t *binding) {
+  const cog_tool_t *tool = binding->descriptor;
+  if (binding->policy != COG_PROMPT_TOOL_ALLOW || tool == &cog_runtime_delegation_tools.tools[0] ||
+      cli_runtime_job_table(tool) || cli_runtime_tool_disabled(r, tool))
+    return COG_PROMPT_TOOL_DENY;
+  if (r->host && (!r->host->fixed.headless || r->config.workers)) {
+    const cog_cli_child_profile_t *profile = &r->host->fixed.child_profile;
+    if (profile->policy != COG_CLI_CHILD_POLICY_INHERIT) return COG_PROMPT_TOOL_DENY;
+    for (size_t i = 0; i < cog_workspace_tools.count; ++i)
+      if (tool == &cog_workspace_tools.tools[i] && !(profile->tools & (1U << i)))
+        return COG_PROMPT_TOOL_DENY;
+  }
+  return binding->policy;
+}
+
 cog_result_t cog_runtime_child_select(cog_runtime_t *r, uint64_t node_id,
                                       const char *call_id, size_t ordinal,
                                       const char *agent,
@@ -1802,14 +1833,7 @@ cog_result_t cog_runtime_child_select(cog_runtime_t *r, uint64_t node_id,
   if(child_bindings==NULL){free(selected_skills);cog_instruction_catalog_free(catalog);return COG_ERROR_NOMEM;}
   for(size_t i=0U;i<parent_prompt.tool_count;i++) {
     child_bindings[i]=parent_prompt.tools[i];
-    const cog_tool_t *d=child_bindings[i].descriptor;
-    if(d==&cog_runtime_delegation_tools.tools[0] || cli_runtime_job_table(d)!=NULL || child_bindings[i].policy==COG_PROMPT_TOOL_ASK)
-      child_bindings[i].policy=COG_PROMPT_TOOL_DENY;
-    if(r->config.workers!=NULL)for(size_t j=0U;j<cog_workspace_tools.count;j++)
-      if(d==&cog_workspace_tools.tools[j]) {
-        uint32_t bit=strcmp(d->name,"read_file")==0 ? 1U : strcmp(d->name,"search")==0 ? 2U : strcmp(d->name,"edit_file")==0 ? 4U : 8U;
-        if((r->config.workers->tool_mask&bit)==0U)child_bindings[i].policy=COG_PROMPT_TOOL_DENY;
-      }
+    child_bindings[i].policy = cli_runtime_child_policy(r, &child_bindings[i]);
   }
   cog_instruction_selection_t selected = {
       .snapshot_id = 1U,

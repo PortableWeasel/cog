@@ -153,7 +153,7 @@ static cog_result_t host_finish(cog_cli_host_options_t *o, uint32_t seen,
     cog_result_t rc;
     if (o->role == COG_CLI_HOST_HEADLESS) {
         for (enum host_flag f = H_WORKERS; f <= H_POLICY; f = (enum host_flag)(f + 1)) permitted |= bit(f);
-        permitted |= bit(H_HEADLESS);
+        permitted |= bit(H_HEADLESS) | bit(H_PROFILE) | bit(H_AGENT);
         if ((seen & ~permitted) != 0U) return host_bad(exit_code);
     } else if (o->role == COG_CLI_HOST_ATTACH || o->role == COG_CLI_HOST_WATCH) {
         permitted = bit(H_ATTACH) | bit(H_WATCH) | bit(H_RECONNECT) | bit(H_PROJECTION);

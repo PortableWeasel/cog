@@ -30,7 +30,7 @@ typedef struct cog_cli_instruction_capsule {
 
 /** CGB2 view; decoded bodies borrow the caller's output arena. */
 typedef struct cog_cli_instruction_bootstrap {
-    const void *configuration; /**< Exactly one complete CGB1 body. */
+    const void *configuration; /**< One complete CGB1, scoped CGB3 or Chat Completions CGB4 body. */
     size_t configuration_bytes;
     cog_cli_instruction_capsule_t instructions;
 } cog_cli_instruction_bootstrap_t;
@@ -44,7 +44,7 @@ typedef struct cog_cli_instruction_bootstrap {
  * Literal: CGB2(4),configuration_length:u32,exact CGB1 bytes,catalog:u64,
  * snapshot:u64,sha256:32,capsule_length:u32,exact CGIM bytes. No trailing bytes.
  * Empty capsule requires NULL bytes and zero identities/digest. Nonempty requires
- * nonzero identities, matching SHA-256 over entire capsule, CGIM magic/version1.
+ * nonzero identities, matching SHA-256 over entire capsule, CGIM wire version 1 or 2 with manifest version 1.
  * Codec validates framing/prefix/hash only; the caller must validate full CGB1
  * and restore CGIM under constructor limits and exact static bindings before
  * use. Identity fields must then equal the restored manifest. Missing capsule

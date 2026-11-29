@@ -123,7 +123,8 @@ cog_result_t cog_cli_configuration_child_new(cog_cli_configuration_t **out,
  * @param[out] output Secret arena, NULL iff capacity0; @param[in] capacity Bytes.
  * @param[out] required Exact bytes; @return OK; NULL_PTR; INVALID_ARG; LIMIT;
  * OVERFLOW changes required only; UNSUPPORTED mock/provider/host profile.
- * CGB1 body schema in HEADLESS_CONTROL.md. No task, resolver, host pointers or
+ * CGB4 adds a scope field and a one-byte Chat Completions parallel tool setting
+ * (1 false, 2 true) after the CA field. CGB1 body schema in HEADLESS_CONTROL.md. No task, resolver, host pointers or
  * untrusted path override. All copied strings bounded by J. No allocation.
  * Caller must nonoptimizable-wipe entire reserved arena on every retirement/
  * failure. This payload goes ONLY parent->authenticated owned worker; never

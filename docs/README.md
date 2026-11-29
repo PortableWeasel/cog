@@ -237,7 +237,29 @@ permits; GAP requests an atomic replacement, never tool replay. Keep Unix socket
 paths short. NEW refuses an existing identity; explicitly use `--resume ID` to
 restart one.
 
-Native work requires REAL rather than the mock UI demonstration:
+A coordinator can select a committed Chat Completions profile and its pinned
+system prompt. With a configured `local-vllm` profile and its credential in the
+environment, start the host from the workspace you want the children to read.
+
+```bash
+mkdir -p build
+cog --headless --profile local-vllm --session review \
+  --store "$PWD/build/review-store" --workspace "$PWD" \
+  --socket "$PWD/build/review.sock" --worker-socket "$PWD/build/review-workers.sock" \
+  --workers 1 --children 2 --child-requests 64 --child-tools read,search \
+  --child-policy inherit --tool-policy ask
+```
+
+In another terminal, run `cog --attach "$PWD/build/review.sock"` and ask the
+model to delegate two tasks. The controller can approve the parent delegation.
+For autonomous child reads, select a parent agent that grants the required
+tools and use `--tool-policy allow` with the intended workspace. Child tool
+grants are bounded by the parent, the selected agent and `--child-tools`.
+After shutdown, replace `--session review` with `--resume review` to restore
+the saved history and instructions. Use `--agent NAME` to select an agent's
+preferred profile, or combine it with an explicit compatible `--profile`.
+
+A REAL host can also specify its connection explicitly.
 
 ```bash
 ./build/applications/cog-cli/cog-cli --headless --model "$COG_MODEL" \
