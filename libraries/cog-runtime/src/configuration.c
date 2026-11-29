@@ -138,20 +138,23 @@ static cog_result_t file_options(cog_cli_configuration_t *c, const char *path)
     c->file_fields = seen;
     return COG_OK;
 }
-static cog_result_t overlay(cog_cli_options_t *o, const cog_cli_options_t *input)
+static cog_result_t overlay(cog_cli_options_t *o, const cog_cli_options_t *input, uint32_t file_fields)
 {
     size_t i;
     uint32_t known = 0U;
     for (i = 0U; i < cog_cli_field_count; ++i)
         known |= cog_cli_fields[i].bit;
-    if ((input->explicit_options & ~known) != 0U)
+    if (((input->explicit_options | input->saved_limit_options) & ~known) != 0U)
         return COG_ERROR_INVALID_ARG;
     for (i = 0U; i < cog_cli_field_count; ++i) {
         const cli_field_t *f = &cog_cli_fields[i];
         unsigned char *dest = (unsigned char *)o + f->offset;
         const unsigned char *source = (const unsigned char *)input + f->offset;
         const char *env = f->environment != NULL ? getenv(f->environment) : NULL;
-        if ((input->explicit_options & f->bit) != 0U) {
+        bool saved = (input->saved_limit_options & f->bit) != 0U;
+        if (saved && f->kind != CLI_SIZE && f->kind != CLI_U32) return COG_ERROR_INVALID_ARG;
+        if ((input->explicit_options & f->bit) != 0U ||
+            (saved && env == NULL && !(file_fields & f->bit))) {
             size_t bytes = 0U;
             switch (f->kind) {
             case CLI_STRING:
@@ -460,7 +463,7 @@ cog_result_t cog_cli_configuration_new(cog_cli_configuration_t **out,
     rc = file_options(c, input->config_path);
     if (rc != COG_OK)
         goto fail;
-    rc = overlay(&c->options, input);
+    rc = overlay(&c->options, input, c->file_fields);
     if (rc != COG_OK)
         goto fail;
     if ((input->explicit_options & COG_CLI_OPT_ENDPOINT) != 0U ||

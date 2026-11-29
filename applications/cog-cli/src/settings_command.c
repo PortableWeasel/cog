@@ -140,6 +140,21 @@ cog_result_t cog_cli_load_selection(const char *name, const char *agent,
     options->model_id = profile->model;
     options->base_url = profile->base_url;
     options->credential_ref = profile->credential_ref;
+#define SET_LIMIT(member, bit, present) do { \
+    if ((present) && !(options->explicit_options & (bit))) { \
+        options->member = profile->limits.member; \
+        options->saved_limit_options |= (bit); \
+    } \
+} while (0)
+    SET_LIMIT(max_output_tokens, COG_CLI_OPT_OUTPUT_TOKENS, profile->limits.max_output_tokens);
+    SET_LIMIT(max_tool_rounds, COG_CLI_OPT_TOOL_ROUNDS, profile->limits.max_tool_rounds);
+    SET_LIMIT(max_turn_ms, COG_CLI_OPT_TURN_MS, profile->limits.max_turn_ms);
+    SET_LIMIT(max_tool_ms, COG_CLI_OPT_TOOL_MS, profile->limits.max_tool_ms);
+    SET_LIMIT(max_tool_output_bytes, COG_CLI_OPT_TOOL_OUTPUT, profile->limits.max_tool_output_bytes);
+    SET_LIMIT(max_context_bytes, COG_CLI_OPT_CONTEXT, profile->limits.max_context_bytes);
+    SET_LIMIT(max_retries, COG_CLI_OPT_RETRIES, profile->limits.retries_set);
+    SET_LIMIT(max_retry_elapsed_ms, COG_CLI_OPT_RETRY_MS, profile->limits.max_retry_elapsed_ms);
+#undef SET_LIMIT
     options->parallel_tool_calls_set = profile->parallel_tool_calls_set;
     options->parallel_tool_calls = profile->parallel_tool_calls;
     options->explicit_options |= COG_CLI_OPT_MODEL | COG_CLI_OPT_BASE_URL |

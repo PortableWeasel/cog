@@ -4,6 +4,7 @@
 #ifndef COG_SETTINGS_H
 #define COG_SETTINGS_H
 #include <cog/config.h>
+#include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -38,6 +39,22 @@ cog_result_t cog_settings_load_committed(const char *directory, cog_config_tree_
 /** Maximum bytes (including NUL) in one named settings record identifier. */
 #define COG_SETTINGS_NAME_CAPACITY 65U
 
+/** @brief Per-field execution defaults resolved from provider, selected model
+ * alias, then profile. A zero field is absent except when retries_set is true.
+ * Token counts and byte reservations have independent units.
+ */
+typedef struct cog_settings_limits {
+    uint32_t max_output_tokens;
+    uint32_t max_tool_rounds;
+    uint32_t max_turn_ms;
+    uint32_t max_tool_ms;
+    size_t max_context_bytes;
+    size_t max_tool_output_bytes;
+    uint32_t max_retries;
+    bool retries_set;
+    uint32_t max_retry_elapsed_ms;
+} cog_settings_limits_t;
+
 /** @brief Owned-by-value selection from a single committed settings revision.
  * Empty optional fields are absent. Instruction and CA paths retain their
  * stored spelling. A system prompt path is relative to the settings directory.
@@ -55,6 +72,7 @@ typedef struct cog_settings_profile {
     char system_prompt_file[COG_SETTINGS_VALUE_CAPACITY];
     bool parallel_tool_calls_set;
     bool parallel_tool_calls;
+    cog_settings_limits_t limits;
 } cog_settings_profile_t;
 
 /** @brief Resolve a profile without reading instruction files or credentials.

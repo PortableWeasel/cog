@@ -123,6 +123,10 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 f"providers.{name}.models.coder.id": name + "/model.v1",
             }.items():
                 run("config", "set", path, value)
+        run("config", "set", "providers.router.limits.max-output-tokens", "650")
+        run("config", "set", "providers.local.limits.max-output-tokens", "600")
+        run("config", "set", "providers.local.models.coder.limits.max-output-tokens", "550")
+        run("config", "set", "profiles.local.limits.max-output-tokens", "500")
         run("config", "set", "providers.local.models.coder.overrides.parallel-tool-calls", "false")
         run("config", "commit")
         run("config", "set", "providers.local.base-url", "https://unused.invalid")
@@ -138,6 +142,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         run("--profile", "local", *common, "--resume", "shared", "--prompt", "Continue")
         assert len(requests) == 5
         first, replay, local, tool_result, continued = (entry[0] for entry in requests)
+        assert first["max_tokens"] == 650 and local["max_completion_tokens"] == 500
         assert first["tools"] == local["tools"]
         functions = {tool["function"]["name"]: tool["function"] for tool in first["tools"]}
         assert functions["read_file"]["description"] == "Read bounded text from a workspace file."
@@ -160,6 +165,18 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         assert requests[-1][0]["model"] == "another/model"
         assert "parallel_tool_calls" not in requests[-1][0]
         assert all(m.get("content") != "Switch back" for m in requests[-1][0]["messages"])
+
+        legacy = root / "legacy.conf"
+        legacy.write_text("limits.max-output-tokens = 440\n")
+        args = ["--profile", "local", "--config", legacy, "--no-store", "--prompt", "Hello"]
+        run(*args)
+        assert requests[-1][0]["max_completion_tokens"] == 440
+        env["COG_MAX_OUTPUT_TOKENS"] = "430"
+        run(*args)
+        assert requests[-1][0]["max_completion_tokens"] == 430
+        run(*args, "--max-output-tokens", "420")
+        assert requests[-1][0]["max_completion_tokens"] == 420
+        del env["COG_MAX_OUTPUT_TOKENS"]
 
         run("config", "revert")
         settings = root / "config" / "cog"
@@ -253,6 +270,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         assert all(row[1:] == ("Bearer second", "/v1/chat/completions") for row in requests[before:])
         assert len(dispatched) == 5, [r["messages"][-1] for r in dispatched]
         for request in dispatched:
+            assert request["max_completion_tokens"] == 550
             assert "The pinned host rule." in request["messages"][0]["content"]
             assert request["parallel_tool_calls"] is False
         for child in dispatched[1:-1]:
@@ -273,10 +291,17 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         headless_turn([*native, "--profile", "local", "--resume", "explicit"],
                       "Use saved connection", "complete")
         assert requests[-1][0]["parallel_tool_calls"] is False
+        run("config", "set", "profiles.pinned.limits.max-output-tokens", "700")
+        run("config", "commit")
+        before = len(requests)
+        run("--profile", "pinned", *common, "--resume", "prompt-only", "--max-output-tokens", "549",
+            "--prompt", "Incompatible budget", ok=False)
+        assert len(requests) == before
         system.unlink()
         role.unlink()
         headless_turn([*native, "--resume", "dispatch", "--profile", "pinned"],
                       "Recall the dispatch", "complete")
+        assert requests[-1][0]["max_completion_tokens"] == 550
         history = requests[-1][0]["messages"]
         assert "The pinned host rule." in history[0]["content"] and result in history
         local_host = ["--headless", "--socket", ui, *common]

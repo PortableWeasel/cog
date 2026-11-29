@@ -805,6 +805,14 @@ It resolves the named API from the candidate before validating the URL scheme.
 OpenRouter connections require HTTPS. Runtime adapter availability is checked
 separately from the saved settings schema.
 
+Execution budgets resolve independently across the provider, selected model
+alias and profile, in increasing priority. The settings resolver returns the
+merged limits from the same committed revision as the connection. The CLI
+layers the legacy file, environment and explicit flags over these defaults.
+The runtime consumes the resulting numbers through its existing configuration,
+instruction snapshot and child admission contracts. See the [execution limit
+fields and units](../applications/cog-cli/CONFIGURATION.md#set-execution-limits-on-a-saved-connection).
+
 The settings examples each select one profile. To combine their records into
 one file, keep a single `profiles.selected` entry. OpenRouter and OpenAI Chat
 Completions have compiled adapters. The Responses and Messages examples specify

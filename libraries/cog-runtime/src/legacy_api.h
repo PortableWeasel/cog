@@ -262,6 +262,7 @@ typedef struct cog_cli_options {
      * when workspace tools are enabled. Resumes use the saved directory. */
     const char *working_directory;
     const char *tool_scope_base; /**< Runtime-owned instruction scope prefix. */
+    uint32_t saved_limit_options; /**< Limit fields supplied by named settings, below config file precedence. */
 } cog_cli_options_t;
 
 /**
@@ -412,7 +413,8 @@ const char *cog_cli_result_name(cog_result_t rc);
 /**
  * @brief Create a CLI application from parsed options.
  *
- * Resolves configuration with CLI > environment > config file > defaults.
+ * Resolves limits with CLI > environment > config file > saved model/profile
+ * selection > built-in defaults.
  * CLI presence is tracked by explicit_options, including explicit zero retries
  * or ASK policy; config uses
  * dotted providers.openrouter.base-url/credential-ref, models.default,

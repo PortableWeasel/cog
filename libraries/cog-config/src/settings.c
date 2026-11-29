@@ -24,6 +24,21 @@ struct cog_settings {
 /* A '*' denotes a named instance. Required siblings and reference targets
  * share the same table used by the editor and schema enumeration. */
 struct field { const char *pattern; bool required; const char *reference; };
+/* The editor and resolver share the spelling, storage type and admissible
+ * range. Byte ceilings reserve space for runtime framing and scratch. */
+#define EXECUTION_LIMITS(X) \
+    X("max-output-tokens", max_output_tokens, false, false, UINT32_MAX) \
+    X("max-tool-rounds", max_tool_rounds, false, false, UINT32_MAX) \
+    X("max-turn-ms", max_turn_ms, false, false, UINT32_MAX) \
+    X("max-tool-ms", max_tool_ms, false, false, UINT32_MAX) \
+    X("max-tool-output-bytes", max_tool_output_bytes, true, false, SIZE_MAX - 512U) \
+    X("max-context-bytes", max_context_bytes, true, false, (SIZE_MAX - 65536U) / 32U) \
+    X("max-retries", max_retries, false, true, UINT32_MAX) \
+    X("max-retry-elapsed-ms", max_retry_elapsed_ms, false, false, UINT32_MAX)
+#define LIMIT_FIELDS(name, member, bytes, zero, ceiling) \
+    {"providers.*.limits." name, false, NULL}, \
+    {"providers.*.models.*.limits." name, false, NULL}, \
+    {"profiles.*.limits." name, false, NULL},
 static const struct field fields[] = {
     {"apis.*.contract", true, NULL}, {"apis.*.revision", true, NULL},
     {"providers.*.base-url", true, NULL}, {"providers.*.api", true, "apis"},
@@ -35,6 +50,7 @@ static const struct field fields[] = {
     {"providers.*.models.*.defaults", false, "models.defaults"},
     {"models.defaults.*.parallel-tool-calls", false, NULL},
     {"providers.*.models.*.overrides.parallel-tool-calls", false, NULL},
+    EXECUTION_LIMITS(LIMIT_FIELDS)
     {"agents.*.instructions", true, NULL}, {"agents.*.preferred-profiles", true, NULL}
 };
 #define FIELD_COUNT (sizeof(fields) / sizeof(fields[0]))
@@ -550,6 +566,59 @@ static cog_result_t copy_optional(cog_config_txn_t *txn, const char *collection,
     return rc == COG_ERROR_NOT_FOUND ? COG_OK : rc;
 }
 
+struct limit_field {
+    const char *key;
+    size_t offset;
+    bool bytes;
+    bool zero;
+    uintmax_t ceiling;
+};
+static const struct limit_field limits[] = {
+#define LIMIT_DESCRIPTOR(name, member, bytes, zero, ceiling) \
+    {"limits." name, offsetof(cog_settings_limits_t, member), bytes, zero, ceiling},
+    EXECUTION_LIMITS(LIMIT_DESCRIPTOR)
+#undef LIMIT_DESCRIPTOR
+};
+
+static cog_result_t parse_limit(const struct limit_field *field, const char *value,
+    cog_settings_limits_t *out)
+{
+    uintmax_t number = 0;
+    if (!*value) return COG_ERROR_INVALID_ARG;
+    for (; *value; ++value) {
+        if (*value < '0' || *value > '9') return COG_ERROR_INVALID_ARG;
+        unsigned digit = (unsigned)(*value - '0');
+        if (number > (field->ceiling - digit) / 10U) return COG_ERROR_LIMIT;
+        number = number * 10U + digit;
+    }
+    if (!number && !field->zero) return COG_ERROR_LIMIT;
+    if (out) {
+        unsigned char *dest = (unsigned char *)out + field->offset;
+        if (field->bytes) {
+            size_t bytes = (size_t)number;
+            memcpy(dest, &bytes, sizeof(bytes));
+        } else {
+            uint32_t count = (uint32_t)number;
+            memcpy(dest, &count, sizeof(count));
+        }
+        if (field->zero) out->retries_set = true;
+    }
+    return COG_OK;
+}
+
+static cog_result_t resolve_limits(cog_config_txn_t *txn, const char *collection,
+    const char *name, cog_settings_limits_t *out)
+{
+    for (size_t i = 0; i < sizeof(limits) / sizeof(limits[0]); ++i) {
+        const char *value;
+        cog_result_t rc = record_value(txn, collection, name, limits[i].key, &value);
+        if (rc == COG_ERROR_NOT_FOUND) continue;
+        if (rc == COG_OK) rc = parse_limit(&limits[i], value, out);
+        if (rc != COG_OK) return rc;
+    }
+    return COG_OK;
+}
+
 static cog_result_t resolve_profile_model(cog_config_txn_t *txn, const char *provider,
     const char *selection, cog_settings_profile_t *profile)
 {
@@ -565,6 +634,8 @@ static cog_result_t resolve_profile_model(cog_config_txn_t *txn, const char *pro
         memcpy(profile->model, selection, strlen(selection) + 1U);
         return COG_OK;
     }
+    if (rc != COG_OK) return rc;
+    rc = resolve_limits(txn, collection, selection, &profile->limits);
     if (rc != COG_OK) return rc;
     memcpy(profile->model, id, strlen(id) + 1U);
     rc = record_value(txn, collection, selection, "overrides.parallel-tool-calls", &preference);
@@ -602,8 +673,10 @@ static cog_result_t resolve_profile(cog_config_txn_t *txn, const char *name,
     memcpy(profile->contract, contract, strlen(contract) + 1U);
     memcpy(profile->base_url, url, strlen(url) + 1U);
     rc = record_value(txn, "profiles", name, "model", &model);
+    if (rc == COG_OK) rc = resolve_limits(txn, "providers", provider, &profile->limits);
     if (rc == COG_OK)
         rc = resolve_profile_model(txn, provider, model_override ? model_override : model, profile);
+    if (rc == COG_OK) rc = resolve_limits(txn, "profiles", name, &profile->limits);
     if (rc == COG_OK) rc = copy_optional(txn, "providers", provider, "credential-ref", profile->credential_ref);
     if (rc == COG_OK) rc = copy_optional(txn, "providers", provider, "ca-bundle", profile->ca_bundle);
     if (rc != COG_OK) return rc;
@@ -683,6 +756,11 @@ static cog_result_t validate_leaf(void *opaque, const char *path, const char *va
     if (!f) return COG_ERROR_INVALID_ARG;
     if (f->reference && reference_exists(s, f->reference, value) != COG_OK) return COG_ERROR_INVALID_ARG;
     const char *key = strrchr(path, '.') + 1;
+    for (size_t i = 0; i < sizeof(limits) / sizeof(limits[0]); ++i) {
+        if (strcmp(key, strrchr(limits[i].key, '.') + 1)) continue;
+        cog_result_t rc = parse_limit(&limits[i], value, NULL);
+        if (rc != COG_OK) return rc;
+    }
     if (!strcmp(key, "parallel-tool-calls") && strcmp(value, "true") && strcmp(value, "false"))
         return COG_ERROR_INVALID_ARG;
     if (!strcmp(key, "base-url")) {

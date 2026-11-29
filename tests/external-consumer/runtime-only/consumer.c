@@ -186,8 +186,14 @@ static void check_settings(const char *directory)
     CHECK(strcmp(profile.credential_ref, "env:COG_FIXTURE_SECRET") == 0);
     CHECK(strcmp(profile.system_prompt_file, "prompts/operator.md") == 0);
     CHECK(strcmp(profile.model, "operator/v1") == 0);
+    CHECK(profile.limits.max_context_bytes == 8192U && profile.limits.max_tool_rounds == 4U);
+    CHECK(profile.limits.max_tool_ms == 1000U && profile.limits.max_tool_output_bytes == 4096U);
+    CHECK(profile.limits.max_output_tokens == 111U && profile.limits.max_turn_ms == 5000U);
+    CHECK(profile.limits.retries_set && profile.limits.max_retries == 0U);
+    CHECK(profile.limits.max_retry_elapsed_ms == 250U);
     CHECK(profile.parallel_tool_calls_set && !profile.parallel_tool_calls);
     CHECK(cog_settings_resolve_profile(directory, "dev", "operator/v2", &profile) == COG_OK);
+    CHECK(profile.limits.max_output_tokens == 222U && profile.limits.max_tool_ms == 0U);
     CHECK(strcmp(profile.model, "operator/v2") == 0 && !profile.parallel_tool_calls_set);
     CHECK(cog_settings_resolve_profile(directory, "future", NULL, &profile) == COG_ERROR_UNSUPPORTED);
     CHECK(strcmp(profile.model, "operator/v2") == 0);

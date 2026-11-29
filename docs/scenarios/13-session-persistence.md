@@ -188,3 +188,25 @@ may retry recovery LIMIT without changing identity/history or growing in place;
 keep the old object until construction succeeds. Test sparse IDs/active branch,
 wrong high-water, duplicate IDs, malformed audit chain, custom-context round trip
 and a last-node STARTED snapshot restored with enough room to append recovery.
+
+### Named limits across a restart
+
+1. The editor stages a provider limit, a model override and a profile override.
+   Commit validates each scalar and its record. A rejected draft remains
+   editable and another process continues to read the last committed revision.
+2. Startup resolves the provider, selected alias and profile using
+   `cog_settings_resolve_profile` or `cog_settings_resolve_agent` in
+   `cog/settings.h`. CLI configuration overlays the legacy file, environment
+   and explicit options. The provider request carries the effective output
+   token count. Context and tool-result buffers use separate byte budgets.
+3. A pinned turn records context bytes, output tokens and tool rounds in its
+   instruction manifest. Resume checks the restored manifest against current
+   admission ceilings before sending. A larger launch allowance preserves the
+   snapshot's narrower limit. Instruction-free resume uses the newly selected
+   configuration. Child admission intersects the effective parent limits with
+   child caps and transfers those values to the worker.
+
+The installed CLI fixtures `cli-config-commands` and
+`cli-chat-completions-history` exercise the editor, wire requests, resume and
+delegated turns. The installed runtime-only consumer inspects the resolved
+fields, including explicit zero retries.

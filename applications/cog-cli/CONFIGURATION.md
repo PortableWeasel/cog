@@ -4,7 +4,7 @@ Delivery J implements parsing and construction in private `src/options.c` and
 `src/configuration.c`, independently of the H provider and K conversation loop.
 The public options/constructor contract remains `include/cog_cli/cli.h`.
 
-Every field resolves CLI > environment > file > defaults. CLI authority is exactly
+Execution limits resolve per field, from highest to lowest priority: explicit CLI flag, environment variable, legacy `--config` file, saved profile, selected model alias, provider, built-in default. CLI authority is exactly
 `explicit_options`; parse-filled defaults have no authority. Programmatic callers set
 the corresponding bit even for retries=0 or policy=ASK. Unknown bits, empty present
 values, invalid enums, malformed numbers and overflowing numbers fail. Limits other
@@ -201,6 +201,38 @@ For a provider with a model catalog, `profiles.<name>.model` selects a local
 alias from `providers.<provider>.models`; each alias stores its exact service
 ID in `id`. Profiles on connections without a catalog retain the exact model-ID
 form. `list profiles.<name>.model` enumerates the selected provider's aliases.
+
+### Set execution limits on a saved connection
+
+All eight `limits.*` keys in the table above are optional under a provider, a
+provider-local model alias, or a profile. For example, after defining the
+`lab` provider, its `coder` alias and a `review` profile:
+
+```sh
+cog config set providers.lab.limits.max-context-bytes 1048576
+cog config set providers.lab.limits.max-output-tokens 4096
+cog config set providers.lab.models.coder.limits.max-output-tokens 2048
+cog config set profiles.review.limits.max-retries 0
+cog config commit
+```
+
+A turn with `--profile review` and model alias `coder` inherits the provider's
+byte reservation and requests up to 2048 output tokens with retries disabled.
+An explicit `--model` selects the corresponding alias layer. A raw service ID
+without a matching alias skips that layer. Delete a leaf and commit to inherit
+the next value. Commit accepts unsigned decimal integers. On the current
+platform the largest storable context reservation is `(SIZE_MAX - 65536) / 32`
+bytes, and the largest tool-output reservation is `SIZE_MAX - 512` bytes.
+Actual startup also requires memory for the selected runtime and its buffers.
+Model context windows and output tokens are measured in tokens.
+Cog allocates context and tool-result storage in bytes, independently.
+
+Instruction-free resume resolves the selected launch configuration for the
+next turn. Pinned resume restores the snapshot's context-byte, output-token
+and tool-round ceilings and checks them against the new launch limits. Time,
+tool-output and retry budgets come from the effective launch configuration.
+Local and worker children inherit the admitted parent configuration subject
+to their existing child caps and remaining deadline.
 
 ## Run a Chat Completions profile
 

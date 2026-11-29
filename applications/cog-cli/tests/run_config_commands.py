@@ -70,6 +70,11 @@ with tempfile.TemporaryDirectory(dir=build, prefix="settings-test-") as work:
     run("commit")
     assert run("get", "providers.local.base-url", editor="other") == ["http://100.64.1.2:8103/v1"]
     for field, value in [
+        ("providers.local.limits.max-context-bytes", "18446744073709551616"),
+        ("providers.lab.models.local.limits.max-tool-rounds", "4294967296"),
+        ("profiles.dev.limits.max-turn-ms", "0"),
+        ("profiles.dev.limits.max-output-tokens", "-1"),
+        ("profiles.dev.limits.max-retries", "1.5"),
         ("providers.local.base-url", "http://localhost:65536/v1"),
         ("providers.local.base-url", "http://user@localhost/v1"),
         ("apis.compatible.contract", "openrouter.chat-completions"),
