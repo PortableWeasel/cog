@@ -267,11 +267,43 @@ static void custom_backend(void)
     CHECK(cog_store_new(&st,&(cog_store_config_t){.backend=&bad})==COG_ERROR_UNSUPPORTED && st==NULL);
     bad.save=NULL; CHECK(cog_store_new(&st,&(cog_store_config_t){.backend=&bad})==COG_ERROR_INVALID_ARG && st==NULL);
 }
+static void working_directory_roundtrip(const char *base)
+{
+    cog_store_t *store = NULL;
+    cog_session_t *live = NULL, *loaded = NULL;
+    cog_store_config_t sc = {.base_dir = base};
+    char selected[] = "/workspace/alpha";
+    cog_session_config_t config = {.id = "directory", .working_directory = selected};
+    CHECK(cog_store_new(&store, &sc) == COG_OK);
+    CHECK(cog_session_new(&live, &config) == COG_OK);
+    selected[1] = 'X';
+    CHECK(cog_store_save(store, live) == COG_OK);
+    cog_session_node_t *root = add(live, "one");
+    CHECK(cog_store_save(store, live) == COG_OK);
+    add(live, "two");
+    CHECK(cog_session_fork(live, root, NULL) == COG_OK);
+    cog_message_t fork_input = {.role = COG_MESSAGE_ROLE_USER, .content = "three", .content_len = 5U};
+    CHECK(cog_session_add_message(live, root, &fork_input, NULL) == COG_OK);
+    CHECK(cog_store_save(store, live) == COG_OK);
+    cog_session_free(live);
+    cog_store_load_report_t report;
+    CHECK(cog_store_load_ex(store, "directory", COG_STORE_LOAD_REPLAY, &loaded, &report) == COG_OK);
+    cog_session_snapshot_t snapshot;
+    CHECK(cog_session_snapshot_view(loaded, &snapshot) == COG_OK);
+    CHECK(report.source_version == COG_STORE_FORMAT_V5 && snapshot.node_count == 3U);
+    CHECK(snapshot.working_directory != NULL && strcmp(snapshot.working_directory, "/workspace/alpha") == 0);
+    CHECK(cog_session_restore(&live, &config, &snapshot) == COG_ERROR_INVALID_ARG);
+    config.working_directory = "/workspace/../elsewhere";
+    CHECK(cog_session_new(&live, &config) == COG_ERROR_INVALID_ARG);
+    cog_session_free(loaded);
+    cog_store_free(store);
+}
+
 int main(void)
 {
     char a[]="/tmp/cog-store-v2-XXXXXX",b[]="/tmp/cog-store-limit-XXXXXX",c[]="/tmp/cog-store-structured-XXXXXX";
     CHECK(mkdtemp(a)!=NULL && mkdtemp(b)!=NULL && mkdtemp(c)!=NULL);
     basics(a);limits(b);structured(c);legacy(a);journal_growth(c);
-    custom_backend();sparse_committed(a,false);sparse_committed(a,true);
+    working_directory_roundtrip(a);custom_backend();sparse_committed(a,false);sparse_committed(a,true);
     remove_tree(a);remove_tree(b);remove_tree(c);(void)puts("test_session_store: ok");return 0;
 }

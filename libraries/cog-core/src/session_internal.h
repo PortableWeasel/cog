@@ -97,6 +97,7 @@ struct cog_session {
     cog_session_context_binding_t *context_bindings;
     unsigned char *context_data;
     size_t context_count, context_binding_count;
+    char *working_directory;
     size_t max_contexts, max_context_bindings, max_context_bytes, context_bytes;
     uint64_t context_high_water, context_binding_high_water, selected_context_binding_id;
 

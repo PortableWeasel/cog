@@ -106,6 +106,10 @@ typedef struct cog_session_config {
     size_t max_tool_job_output_bytes; /**< Nonzero iff max_tool_jobs is nonzero.
        Excludes the terminator. Each slot also reserves up to 4095 evidence bytes;
        both products checked at construction, independent of message payload. */
+    /** Optional canonical absolute directory selected at session creation.
+     * Copied at construction. Hosts resolve and authorize the directory before
+     * opening tools. NULL preserves an older session's unspecified directory. */
+    const char *working_directory;
 } cog_session_config_t;
 
 /* ------------------------------------------------------------------ */
@@ -399,6 +403,7 @@ typedef struct cog_session_snapshot {
      */
     const cog_tool_job_record_t *tool_jobs;
     size_t tool_job_count;
+    const char *working_directory; /**< Immutable, session-owned. NULL in V1–V4. */
 } cog_session_snapshot_t;
 
 /* ------------------------------------------------------------------ */
@@ -543,6 +548,8 @@ void cog_session_free(cog_session_t *session);
  * Threading: not thread-safe.
  */
 const char *cog_session_id(const cog_session_t *session);
+/** @brief Borrow the selected directory through session teardown; NULL when unspecified. */
+const char *cog_session_working_directory(const cog_session_t *session);
 
 /**
  * @brief Reset a session to its initial empty state.

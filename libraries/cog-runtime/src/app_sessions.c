@@ -182,7 +182,7 @@ cog_result_t cog_cli_sessions_open(cog_cli_app_t *app)
     rc = cog_store_checkpoint_load(app->store, id, checkpoint, COG_STORE_LOAD_REPLAY, &loaded, &report);
     if (rc == COG_ERROR_INDETERMINATE && recovery) {
         rc = cog_store_checkpoint_load(app->store,id,checkpoint,COG_STORE_LOAD_INSPECT,&loaded,&report);
-        if (rc == COG_OK && (report.source_version != COG_STORE_FORMAT_V4 || report.indeterminate_jobs == 0U)) {
+        if (rc == COG_OK && (report.source_version < COG_STORE_FORMAT_V4 || report.indeterminate_jobs == 0U)) {
             cog_session_free(loaded);
             return COG_ERROR_UNSUPPORTED;
         }

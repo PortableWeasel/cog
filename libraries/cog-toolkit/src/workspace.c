@@ -106,6 +106,28 @@ static bool environment_name(const char *entry, size_t *name_len)
     return true;
 }
 
+cog_result_t cog_workspace_resolve_directory(const char *root, const char *relative,
+    char *output, size_t capacity)
+{
+    if (root == NULL || relative == NULL || output == NULL) return COG_ERROR_NULL_PTR;
+    if (!valid_path(relative, strlen(relative))) return COG_ERROR_INVALID_ARG;
+    cog_workspace_t anchor = {.root_fd = open_root(root)};
+    if (anchor.root_fd < 0) return COG_ERROR_IO;
+    int fd = cog_workspace_open_path(&anchor, relative, O_RDONLY | O_DIRECTORY);
+    (void)close(anchor.root_fd);
+    if (fd < 0) return COG_ERROR_IO;
+    char link[64], path[COG_WORKSPACE_PATH_BYTES];
+    (void)snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    ssize_t bytes = readlink(link, path, sizeof(path));
+    int accessible = faccessat(fd, ".", X_OK, AT_EACCESS);
+    (void)close(fd);
+    if (bytes <= 0 || accessible != 0) return COG_ERROR_IO;
+    if ((size_t)bytes >= sizeof(path) || (size_t)bytes >= capacity) return COG_ERROR_OVERFLOW;
+    path[bytes] = '\0';
+    memcpy(output, path, (size_t)bytes + 1U);
+    return COG_OK;
+}
+
 cog_result_t cog_workspace_new(cog_workspace_t **out, const cog_workspace_config_t *config)
 {
     static const char *const defaults[] = { "PATH=/usr/bin:/bin", "LC_ALL=C.UTF-8" };
@@ -158,6 +180,16 @@ cog_result_t cog_workspace_new(cog_workspace_t **out, const cog_workspace_config
     }
     workspace->root_fd = open_root(config->root);
     if (workspace->root_fd < 0) { (void)cog_workspace_free(workspace); return COG_ERROR_IO; }
+    if (config->working_directory != NULL) {
+        if (!valid_path(config->working_directory, strlen(config->working_directory))) {
+            (void)cog_workspace_free(workspace);
+            return COG_ERROR_INVALID_ARG;
+        }
+        int selected = cog_workspace_open_path(workspace, config->working_directory, O_RDONLY | O_DIRECTORY);
+        if (selected < 0) { (void)cog_workspace_free(workspace); return COG_ERROR_IO; }
+        (void)close(workspace->root_fd);
+        workspace->root_fd = selected;
+    }
     workspace->max_file = config->max_file_bytes;
     workspace->max_entries = config->max_search_entries;
     workspace->quantum = config->service_quantum;

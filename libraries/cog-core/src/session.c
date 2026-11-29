@@ -486,6 +486,26 @@ cog_result_t cog_session_context_select(cog_session_t *s, cog_session_node_t *le
     return COG_OK;
 }
 
+/* Validate the persisted identity without touching the filesystem. Offline
+ * inspection must also work after the directory has been moved or removed. */
+static bool valid_working_directory(const char *path)
+{
+    if (path == NULL) return true;
+    const size_t bytes = strnlen(path, 4096U);
+    if (path[0] != '/' || bytes >= 4096U) return false;
+    if (bytes == 1U) return true;
+    if (path[bytes - 1U] == '/') return false;
+    for (const char *part = path + 1; *part != '\0';) {
+        size_t length = strcspn(part, "/");
+        if (length == 0U || (part[0] == '.' && (length == 1U ||
+            (length == 2U && part[1] == '.')))) return false;
+        part += length;
+        if (*part == '/') ++part;
+    }
+    cog_message_t text = {.role = COG_MESSAGE_ROLE_USER, .content = path, .content_len = bytes};
+    return cog_message_validate(&text) == COG_OK;
+}
+
 cog_result_t cog_session_new(cog_session_t **out, const cog_session_config_t *config)
 {
     cog_session_t *s;
@@ -504,6 +524,7 @@ cog_result_t cog_session_new(cog_session_t **out, const cog_session_config_t *co
         if (bindings > SIZE_MAX - records || config->max_context_bytes > SIZE_MAX - records - bindings)
             return COG_ERROR_LIMIT;
     }
+    if (config != NULL && !valid_working_directory(config->working_directory)) return COG_ERROR_INVALID_ARG;
     s = calloc(1U, sizeof(*s));
     if (s == NULL) return COG_ERROR_NOMEM;
     s->max_nodes = config != NULL && config->max_nodes != 0U ? config->max_nodes : DEFAULT_NODES;
@@ -535,6 +556,10 @@ cog_result_t cog_session_new(cog_session_t **out, const cog_session_config_t *co
         (void)snprintf(id, sizeof(id), "%lx-%lx-%lx-%llx", (unsigned long)getpid(),
             (unsigned long)ts.tv_sec, (unsigned long)ts.tv_nsec, (unsigned long long)(uintptr_t)s);
         s->id = strdup(id);
+    }
+    if (config != NULL && config->working_directory != NULL) {
+        s->working_directory = strdup(config->working_directory);
+        if (s->working_directory == NULL) { cog_session_free(s); return COG_ERROR_NOMEM; }
     }
     if (s->id == NULL) { cog_session_free(s); return COG_ERROR_NOMEM; }
     if (config != NULL && config->max_contexts != 0U) {
@@ -576,10 +601,15 @@ cog_result_t cog_session_new(cog_session_t **out, const cog_session_config_t *co
 void cog_session_free(cog_session_t *s)
 {
     if (s == NULL) return;
+    free(s->working_directory);
     free(s->jobs); free(s->job_outputs); free(s->job_storage);
     free(s->nodes); free(s->arena); free(s->history); free(s->snapshot_nodes);
     free(s->contexts); free(s->context_bindings); free(s->context_data);
     free(s->ledger); free(s->audits); free(s->id); free(s);
+}
+const char *cog_session_working_directory(const cog_session_t *s)
+{
+    return s == NULL ? NULL : s->working_directory;
 }
 const char *cog_session_id(const cog_session_t *s) { return s == NULL ? NULL : s->id; }
 bool cog_session_is_empty(const cog_session_t *s) { return s == NULL || s->node_count == 0U; }
@@ -1100,7 +1130,7 @@ cog_result_t cog_session_snapshot_view(const cog_session_t *s, cog_session_snaps
         }
     }
     cog_session_snapshot_t snapshot = {
-        .session_id = s->id, .parent_session_id = s->parent_id,
+        .session_id = s->id, .parent_session_id = s->parent_id, .working_directory = s->working_directory,
         .active_node_id = s->active == NULL ? 0U : s->active->data.node_id,
         .node_id_high_water = s->next_node_id - 1U, .audit_high_water = s->audit_high_water,
         .nodes = s->snapshot_nodes, .node_count = count, .ledger = s->ledger,
@@ -1310,7 +1340,10 @@ cog_result_t cog_session_restore(cog_session_t **out, const cog_session_config_t
     rc = cog_session_snapshot_validate(snapshot);
     if (rc != COG_OK) return rc;
     cog_session_config_t cfg = config == NULL ? (cog_session_config_t){0} : *config;
+    if (cfg.working_directory != NULL && (snapshot->working_directory == NULL ||
+        strcmp(cfg.working_directory, snapshot->working_directory) != 0)) return COG_ERROR_INVALID_ARG;
     cfg.id = snapshot->session_id;
+    cfg.working_directory = snapshot->working_directory;
     rc = cog_session_new(&s, &cfg);
     if (rc != COG_OK) return rc;
     if (snapshot->node_count > s->max_nodes) { rc = COG_ERROR_LIMIT; goto fail; }
@@ -1536,6 +1569,7 @@ cog_result_t cog_session_snapshot_validate(const cog_session_snapshot_t *s)
     if (s->session_id[0] == '\0' || (s->node_count != 0U && s->nodes == NULL) ||
         (s->ledger_count != 0U && s->ledger == NULL) ||
         ((s->node_count == 0U) != (s->active_node_id == 0U))) return COG_ERROR_PROTOCOL;
+    if (!valid_working_directory(s->working_directory)) return COG_ERROR_PROTOCOL;
     if (s->node_id_high_water == UINT64_MAX) return COG_ERROR_LIMIT;
     size_t roots = 0U, expected_ledger = 0U;
     bool active = s->node_count == 0U;

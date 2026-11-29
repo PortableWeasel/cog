@@ -380,6 +380,8 @@ cog_result_t cli_runtime_new_admitted(cog_runtime_t **out,
   cog_runtime_t *r = calloc(1U, sizeof(*r));
   if (r == NULL) { cog_cli_configuration_free(supplied); return COG_ERROR_NOMEM; }
   r->config = *config;
+  if (config->session.working_directory != NULL && config->store.backend != &cog_store_null_backend)
+    r->config.store.required_capabilities |= COG_STORE_CAP_WORKING_DIRECTORY;
   if(config->background_job_timeout_ms!=0U)
     r->config.store.required_capabilities |= COG_STORE_CAP_TOOL_JOBS_V4;
   r->snapshot_capacity = config->session.max_contexts;
@@ -559,6 +561,8 @@ cog_result_t cli_runtime_new_admitted(cog_runtime_t **out,
   r->config.provider.model_id = r->app->opts.model_id;
   r->config.store.base_dir = r->app->opts.store_dir;
   r->config.session_id = cog_session_id(r->app->session);
+  r->config.session.working_directory = cog_session_working_directory(r->app->session);
+  r->app->runtime_config.session.working_directory = r->config.session.working_directory;
   r->app->runtime_config.session.max_nodes =
       config->session.max_nodes == 0U ? CLI_NODES : config->session.max_nodes;
   if (config->instruction_mode == COG_RUNTIME_INSTRUCTIONS_ADOPT_LEGACY) {
@@ -791,6 +795,7 @@ cog_result_t cog_runtime_view(const cog_runtime_t *owner,
       .instruction_catalog_generation = manifest.catalog_generation,
       .instruction_snapshot_id = manifest.snapshot_id,
       .session_id = old.session_id,
+      .working_directory = r->config.session.working_directory,
       .items = r->items,
       .item_count = old.item_count,
       .outcome = r->primary,

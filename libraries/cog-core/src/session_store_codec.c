@@ -310,16 +310,21 @@ static void snapshot(wire_t *w, cog_session_snapshot_t *s)
             s->selected_context_binding_id != 0U;
         for (size_t i = 0U; s->nodes != NULL && i < s->node_count && !context; ++i)
             context = s->nodes[i].context_binding_id != 0U;
-        if (s->tool_job_count != 0U) magic[7] = '4';
+        if (s->working_directory != NULL) magic[7] = '5';
+        else if (s->tool_job_count != 0U) magic[7] = '4';
         else if (context) magic[7] = '3';
     }
     bytes(w, magic, sizeof(magic));
     if (w->error != COG_OK) return;
-    if (memcmp(magic, "COGSNAP", 7U) != 0 || (magic[7] < '2' || magic[7] > '4')) {
+    if (memcmp(magic, "COGSNAP", 7U) != 0 || (magic[7] < '2' || magic[7] > '5')) {
         w->error = COG_ERROR_UNSUPPORTED; return;
     }
     const bool v3 = magic[7] >= '3';
     string(w, &s->session_id); string(w, &s->parent_session_id);
+    if (magic[7] == '5') {
+        string(w, &s->working_directory);
+        if (s->working_directory == NULL) { w->error = COG_ERROR_PROTOCOL; return; }
+    }
     u64(w, &s->active_node_id); u64(w, &s->node_id_high_water); u64(w, &s->audit_high_water);
     boolean(w, &s->inspection_only); count(w, &s->node_count);
     cog_node_data_t *nodes = w->input == NULL ? NULL : array(w, s->node_count, sizeof(*nodes));
@@ -372,10 +377,11 @@ static void snapshot(wire_t *w, cog_session_snapshot_t *s)
         if (node_id != s->nodes[k].node_id) { w->error = COG_ERROR_PROTOCOL; return; }
         if (w->input != NULL) nodes[k].context_binding_id = binding_id;
     }
-    if (magic[7] != '4' || w->error != COG_OK) return;
+    if (magic[7] < '4' || w->error != COG_OK) return;
     count(w, &s->tool_job_count);
     if (w->error != COG_OK) return;
-    if (s->tool_job_count == 0U || (w->input == NULL && s->tool_jobs == NULL)) {
+    if ((s->tool_job_count == 0U && magic[7] == '4') ||
+        (s->tool_job_count != 0U && w->input == NULL && s->tool_jobs == NULL)) {
         w->error = COG_ERROR_PROTOCOL; return;
     }
     cog_tool_job_record_t *jobs = w->input == NULL ? NULL : array(w, s->tool_job_count, sizeof(*jobs));
@@ -518,6 +524,7 @@ cog_result_t cog_store_log_encode(const cog_session_snapshot_t *s,
         size_t at = w.at, zero = 0U;
         log_size(&w, &zero);
         string(&w, &layout.session_id); string(&w, &layout.parent_session_id);
+        if (layout.working_directory != NULL) string(&w, &layout.working_directory);
         log_row_end(&w, at);
     }
     size_t old_node = 0U;
@@ -688,6 +695,10 @@ cog_result_t cog_store_log_materialize(const cog_store_log_index_t *index,
         index->job_count != v.tool_job_count) return COG_ERROR_PROTOCOL;
     wire_t w = log_record(index->identity, read, context, payload, descriptors);
     string(&w, &v.session_id); string(&w, &v.parent_session_id);
+    if (w.error == COG_OK && w.at < w.capacity) {
+        string(&w, &v.working_directory);
+        if (v.working_directory == NULL) return COG_ERROR_PROTOCOL;
+    }
     cog_result_t rc = log_record_end(&w);
     if (rc != COG_OK) return rc;
     cog_node_data_t *nodes = array(&w, v.node_count, sizeof(*nodes));

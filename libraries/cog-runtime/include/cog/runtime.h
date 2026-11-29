@@ -284,6 +284,7 @@ typedef struct cog_runtime_view_info {
      */
     const cog_tool_job_record_t *offline_jobs;
     size_t offline_job_count;
+    const char *working_directory; /**< Borrowed session identity; NULL for older sessions. */
 } cog_runtime_view_t;
 
 /** @brief Construct quiescent owner, without model/tool work.
