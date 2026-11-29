@@ -311,7 +311,7 @@ static void admission_record(wire_t *w, cog_turn_admission_t *row)
     text(w, &row->event.text, &row->event.text_bytes);
 }
 
-static void snapshot(wire_t *w, cog_session_snapshot_t *s)
+static void snapshot(wire_t *w, cog_session_snapshot_t *s, bool early_inbox)
 {
     unsigned char magic[8] = {'C','O','G','S','N','A','P','2'};
     if (w->input == NULL) {
@@ -408,7 +408,7 @@ static void snapshot(wire_t *w, cog_session_snapshot_t *s)
         previous_id = j.id;
     }
     if (magic[7] < '6' || w->error != COG_OK) return;
-    u64(w, &s->turn_branch_id); u64(w, &s->turn_fork_node_id);
+    if (!early_inbox) { u64(w, &s->turn_branch_id); u64(w, &s->turn_fork_node_id); }
     count(w, &s->turn_event_count);
     if ((!s->turn_event_count && !s->turn_branch_id && magic[7] == '6') || (!w->input && s->turn_event_count && !s->turn_events)) { w->error = COG_ERROR_PROTOCOL; return; }
     cog_turn_admission_t *rows = w->input ? array(w, s->turn_event_count, sizeof(*rows)) : NULL;
@@ -432,7 +432,7 @@ cog_result_t cog_store_codec_encode(const cog_session_snapshot_t *s,
     if (s == NULL || output == NULL || out_size == NULL) return COG_ERROR_NULL_PTR;
     cog_session_snapshot_t copy = *s;
     wire_t w = {output, NULL, capacity, 0U, NULL, COG_OK};
-    snapshot(&w, &copy);
+    snapshot(&w, &copy, false);
     if (w.error == COG_OK) *out_size = w.at;
     return w.error;
 }
@@ -442,7 +442,15 @@ cog_result_t cog_store_codec_decode(const unsigned char *input, size_t size,
     if (input == NULL || workspace == NULL || out == NULL || workspace->data == NULL) return COG_ERROR_NULL_PTR;
     cog_session_snapshot_t decoded = {0};
     wire_t w = {NULL, input, size, 0U, workspace, COG_OK};
-    snapshot(&w, &decoded);
+    size_t initial = workspace->used;
+    snapshot(&w, &decoded, false);
+    if ((w.error != COG_OK || w.at != size) && size >= 8U && !memcmp(input, "COGSNAP6", 8U)) {
+        /* The first V6 writer stored the rows immediately after the jobs. */
+        workspace->used = initial;
+        decoded = (cog_session_snapshot_t){0};
+        w = (wire_t){NULL, input, size, 0U, workspace, COG_OK};
+        snapshot(&w, &decoded, true);
+    }
     if (w.error == COG_OK && w.at != size) return COG_ERROR_PROTOCOL;
     if (w.error == COG_OK) *out = decoded;
     return w.error;
@@ -452,7 +460,7 @@ cog_result_t cog_store_codec_measure(const cog_session_snapshot_t *s, size_t cap
 {
     cog_session_snapshot_t copy = *s;
     wire_t w = {NULL, NULL, capacity, 0U, NULL, COG_OK};
-    snapshot(&w, &copy);
+    snapshot(&w, &copy, false);
     if (w.error == COG_OK) *out_size = w.at;
     return w.error;
 }
@@ -466,14 +474,14 @@ static void log_size(wire_t *w, size_t *size)
     if (w->error == COG_OK) *size = (size_t)n;
 }
 
-static void log_layout(wire_t *w, cog_session_snapshot_t *s)
+static void log_layout(wire_t *w, cog_session_snapshot_t *s, bool early_inbox)
 {
     /* UINT64_MAX is never a valid node ID. Older layouts start with the
      * active node directly and remain byte-identical for sessions without events. */
     uint64_t first = (s->turn_event_count || s->turn_branch_id) ? UINT64_MAX : s->active_node_id;
     u64(w, &first);
     if (first == UINT64_MAX) {
-        u64(w, &s->turn_branch_id); u64(w, &s->turn_fork_node_id);
+        if (!early_inbox) { u64(w, &s->turn_branch_id); u64(w, &s->turn_fork_node_id); }
         log_size(w, &s->turn_event_count);
         if (!s->turn_event_count && !s->turn_branch_id) { w->error = COG_ERROR_PROTOCOL; return; }
         u64(w, &s->active_node_id);
@@ -484,6 +492,55 @@ static void log_layout(wire_t *w, cog_session_snapshot_t *s)
     log_size(w, &s->node_count); log_size(w, &s->ledger_count);
     log_size(w, &s->context_count); log_size(w, &s->context_binding_count);
     log_size(w, &s->tool_job_count);
+}
+
+/* The two experimental V6 headers used the same marker. Walk the bounded
+ * row envelopes to distinguish them without allocating or altering the index. */
+static bool log_envelopes(wire_t w, const cog_session_snapshot_t *s, bool first)
+{
+    if (first) {
+        size_t size = 0;
+        log_size(&w, &size);
+        if (!size || size > w.capacity - w.at) return false;
+        w.at += size;
+    }
+    const size_t totals[] = {s->node_count, s->ledger_count, s->context_count,
+        s->context_binding_count, s->tool_job_count, s->turn_event_count};
+    for (size_t section = 0; section < (s->turn_event_count ? 6U : 5U); ++section) {
+        bool aliases = false;
+        if (section == 1U) boolean(&w, &aliases);
+        while (w.error == COG_OK) {
+            uint64_t index = 0;
+            u64(&w, &index);
+            if (index == UINT64_MAX) break;
+            if (index >= totals[section]) return false;
+            size_t bytes = 0;
+            log_size(&w, &bytes);
+            if (!bytes && aliases) bytes = 8U;
+            if (!bytes || bytes > w.capacity - w.at) return false;
+            w.at += bytes;
+        }
+    }
+    if (w.error == COG_OK && w.at < w.capacity) {
+        uint64_t id = 0;
+        bool started = false;
+        u64(&w, &id); boolean(&w, &started);
+        if (!id || id != s->active_node_id) return false;
+    }
+    return w.error == COG_OK && w.at == w.capacity;
+}
+
+static void read_log_layout(wire_t *w, cog_session_snapshot_t *s, bool first)
+{
+    wire_t start = *w;
+    log_layout(w, s, false);
+    static const unsigned char legacy[8] = {255,255,255,255,255,255,255,255};
+    if (start.capacity < sizeof(legacy) || memcmp(start.input, legacy, sizeof(legacy))) return;
+    if (w->error == COG_OK && (!s->turn_branch_id || log_envelopes(*w, s, first))) return;
+    *w = start;
+    *s = (cog_session_snapshot_t){0};
+    log_layout(w, s, true);
+    if (w->error == COG_OK && !log_envelopes(*w, s, first)) w->error = COG_ERROR_PROTOCOL;
 }
 
 static void log_node(wire_t *w, cog_node_data_t *n)
@@ -557,7 +614,7 @@ cog_result_t cog_store_log_encode(const cog_session_snapshot_t *s,
     const cog_session_snapshot_t *old = previous == NULL ? &empty : previous;
     wire_t w = {output, NULL, capacity, 0U, NULL, COG_OK};
     cog_session_snapshot_t layout = *s;
-    log_layout(&w, &layout);
+    log_layout(&w, &layout, false);
     if (previous == NULL) {
         size_t at = w.at, zero = 0U;
         log_size(&w, &zero);
@@ -619,12 +676,12 @@ cog_result_t cog_store_log_encode(const cog_session_snapshot_t *s,
 }
 
 cog_result_t cog_store_log_index_init(cog_store_log_index_t *index,
-    const unsigned char *input, size_t size, cog_store_codec_workspace_t *workspace)
+    const unsigned char *input, size_t size, bool first, cog_store_codec_workspace_t *workspace)
 {
     wire_t w = {NULL, input, size, 0U, workspace, COG_OK};
     *index = (cog_store_log_index_t){0};
     cog_session_snapshot_t *s = &index->layout;
-    log_layout(&w, s);
+    read_log_layout(&w, s, first);
     const size_t width = sizeof(cog_store_log_span_t);
     index->nodes = array(&w, s->node_count, width);
     index->ledger = array(&w, s->ledger_count, width);
@@ -694,7 +751,7 @@ cog_result_t cog_store_log_index_apply(cog_store_log_index_t *index,
 {
     wire_t w = {NULL, input, size, 0U, NULL, COG_OK};
     cog_session_snapshot_t step = {0};
-    log_layout(&w, &step);
+    read_log_layout(&w, &step, index->identity.size == 0);
     if (w.error != COG_OK) return w.error;
     const cog_session_snapshot_t *cap = &index->layout;
     if (step.node_count > cap->node_count || step.ledger_count > cap->ledger_count ||

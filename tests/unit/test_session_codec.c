@@ -88,6 +88,30 @@ static void test_v2(void)
     cog_session_free(s);
 }
 
+static void test_early_inbox(void)
+{
+    const cog_turn_admission_t row = {.event = {COG_TURN_USER, 0, 1, "x", 1}};
+    cog_session_snapshot_t snapshot = {.session_id = "old", .turn_events = &row, .turn_event_count = 1};
+    unsigned char encoded[512], storage[1024];
+    cog_store_codec_workspace_t workspace = {storage, sizeof(storage), 0};
+    size_t bytes;
+    CHECK(cog_store_codec_encode(&snapshot, encoded, sizeof(encoded), &bytes) == COG_OK);
+    /* V6 originally ended in count + five u64 row fields + one text blob. */
+    const size_t suffix = 6U * 8U + 1U + 8U + 2U;
+    CHECK(bytes >= suffix + 16U);
+    memmove(encoded + bytes - suffix - 16U, encoded + bytes - suffix, suffix);
+    cog_session_snapshot_t decoded = {0};
+    CHECK(cog_store_codec_decode(encoded, bytes - 16U, &workspace, &decoded) == COG_OK);
+    CHECK(decoded.turn_event_count == 1 && !strcmp(decoded.turn_events[0].event.text, "x"));
+    CHECK(cog_store_log_encode(&snapshot, NULL, encoded, sizeof(encoded), &bytes) == COG_OK);
+    memmove(encoded + 8, encoded + 24, bytes - 24);
+    workspace.used = 0;
+    cog_store_log_index_t index;
+    CHECK(cog_store_log_index_init(&index, encoded, bytes - 16U, true, &workspace) == COG_OK);
+    CHECK(cog_store_log_index_apply(&index, encoded, bytes - 16U, 0) == COG_OK);
+    CHECK(index.event_count == 1 && !index.layout.turn_branch_id);
+}
+
 static void test_directory_wire(void)
 {
     cog_session_t *session = NULL;
@@ -290,7 +314,7 @@ static void test_v1(void)
 }
 int main(void)
 {
-    test_directory_wire();
+    test_directory_wire(); test_early_inbox();
     test_v2(); test_v1(); test_unsafe_branch_wire(); test_snapshot_to_journal();
     puts("bounded session wire codec contracts passed"); return 0;
 }

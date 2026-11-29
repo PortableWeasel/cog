@@ -1200,6 +1200,16 @@ static cog_tool_execution_state_t outcome_state(const cog_tool_output_t *out)
     return COG_TOOL_EXECUTION_FAILED;
 }
 
+size_t cog_session_job_event_prefix(char text[128], const cog_tool_output_t *out)
+{
+    int bytes = snprintf(text, 128U, "status=%d truncated=%u side_effects_possible=%u",
+        (int)out->status, (unsigned)out->truncated, (unsigned)out->side_effects_possible);
+    if (out->exit_status_known)
+        bytes += snprintf(text + bytes, 128U - (size_t)bytes, " exit_status=%d", out->exit_status);
+    text[bytes++] = '\n';
+    return (size_t)bytes;
+}
+
 /* The accepted job owns this descriptor and text reservation until completion.
  * Publishing its result shares the same session checkpoint as the transition. */
 static void publish_finished_job(cog_session_t *s, const cog_tool_job_record_t *job)
@@ -1207,11 +1217,7 @@ static void publish_finished_job(cog_session_t *s, const cog_tool_job_record_t *
     if (!s->job_event_storage || !job->receipt_node_id) return;
     const cog_tool_output_t *out = job->outcome;
     char *text = s->job_event_storage + (size_t)(job - s->jobs) * (s->max_tool_job_output_bytes + 128U);
-    int prefix = snprintf(text, 128U, "status=%d truncated=%u side_effects_possible=%u",
-        (int)out->status, (unsigned)out->truncated, (unsigned)out->side_effects_possible);
-    if (out->exit_status_known)
-        prefix += snprintf(text + prefix, 128U - (size_t)prefix, " exit_status=%d", out->exit_status);
-    text[prefix++] = '\n';
+    size_t prefix = cog_session_job_event_prefix(text, out);
     memcpy(text + prefix, out->output, out->output_len + 1U);
     s->turn_events[s->turn_event_count++] = (cog_turn_admission_t){.branch_id = s->turn_branch_id,
         .event = {COG_TURN_JOB_RESULT, job->id, 1U, text, (size_t)prefix + out->output_len}};
@@ -1274,6 +1280,7 @@ cog_result_t cog_session_tool_job_reconcile(cog_session_t *s, cog_tool_job_id_t 
     }
     copy_job_data(s, job, outcome, evidence, bytes);
     job->state = outcome == NULL ? COG_TOOL_JOB_ACKNOWLEDGED : COG_TOOL_JOB_FINISHED;
+    if (outcome) publish_finished_job(s, job);
     return COG_OK;
 }
 
@@ -1626,6 +1633,12 @@ cog_result_t cog_session_restore(cog_session_t **out, const cog_session_config_t
     s->context_high_water = snapshot->context_high_water;
     s->context_binding_high_water = snapshot->context_binding_high_water;
     s->selected_context_binding_id = snapshot->selected_context_binding_id;
+    if (s->job_event_storage && snapshot->turn_event_count == s->max_turn_events) {
+        for (size_t i = 0; i < snapshot->tool_job_count; ++i)
+            if (open_job(&snapshot->tool_jobs[i]) || snapshot->tool_jobs[i].state == COG_TOOL_JOB_INDETERMINATE) {
+                rc = COG_ERROR_LIMIT; goto fail;
+            }
+    }
     if (snapshot->turn_event_count > s->max_turn_events) { rc = COG_ERROR_LIMIT; goto fail; }
     for (size_t i = 0U; i < snapshot->turn_event_count; ++i) {
         const cog_turn_admission_t *row = &snapshot->turn_events[i];

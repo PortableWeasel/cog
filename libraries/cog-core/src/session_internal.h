@@ -133,6 +133,7 @@ _Static_assert(offsetof(struct cog_session, attached) == 64U,
 /** Logical persistence bookkeeping; source is constructor-owned mutable storage.
  * Called only after successful/uncertain publication, never changes view bytes.
  * Marks every occupied slot, including slots beyond holes left by draft discard. */
+size_t cog_session_job_event_prefix(char prefix[128], const cog_tool_output_t *out);
 void cog_session_mark_committed(const cog_session_t *session);
 
 /** Allocation-free validation of exact public snapshot records. No normalization,

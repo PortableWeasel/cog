@@ -395,7 +395,7 @@ static cog_result_t log_replay(cog_store_t *s, int *fd, const manifest_t *m, uin
     const unsigned char *payload = s->write_buffer + LOG_HEADER_SIZE;
     cog_store_codec_workspace_t ranges = {s->compare_buffer, s->capacity, 0U};
     cog_store_log_index_t index;
-    rc = cog_store_log_index_init(&index, payload, frame.size - LOG_HEADER_SIZE, &ranges);
+    rc = cog_store_log_index_init(&index, payload, frame.size - LOG_HEADER_SIZE, start == 0U, &ranges);
     if (rc != COG_OK) return rc;
     uint64_t at = 0U, previous = 0U;
     for (uint64_t g = m->first_transaction; ; ++g) {
@@ -715,8 +715,23 @@ static cog_result_t monotonic(cog_store_t *s, const cog_session_snapshot_t *old,
             (cog_session_suspended_branch(old, now->turn_fork_node_id, &suspended) != COG_OK ||
              suspended != now->turn_branch_id)) return COG_ERROR_INVALID_STATE;
     }
-    if (now->turn_event_count < old->turn_event_count ||
-        (recovery && now->turn_event_count != old->turn_event_count)) return COG_ERROR_INVALID_STATE;
+    if (now->turn_event_count < old->turn_event_count) return COG_ERROR_INVALID_STATE;
+    if (recovery && now->turn_event_count != old->turn_event_count) {
+        if (now->turn_event_count - old->turn_event_count != 1U ||
+            !old->tool_job_count || old->tool_job_count != now->tool_job_count) return COG_ERROR_INVALID_STATE;
+        const cog_tool_job_record_t *before = &old->tool_jobs[old->tool_job_count - 1U];
+        const cog_tool_job_record_t *job = &now->tool_jobs[now->tool_job_count - 1U];
+        const cog_turn_admission_t *row = &now->turn_events[old->turn_event_count];
+        if (!job_pending(before->state) || !before->receipt_node_id || job->state != COG_TOOL_JOB_FINISHED ||
+            !job->outcome || row->node_id || row->branch_id != old->turn_branch_id ||
+            row->event.kind != COG_TURN_JOB_RESULT || row->event.source_id != job->id || row->event.ordinal != 1U)
+            return COG_ERROR_INVALID_STATE;
+        char prefix[128];
+        size_t bytes = cog_session_job_event_prefix(prefix, job->outcome);
+        if (row->event.text_bytes < bytes || memcmp(row->event.text, prefix, bytes) ||
+            !bytes_eq(row->event.text + bytes, row->event.text_bytes - bytes,
+                      job->outcome->output, job->outcome->output_len)) return COG_ERROR_INVALID_STATE;
+    }
     for (size_t i = 0; i < old->turn_event_count; ++i) {
         const cog_turn_admission_t *a = &old->turn_events[i], *b = &now->turn_events[i];
         if ((a->node_id != b->node_id && (recovery || a->node_id || b->node_id <= old->node_id_high_water)) ||
@@ -1007,6 +1022,10 @@ static cog_result_t file_commit(cog_store_t *s, const cog_session_t *session,
             rc = COG_ERROR_LIMIT; goto done;
         }
         remaining -= terminal_overhead + output;
+        if (session->job_event_storage) {
+            if (remaining < 256U || output > remaining - 256U) { rc = COG_ERROR_LIMIT; goto done; }
+            remaining -= 256U + output;
+        }
         if (job->receipt_node_id == 0U) {
             size_t id_bytes = strlen(job->call_id);
             const size_t message_overhead = 1024U;
@@ -1128,6 +1147,7 @@ static cog_result_t file_load_common(cog_store_t *s, const char *id, uint64_t ex
         }
     }
     cfg.max_turn_events = v.turn_event_count ? v.turn_event_count : ((v.turn_branch_id || v.turn_request_node_id) ? 1U : 0U);
+    if (cfg.max_turn_events && r.indeterminate_jobs) ++cfg.max_turn_events;
     rc = cog_session_restore(out, &cfg, &v);
     if (rc != COG_OK) return rc;
     r.replay_safe = !v.inspection_only && r.indeterminate_jobs == 0U;

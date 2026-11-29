@@ -117,7 +117,7 @@ static void stream_without_terminal(void) {
   close(incoming[1]);
   close(outgoing[0]);
 }
-static void queued_turn_batch(bool switch_provider)
+static void queued_turn_batch(bool switch_provider, bool limited_adapter)
 {
     static const cog_mock_step_t steps[] = {
         {.kind = COG_MOCK_STEP_CHUNK, .chunk = "reply"},
@@ -136,6 +136,12 @@ static void queued_turn_batch(bool switch_provider)
     replacement.generation = 2U;
     cog_runtime_provider_config_t next = c.provider;
     next.endpoint = &replacement;
+    cog_provider_prompt_template_t templ = cog_openrouter_prompt_template;
+    if (limited_adapter) {
+        templ.provider = replacement.vtable;
+        next.prompt_template = &templ;
+        next.compiler_limits = (cog_provider_prompt_limits_t){3, 8, 8, 16, 65536, 131072, 65536};
+    }
     cog_runtime_t *r = NULL;
     assert(cog_runtime_new(&r, &c) == COG_OK);
     assert(cog_runtime_begin(r) == COG_OK);
@@ -157,9 +163,13 @@ static void queued_turn_batch(bool switch_provider)
         }
         cog_mock_state_t state;
         assert(cog_mock_provider_state(r->app->provider, &state) == COG_OK);
-        if ((switch_provider ? r->app->configuration_generation == 2U && state.send_count == 1U : state.send_count == 2U) && !checked) {
+        if ((switch_provider && !limited_adapter ? r->app->configuration_generation == 2U && state.send_count == 1U : state.send_count == 2U) && !checked) {
             const cog_provider_request_t *req = state.last_request;
             assert(queued && req->message_count == 4U);
+            if (limited_adapter) {
+                assert(r->selection_error == COG_ERROR_LIMIT);
+                assert(req->configuration_generation == 1);
+            }
             assert(strcmp(req->messages[0].content, "start") == 0);
             assert(req->messages[1].role == COG_MESSAGE_ROLE_ASSISTANT);
             assert(strcmp(req->messages[2].content, "first") == 0);
@@ -773,8 +783,9 @@ int main(int argc, char **argv) {
     return 0;
   }
   stream_without_terminal();
-  queued_turn_batch(false);
-  queued_turn_batch(true);
+  queued_turn_batch(false, false);
+  queued_turn_batch(true, false);
+  queued_turn_batch(true, true);
   resume_inbox_dispatch(false);
   resume_inbox_dispatch(true);
   close_before_begin();
