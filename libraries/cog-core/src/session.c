@@ -603,6 +603,35 @@ cog_result_t cog_session_append(cog_session_t *s, const cog_message_t *m, cog_se
     return insert(s, s->active, m, out, INSERT_MESSAGE);
 }
 
+cog_result_t cog_session_append_turn_events(cog_session_t *s,
+    const cog_turn_event_t *events, size_t count)
+{
+    if (s == NULL || events == NULL) return COG_ERROR_NULL_PTR;
+    if (count == 0U) return COG_ERROR_INVALID_ARG;
+    if (count > s->max_nodes - s->node_count) return COG_ERROR_LIMIT;
+    cog_session_node_t *original = s->active;
+    if (original != NULL && original->child_count != 0U) return COG_ERROR_INVALID_STATE;
+    const uint64_t binding = s->selected_context_binding_id;
+    const uint64_t first_id = s->next_node_id;
+    for (size_t i = 0U; i < count; ++i) {
+        char name[COG_TURN_EVENT_NAME_BYTES];
+        cog_message_t message;
+        cog_result_t rc = cog_turn_event_message(&events[i], name, &message);
+        if (rc == COG_OK) rc = cog_session_append(s, &message, NULL);
+        if (rc == COG_OK) continue;
+        /* The new linear suffix consists entirely of private, uncommitted
+         * input leaves. No external code runs until the batch is complete. */
+        while (s->active != original) {
+            if (cog_session_discard_node(s, s->active) != COG_OK)
+                return COG_ERROR_INDETERMINATE;
+        }
+        s->selected_context_binding_id = binding;
+        s->next_node_id = first_id;
+        return rc;
+    }
+    return COG_OK;
+}
+
 static cog_result_t legacy(cog_session_t *s, cog_session_node_t *parent,
     const char *name, const char *text, cog_node_role_t role, cog_session_node_t **out)
 {

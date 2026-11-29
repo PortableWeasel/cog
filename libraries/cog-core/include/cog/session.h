@@ -22,6 +22,7 @@
 
 #include <cog/event.h>
 #include <cog/message.h>
+#include <cog/turn_event.h>
 #include <cog/result.h>
 #include <cog/tool_job.h>
 
@@ -724,6 +725,16 @@ cog_result_t cog_session_add_message(cog_session_t *session,
 cog_result_t cog_session_append(cog_session_t *session,
                                  const cog_message_t *msg,
                                  cog_session_node_t **out_node);
+
+/** @brief Append a nonempty, already ordered batch to the current active leaf.
+ * Each input becomes one distinct, attributed USER message in array order.
+ * Deep-copies all entries or leaves the session unchanged on failure.
+ * Rejects incomplete history and unresolved tool groups. The owner assigns
+ * acceptance order and checkpoints the complete batch before dispatch.
+ * Owner thread only; input bytes must remain valid through return.
+ */
+cog_result_t cog_session_append_turn_events(cog_session_t *session,
+    const cog_turn_event_t *events, size_t count);
 
 /**
  * @brief Legacy unidentified tool node for inspection only.

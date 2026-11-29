@@ -13,6 +13,7 @@
 # deliberately no handler.c.
 add_library(cog-core STATIC
     src/message.c
+    src/turn_event.c
     src/session.c
     src/event.c
     src/state.c

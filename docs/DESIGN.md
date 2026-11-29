@@ -940,3 +940,11 @@ views. Tool previews share the transient node ID and incomplete status used for
 assistant text. The terminal tool result remains the durable record. A separate
 optional transport inspector exposes HTTP message bytes to the host for
 node-scoped examination. The existing lifecycle observer remains payload-free.
+
+### Ordered parent turns
+
+The [ordered turn scenario](scenarios/ordered-parent-turns.md) specifies
+admission, batching and branch recovery for project `d3dea29`. The
+[turn event contract](../libraries/cog-core/include/cog/turn_event.h) defines
+source identity and projection to provider history. Runtime delivery and
+checkpoint integration are tracked by `b8b13c4` and `bc18ad6`.
