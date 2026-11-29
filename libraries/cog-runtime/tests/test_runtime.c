@@ -117,7 +117,7 @@ static void stream_without_terminal(void) {
   close(incoming[1]);
   close(outgoing[0]);
 }
-static void queued_turn_batch(void)
+static void queued_turn_batch(bool switch_provider)
 {
     static const cog_mock_step_t steps[] = {
         {.kind = COG_MOCK_STEP_CHUNK, .chunk = "reply"},
@@ -130,6 +130,11 @@ static void queued_turn_batch(void)
     const cog_endpoint_t endpoint = {.name = "fixture", .vtable = &cog_mock_provider_vtable,
         .models = &models, .implementation_config = &script, .generation = 1U};
     cog_runtime_config_t c = config(&endpoint);
+    cog_endpoint_t replacement = endpoint;
+    replacement.name = "second";
+    replacement.generation = 2U;
+    cog_runtime_provider_config_t next = c.provider;
+    next.endpoint = &replacement;
     cog_runtime_t *r = NULL;
     assert(cog_runtime_new(&r, &c) == COG_OK);
     assert(cog_runtime_begin(r) == COG_OK);
@@ -139,6 +144,7 @@ static void queued_turn_batch(void)
         if (cog_runtime_view(r, &view) == COG_OK) {
             assert(cog_runtime_ack(r, view.serial) == COG_OK);
             if (!queued && r->app->provider_active && r->app->text_len != 0U) {
+                if (switch_provider) assert(cog_runtime_select_provider(r,&next) == COG_OK);
                 assert(cog_runtime_submit(r, "first", 5U, true) == COG_OK);
                 assert(cog_runtime_submit(r, "second", 6U, true) == COG_OK);
                 queued = true;
@@ -150,7 +156,7 @@ static void queued_turn_batch(void)
         }
         cog_mock_state_t state;
         assert(cog_mock_provider_state(r->app->provider, &state) == COG_OK);
-        if (state.send_count == 2U && !checked) {
+        if ((switch_provider ? r->app->configuration_generation == 2U && state.send_count == 1U : state.send_count == 2U) && !checked) {
             const cog_provider_request_t *req = state.last_request;
             assert(queued && req->message_count == 4U);
             assert(strcmp(req->messages[0].content, "start") == 0);
@@ -679,7 +685,8 @@ int main(int argc, char **argv) {
     return 0;
   }
   stream_without_terminal();
-  queued_turn_batch();
+  queued_turn_batch(false);
+  queued_turn_batch(true);
   close_before_begin();
   pinned_resume();
   coordinated_close();

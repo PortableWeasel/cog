@@ -50,6 +50,7 @@ struct cog_runtime {
   bool begun, shutdown, offline, in_call;
   cog_cli_configuration_t *future_configuration;
   cog_provider_t *future_provider;
+  bool future_selection;
   cog_provider_prompt_compiler_t *future_compiler;
   cog_runtime_provider_config_t future;
   cog_runtime_instruction_change_t *future_instructions;

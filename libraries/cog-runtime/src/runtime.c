@@ -744,9 +744,10 @@ cog_result_t cog_runtime_submit(cog_runtime_t *r, const char *text,
     return COG_ERROR_INVALID_STATE;
   if (bytes == 0U || bytes > r->config.limits.max_input_bytes)
     return COG_ERROR_LIMIT;
-  if (r->app->headless->publication_pending || r->future_provider!=NULL || r->control_change!=NULL)
+  if (r->app->headless->publication_pending || (r->future_provider!=NULL && !r->future_selection) || r->control_change!=NULL)
     return COG_ERROR_AGAIN;
   if(r->background_id!=0U && r->app->continuation_required && !queue)return COG_ERROR_AGAIN;
+  if (r->future_selection && !r->app->continuation_required) queue = true;
   size_t used = 0U;
   for (size_t i = 0U; i < CLI_INPUTS; i++)
     if (r->app->inputs[i].used)
@@ -1400,6 +1401,7 @@ prepare_provider(cog_runtime_t *r,
   r->future = *provider;
   r->future.model_id = cog_cli_configuration_options(configuration)->model_id;
   r->future_provider = connected;
+  r->future_selection = allow_running_job;
   r->future_configuration = configuration;
   r->future_compiler = compiler;
   r->future_instructions = change;
@@ -1459,6 +1461,7 @@ cog_result_t cli_runtime_activate(cog_runtime_t *r) {
   cog_cli_configuration_t *old_config = r->app->configuration;
   r->app->provider = r->future_provider;
   r->future_provider = NULL;
+  r->future_selection = false;
   r->app->configuration = r->future_configuration;
   r->future_configuration = NULL;
   r->app->opts = *cog_cli_configuration_options(r->app->configuration);

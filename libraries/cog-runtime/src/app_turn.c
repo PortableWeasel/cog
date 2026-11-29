@@ -292,7 +292,7 @@ static cog_handler_result_t input(cog_core_t *core, const cog_event_t *event)
     cli_input_t *slot = NULL;
     for (size_t i = 0U; i < CLI_INPUTS; i++)
         if (event->payload == app->inputs[i].text && app->inputs[i].used) slot = &app->inputs[i];
-    if (app->active || (app->headless != NULL && (app->headless->publication_pending ||
+    if (app->active || (app->runtime_owner && app->runtime_owner->future_selection) || (app->headless != NULL && (app->headless->publication_pending ||
         app->headless->authority != CLI_AUTH_NORMAL))) {
         if (slot != NULL) slot->queued = true;
         else r.status = cog_cli_app_queue(app, event->payload, event->payload_len);
@@ -626,7 +626,7 @@ cog_result_t cog_cli_service(void *arg, uint64_t now, uint64_t *deadline)
             if (app->inputs[i].queued && (!app->continuation_required || app->inputs[i].continuation_authorized) && (oldest == NULL || app->inputs[i].order < oldest->order))
                 oldest = &app->inputs[i];
         }
-        if (oldest != NULL && (app->runtime_owner == NULL || !wake_pending)) {
+        if (oldest != NULL && (app->runtime_owner == NULL || (!wake_pending && !app->runtime_owner->future_selection))) {
             cog_event_t event = {.id = COG_EVENT_USER_INPUT, .kind = COG_EVENT_USER_INPUT,
                 .payload = oldest->text, .payload_len = oldest->length};
             rc = cog_core_enqueue(app->core, &event);
