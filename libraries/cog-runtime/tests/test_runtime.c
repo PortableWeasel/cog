@@ -266,6 +266,31 @@ static void pinned_resume(void) {
     } else assert(rc==COG_ERROR_AGAIN);
   }
   assert(pair_visible);
+  static const cog_model_t alternate_model = {.id="alternate"};
+  static const cog_model_table_t alternate_models = {&alternate_model,1U};
+  cog_endpoint_t alternate_endpoint = replacement;
+  alternate_endpoint.name = "second-connection";
+  alternate_endpoint.models = &alternate_models;
+  alternate_endpoint.generation = 3U;
+  paired.endpoint = &alternate_endpoint;
+  assert(cog_runtime_select_provider(r,&paired)==COG_ERROR_NOT_FOUND);
+  paired.model_id = alternate_model.id;
+  assert(cog_runtime_select_provider(r,&paired)==COG_OK);
+  bool switched=false;
+  for(size_t i=0U;i<1000U && !switched;i++) {
+    cog_runtime_step_t progress;
+    cog_result_t rc=cog_runtime_step(r,&progress);assert(rc==COG_OK || rc==COG_ERROR_AGAIN);
+    rc=cog_runtime_view(r,&view);
+    if(rc==COG_OK) {
+      switched=view.active_generation==3U && view.instruction_snapshot_id==4U;
+      assert(cog_runtime_ack(r,view.serial)==COG_OK);
+    } else assert(rc==COG_ERROR_AGAIN);
+  }
+  assert(switched);
+  cog_instruction_manifest_t switched_context;
+  assert(cog_instruction_snapshot_view(r->instructions,&switched_context)==COG_OK);
+  assert(strcmp(switched_context.model_id,"alternate")==0 && switched_context.max_output_tokens==64U);
+  assert(switched_context.source_count==1U && strcmp(switched_context.sources[0].text,"RULE")==0);
   assert(cog_runtime_shutdown(r)==COG_OK);
   cog_runtime_step_t step={0};
   for(size_t i=0U;i<1000U && !step.done;i++) {
@@ -303,7 +328,7 @@ static void pinned_resume(void) {
   c.mode=COG_RUNTIME_INSPECT;c.session_id="runtime-test";c.instructions=NULL;
   c.provider=(cog_runtime_provider_config_t){0};
   assert(cog_runtime_new(&r,&c)==COG_OK);
-  assert(cog_runtime_view(r,&view)==COG_OK && view.instruction_snapshot_id==3U);
+  assert(cog_runtime_view(r,&view)==COG_OK && view.instruction_snapshot_id==4U);
   assert(cog_runtime_begin(r)==COG_ERROR_INVALID_STATE);
   assert(cog_runtime_close(&r,COG_OK)==COG_OK);
   cog_instruction_snapshot_free(reduced);cog_instruction_snapshot_free(broader);

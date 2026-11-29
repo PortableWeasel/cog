@@ -414,6 +414,14 @@ cog_result_t cog_runtime_set_disabled_tools(cog_runtime_t *runtime,
 cog_result_t cog_runtime_reload(cog_runtime_t *runtime,
     const cog_runtime_provider_config_t *provider,
     const cog_instruction_snapshot_t *instructions);
+/** Prepare a session-local provider/model selection using the pinned role,
+ * workspace instructions, active skills, tools and budgets. The endpoint must
+ * list the selected model. A model or template change creates a fresh snapshot
+ * from the saved source bytes. Uses the ownership, error and activation
+ * contract of cog_runtime_reload. */
+cog_result_t cog_runtime_select_provider(cog_runtime_t *runtime,
+    const cog_runtime_provider_config_t *provider);
+
 /** @brief Select safe same-session fork point and its historical context.
  * @param[in,out] runtime Owner. @param[in] node_id Existing ID,0 active leaf.
  * @return OK; NULL_PTR; NOT_FOUND; AGAIN active/queued/view/change/job; INVALID_STATE

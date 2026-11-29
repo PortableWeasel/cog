@@ -1290,6 +1290,7 @@ cog_result_t cli_configuration_runtime_new(cog_cli_configuration_t **out,const c
  o->previous_processes_fenced=config->previous_processes_fenced;
  o->store_dir=config->store.base_dir;
  o->tool_scope_base=config->tool_scope_base;
+ o->working_directory=config->session.working_directory;
  o->store_mode=config->store.backend==&cog_store_null_backend ? COG_CLI_STORE_DISABLED : COG_CLI_STORE_DURABLE;
  o->model_id=config->provider.model_id;
  o->endpoint_name=config->provider.endpoint==NULL ? NULL : config->provider.endpoint->name;

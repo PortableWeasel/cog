@@ -1398,6 +1398,35 @@ cog_runtime_reload(cog_runtime_t *r,
   r->future_instructions = change;
   return COG_OK;
 }
+cog_result_t cog_runtime_select_provider(cog_runtime_t *r,
+    const cog_runtime_provider_config_t *provider) {
+  if (r == NULL || provider == NULL || provider->endpoint == NULL || provider->model_id == NULL)
+    return COG_ERROR_NULL_PTR;
+  const cog_model_t *model = NULL;
+  cog_result_t rc = cog_endpoint_model_lookup(provider->endpoint, provider->model_id, &model);
+  if (rc != COG_OK) return rc;
+  if (r->instructions == NULL) return cog_runtime_reload(r, provider, NULL);
+
+  const cog_provider_prompt_template_t *templ = provider->prompt_template;
+  if (templ == NULL || templ->id == NULL) return COG_ERROR_UNSUPPORTED;
+  cog_instruction_manifest_t manifest;
+  rc = cog_instruction_snapshot_view(r->instructions, &manifest);
+  if (rc != COG_OK) return rc;
+  if (strcmp(manifest.model_id, model->id) == 0 && strcmp(manifest.template_id, templ->id) == 0 &&
+      manifest.template_revision == templ->revision) return cog_runtime_reload(r, provider, NULL);
+  if (r->snapshot_high_water == UINT64_MAX) return COG_ERROR_LIMIT;
+  manifest.model_id = model->id;
+  manifest.template_id = templ->id;
+  manifest.template_revision = templ->revision;
+  manifest.snapshot_id = r->snapshot_high_water + 1U;
+  cog_instruction_snapshot_t *updated = NULL;
+  rc = cog_instruction_snapshot_restore(&updated, &r->config.instruction_limits, &manifest,
+      COG_INSTRUCTION_EXECUTE, r->bindings, r->config.tools.binding_count, NULL);
+  if (rc == COG_OK) rc = cog_runtime_reload(r, provider, updated);
+  cog_instruction_snapshot_free(updated);
+  return rc;
+}
+
 cog_result_t cli_runtime_activate(cog_runtime_t *r) {
   if (r->future_provider == NULL)
     return COG_OK;
