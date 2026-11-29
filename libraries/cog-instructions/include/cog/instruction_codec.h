@@ -20,7 +20,7 @@ extern "C" {
 #define COG_INSTRUCTION_CONTEXT_FORMAT 1u
 
 /**
- * @brief Encode a complete manifest in canonical CGIM version 1.
+ * @brief Encode a complete manifest in canonical CGIM.
  * @param[in] manifest Complete validated snapshot view.
  * @param[out] output Caller bytes; NULL permitted only with capacity zero.
  * @param[in] capacity Output bytes, not including an implicit terminator.
@@ -30,7 +30,8 @@ extern "C" {
  * OVERFLOW insufficient capacity. Failure changes no output bytes. No overlap
  * with inputs, allocation or callbacks. Measure with NULL/0 before reservation.
  *
- * Format: magic "CGIM", u32 version=1, then manifest fields in declaration order
+ * Format: magic "CGIM", u32 wire version (1 without a provider connection,
+ * 2 with a required connection string immediately before model_id), then manifest fields in declaration order
  * (including manifest.version). u32/u64 are unsigned little endian; size_t fields
  * encode u64. Enums encode u32. Strings encode u32 byte length then UTF-8 bytes,
  * no terminator; UINT32_MAX denotes NULL, zero denotes an empty string. Present

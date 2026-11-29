@@ -78,9 +78,11 @@ static void put_manifest(ci_writer *w, const cog_instruction_manifest_t *m)
         m->model_id == NULL || m->model_id[0] == '\0' || m->template_id == NULL || m->template_id[0] == '\0' ||
         m->template_revision == 0U || m->max_context_bytes == 0U || m->max_output_tokens == 0U ||
         m->max_tool_rounds == 0U) { w->error = COG_ERROR_PROTOCOL; return; }
-    emit(w, "CGIM", 4U); put32(w, 1U); put32(w, m->version);
+    if (m->provider_connection && !ci_root(m->provider_connection)) { w->error = COG_ERROR_PROTOCOL; return; }
+    emit(w, "CGIM", 4U); put32(w, m->provider_connection ? 2U : 1U); put32(w, m->version);
     put64(w, m->catalog_generation); put64(w, m->snapshot_id);
     put_string(w, m->workspace_root_id); put_string(w, m->scope); put_string(w, m->agent_name);
+    if (m->provider_connection) put_string(w, m->provider_connection);
     put_string(w, m->model_id); put_string(w, m->template_id); put32(w, m->template_revision);
     put64(w, (uint64_t)m->max_context_bytes); put32(w, m->max_output_tokens); put32(w, m->max_tool_rounds);
     if (!put_count(w, m->sources, m->source_count)) return;
@@ -247,9 +249,13 @@ static void get_manifest(ci_reader *r, cog_instruction_manifest_t *m)
     if(memcmp(magic,"CGIM",4U)!=0){r->error=COG_ERROR_PROTOCOL;return;}
     const uint32_t version=get32(r);m->version=get32(r);
     if(r->error!=COG_OK)return;
-    if(version!=1U || m->version!=1U){r->error=COG_ERROR_UNSUPPORTED;return;}
+    if((version!=1U && version!=2U) || m->version!=1U){r->error=COG_ERROR_UNSUPPORTED;return;}
     m->catalog_generation=get64(r);m->snapshot_id=get64(r);
     m->workspace_root_id=get_string(r);m->scope=get_string(r);m->agent_name=get_string(r);
+    if (version==2U) {
+        m->provider_connection=get_string(r);
+        if(r->error==COG_OK && r->storage!=NULL && !ci_root(m->provider_connection)){r->error=COG_ERROR_PROTOCOL;return;}
+    }
     m->model_id=get_string(r);m->template_id=get_string(r);m->template_revision=get32(r);
     m->max_context_bytes=get_size(r);m->max_output_tokens=get32(r);m->max_tool_rounds=get32(r);
     m->source_count=get_count(r,r->limits->max_sources,64U);

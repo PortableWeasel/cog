@@ -524,6 +524,7 @@ static cog_result_t rebuild(runtime_instruction_job_t *j) {
   cog_instruction_selection_t selection = {
       .snapshot_id = j->fresh_id == 0U ? r->snapshot_high_water + 1U : j->fresh_id,
       .workspace_root_id = m.workspace_root_id,
+      .provider_connection = m.provider_connection,
       .scope = j->kind == JOB_SCOPE ? j->path : m.scope,
       .agent_name = m.agent_name,
       .skill_names = skills,
@@ -1053,7 +1054,7 @@ static bool nullable_equal(const char *a,const char *b) {
 static bool remote_delta(const runtime_instruction_job_t *j,
     const cog_instruction_manifest_t *a,const cog_instruction_manifest_t *b) {
   if(a->catalog_generation!=b->catalog_generation || strcmp(a->workspace_root_id,b->workspace_root_id)!=0 ||
-      !nullable_equal(a->agent_name,b->agent_name) || strcmp(a->model_id,b->model_id)!=0 ||
+      !nullable_equal(a->provider_connection,b->provider_connection) || !nullable_equal(a->agent_name,b->agent_name) || strcmp(a->model_id,b->model_id)!=0 ||
       strcmp(a->template_id,b->template_id)!=0 || a->template_revision!=b->template_revision ||
       a->max_context_bytes!=b->max_context_bytes || a->max_output_tokens!=b->max_output_tokens ||
       a->max_tool_rounds!=b->max_tool_rounds || a->tool_count!=b->tool_count ||

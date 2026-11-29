@@ -1412,9 +1412,13 @@ cog_result_t cog_runtime_select_provider(cog_runtime_t *r,
   cog_instruction_manifest_t manifest;
   rc = cog_instruction_snapshot_view(r->instructions, &manifest);
   if (rc != COG_OK) return rc;
-  if (strcmp(manifest.model_id, model->id) == 0 && strcmp(manifest.template_id, templ->id) == 0 &&
+  if (manifest.provider_connection != NULL && provider->endpoint->name != NULL &&
+      strcmp(manifest.provider_connection, provider->endpoint->name) == 0 &&
+      strcmp(manifest.model_id, model->id) == 0 && strcmp(manifest.template_id, templ->id) == 0 &&
       manifest.template_revision == templ->revision) return cog_runtime_reload(r, provider, NULL);
   if (r->snapshot_high_water == UINT64_MAX) return COG_ERROR_LIMIT;
+  if (provider->endpoint->name == NULL) return COG_ERROR_INVALID_ARG;
+  manifest.provider_connection = provider->endpoint->name;
   manifest.model_id = model->id;
   manifest.template_id = templ->id;
   manifest.template_revision = templ->revision;
@@ -1577,6 +1581,7 @@ cog_result_t cog_runtime_child_select(cog_runtime_t *r, uint64_t node_id,
   cog_instruction_selection_t selected = {
       .snapshot_id = 1U,
       .workspace_root_id = m.workspace_root_id,
+      .provider_connection = m.provider_connection,
       .scope = m.scope,
       .agent_name = agent == NULL ? m.agent_name : agent,
       .skill_names = selected_skills,

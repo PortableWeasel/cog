@@ -69,7 +69,7 @@ static void golden(void)
     }
     unsigned char invalid[sizeof(golden_bytes)+1U];memcpy(invalid,golden_bytes,sizeof(golden_bytes));invalid[sizeof(golden_bytes)]=0U;
     CHECK(cog_instruction_snapshot_decode(&decoded,&l,invalid,sizeof(invalid),COG_INSTRUCTION_INSPECT,NULL,0U)==COG_ERROR_PROTOCOL);
-    invalid[4]=2U;CHECK(cog_instruction_snapshot_decode(&decoded,&l,invalid,sizeof(golden_bytes),COG_INSTRUCTION_INSPECT,NULL,0U)==COG_ERROR_UNSUPPORTED);
+    invalid[4]=3U;CHECK(cog_instruction_snapshot_decode(&decoded,&l,invalid,sizeof(golden_bytes),COG_INSTRUCTION_INSPECT,NULL,0U)==COG_ERROR_UNSUPPORTED);
     memcpy(invalid,golden_bytes,sizeof(golden_bytes));
     memset(invalid+sizeof(golden_bytes)-20U,0xff,4U);
     const size_t alloc_before=calls;
@@ -92,7 +92,7 @@ static cog_instruction_snapshot_t *rich(const cog_instruction_limits_t *l)
         {COG_INSTRUCTION_AGENT,"work","agents/worker.md","",NULL,1U,role,sizeof(role)-1U},
         {COG_INSTRUCTION_SKILL,"work","skills/build/SKILL.md","",NULL,1U,skill,sizeof(skill)-1U}};
     cog_instruction_catalog_t *catalog=NULL;CHECK(cog_instruction_catalog_new(&catalog,l,5U,sources,3U,NULL)==COG_OK);
-    const cog_instruction_selection_t selection={.snapshot_id=9U,.workspace_root_id="work",.scope="src",.agent_name="worker",
+    const cog_instruction_selection_t selection={.provider_connection="work-provider",.snapshot_id=9U,.workspace_root_id="work",.scope="src",.agent_name="worker",
         .model_id="model",.template_id="template",.template_revision=7U,.max_context_bytes=65536U,.max_output_tokens=128U,.max_tool_rounds=8U,
         .bindings=&binding,.binding_count=1U};
     static const char workspace[]="root rules",resource[]="resource contents";

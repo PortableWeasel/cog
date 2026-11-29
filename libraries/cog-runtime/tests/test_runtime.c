@@ -289,6 +289,7 @@ static void pinned_resume(void) {
   assert(switched);
   cog_instruction_manifest_t switched_context;
   assert(cog_instruction_snapshot_view(r->instructions,&switched_context)==COG_OK);
+  assert(strcmp(switched_context.provider_connection,"second-connection")==0);
   assert(strcmp(switched_context.model_id,"alternate")==0 && switched_context.max_output_tokens==64U);
   assert(switched_context.source_count==1U && strcmp(switched_context.sources[0].text,"RULE")==0);
   assert(cog_runtime_shutdown(r)==COG_OK);
