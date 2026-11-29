@@ -239,8 +239,8 @@ typedef struct cog_runtime_config {
      * descriptors and cwd scope mapping, owned V4 store, and nonzero
      * session job reservations are required. Both original descriptors are
      * runtime-resolved singleton tables. No implicit policy or enablement
-     * from instructions. Headless/CLI and delegated workers do not opt in
-     * to this profile. Startup proves bounded receipt and worst-case status
+     * from instructions. The standalone CLI uses the same local owner.
+     * Delegated workers cannot opt in. Startup proves bounded receipt and worst-case status
      * encoding fit the configured tool-result and provider history limits.
      * Recovery/inspection accept job reservations with no timeout or tools.
      */

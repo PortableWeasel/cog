@@ -12,6 +12,41 @@
 
 enum { INSTRUCTION_BYTES = CLI_HOST_INSTRUCTION_BYTES, CONTEXT_SLOTS = 16U };
 
+static cog_runtime_limits_t terminal_limits(const cog_cli_options_t *options)
+{
+    const size_t context = options->max_context_bytes;
+    return (cog_runtime_limits_t){.max_input_bytes = context, .max_queued_inputs = CLI_INPUTS,
+        .max_view_bytes = context * 16U, .max_context_bytes = context,
+        .max_tool_output_bytes = options->max_tool_output_bytes, .max_instruction_bytes = INSTRUCTION_BYTES,
+        .max_events = 64U, .max_dispatch_per_step = 1U,
+        .max_output_tokens = options->max_output_tokens, .max_tool_rounds = options->max_tool_rounds,
+        .max_turn_ms = options->max_turn_ms, .max_tool_ms = options->max_tool_ms,
+        .max_retries = options->max_retries, .max_retry_elapsed_ms = options->max_retry_elapsed_ms};
+}
+
+cog_result_t cog_cli_terminal_recover(const cog_cli_configuration_t *startup, int signal_fd)
+{
+    const cog_cli_options_t *options = cog_cli_configuration_options(startup);
+    const size_t context = options->max_context_bytes;
+    if (context > (SIZE_MAX - 16U * INSTRUCTION_BYTES) / 32U) return COG_ERROR_LIMIT;
+    const cog_runtime_config_t config = {.mode = COG_RUNTIME_RECOVER,
+        .session_id = options->source_session_id, .previous_processes_fenced = options->previous_processes_fenced,
+        .session = {.max_payload_bytes = context * 4U, .max_contexts = CONTEXT_SLOTS,
+            .max_context_bindings = 2U * CONTEXT_SLOTS, .max_context_bytes = CONTEXT_SLOTS * INSTRUCTION_BYTES,
+            .max_tool_jobs = 64U, .max_tool_job_output_bytes = 65536U},
+        .store = {.base_dir = options->store_dir, .require_owner = true,
+            .max_record_bytes = context * 16U + 2U * CONTEXT_SLOTS * INSTRUCTION_BYTES},
+        .limits = terminal_limits(options)};
+    cog_cli_configuration_t *resolved = NULL;
+    cog_result_t rc = cog_cli_configuration_clone_new(&resolved, startup, NULL);
+    if (rc != COG_OK) return rc;
+    const cog_cli_execution_admission_t admission = {.kind = COG_CLI_EXECUTION_ROOT, .configuration = resolved};
+    cog_runtime_t *runtime = NULL;
+    rc = cli_runtime_new_admitted(&runtime, &config, &admission);
+    if (rc == COG_OK) rc = cog_cli_terminal_recovery_dialog(runtime, options->interactive, signal_fd);
+    return cog_runtime_close(&runtime, rc);
+}
+
 static const char *workspace_scope(const char *root, const char *directory)
 {
     size_t length = strlen(root);
@@ -105,13 +140,7 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
         .store = {.base_dir = options->store_dir, .require_owner = true,
             .required_capabilities = pinned ? COG_STORE_CAP_CONTEXT_V3 : 0U,
             .max_record_bytes = context * 16U + CONTEXT_SLOTS * INSTRUCTION_BYTES},
-        .limits = {.max_input_bytes = context, .max_queued_inputs = CLI_INPUTS,
-            .max_view_bytes = context * 16U, .max_context_bytes = context,
-            .max_tool_output_bytes = options->max_tool_output_bytes, .max_instruction_bytes = INSTRUCTION_BYTES,
-            .max_events = 64U, .max_dispatch_per_step = 1U,
-            .max_output_tokens = options->max_output_tokens, .max_tool_rounds = options->max_tool_rounds,
-            .max_turn_ms = options->max_turn_ms, .max_tool_ms = options->max_tool_ms,
-            .max_retries = options->max_retries, .max_retry_elapsed_ms = options->max_retry_elapsed_ms},
+        .limits = terminal_limits(options),
         .instruction_limits = {64U, 32U, 4096U, 65536U, 8192U, 131072U, 128U, 16U, 16U, 16U},
         .provider = {.endpoint = &endpoint, .model_id = options->model_id,
             .compiler_limits = {CLI_NODES + 1U, 128U, 16U, 64U, context,

@@ -3,6 +3,7 @@
 #include <cog/runtime.h>
 #include <assert.h>
 #include <ftw.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,11 +51,9 @@ static int remove_entry(const char *path,const struct stat *st,int kind,struct F
     return remove(path);
 }
 
-static void verify_recovery(bool accepted)
+static cog_runtime_config_t recovery_config(const char *directory)
 {
-    char directory[]="cog-job-recovery-XXXXXX";
-    assert(mkdtemp(directory)!=NULL);
-    cog_runtime_config_t c={
+    return (cog_runtime_config_t){
         .mode=COG_RUNTIME_RECOVER,.session_id="recover",.previous_processes_fenced=true,
         .session={.id="recover",.max_nodes=32U,.max_payload_bytes=65536U,
             .max_tool_jobs=2U,.max_tool_job_output_bytes=64U},
@@ -63,6 +62,13 @@ static void verify_recovery(bool accepted)
             .max_context_bytes=65536U,.max_tool_output_bytes=4096U,.max_instruction_bytes=1024U,
             .max_events=64U,.max_dispatch_per_step=4U,.max_output_tokens=64U,.max_tool_rounds=4U,
             .max_turn_ms=1000U,.max_tool_ms=500U,.max_retry_elapsed_ms=1000U}};
+}
+
+static void verify_recovery(bool accepted)
+{
+    char directory[]="cog-job-recovery-XXXXXX";
+    assert(mkdtemp(directory)!=NULL);
+    cog_runtime_config_t c=recovery_config(directory);
     cog_tool_job_id_t id=save_crash_window(&c,accepted);
     for(unsigned pass=0U;pass<2U;pass++){
         cog_runtime_t *runtime=NULL;
@@ -92,8 +98,14 @@ static void verify_recovery(bool accepted)
     assert(nftw(directory,remove_entry,8,FTW_DEPTH|FTW_PHYS)==0);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 3 && strcmp(argv[1], "--seed") == 0) {
+        cog_runtime_config_t c = recovery_config(argv[2]);
+        cog_tool_job_id_t id = save_crash_window(&c, true);
+        return printf("job-%016" PRIx64 "\n", id) < 0 ? EXIT_FAILURE : EXIT_SUCCESS;
+    }
+    assert(argc == 1);
     verify_recovery(false);
     verify_recovery(true);
     return 0;

@@ -235,7 +235,7 @@ typedef struct cog_cli_options {
     uint32_t explicit_options; /**< cog_cli_option_bit_t bits set by parse for
        supplied flags. Programmatic callers set bits for intended overrides;
        otherwise environment/config/defaults apply, even if parse filled defaults. */
-    /** Draft opt-in for REAL standalone and headless primary owners.
+    /** Opt-in for REAL primary owners.
      * --job-timeout-ms N / COG_JOB_TIMEOUT_MS / jobs.timeout-ms. Zero disables
      * new launches. Positive uint32_t milliseconds selects the runtime's
      * launch-to-cancel deadline. No foreground turn timeout extension.

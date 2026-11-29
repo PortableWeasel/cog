@@ -251,12 +251,57 @@ static bool decimal(const char *text, uint64_t *value)
     }
     *value = result; return true;
 }
+
+static cog_result_t recovery_jobs(cog_cli_app_t *app)
+{
+    if (!app->runtime_owner) return COG_ERROR_UNSUPPORTED;
+    cog_runtime_view_t view;
+    cog_result_t rc = cog_runtime_view(app->runtime_owner, &view);
+    if (rc != COG_OK) return rc;
+    static const char *const states[] = {"intent", "accepted", "finished", "indeterminate", "acknowledged"};
+    for (size_t i = 0U; i < view.offline_job_count; ++i) {
+        const cog_tool_job_record_t *job = &view.offline_jobs[i];
+        if (fprintf(app->out, "job-%016" PRIx64 " %s\n", job->id, states[job->state]) < 0)
+            return COG_ERROR_IO;
+    }
+    if (fflush(app->out) != 0) return COG_ERROR_IO;
+    return cog_runtime_ack(app->runtime_owner, view.serial);
+}
+
+static cog_result_t recovery_job(cog_cli_app_t *app, const char *arguments)
+{
+    if (!app->runtime_owner) return COG_ERROR_UNSUPPORTED;
+    const char *space = strchr(arguments, ' ');
+    char token[21];
+    if (!space || (size_t)(space - arguments) != sizeof(token) - 1U) return COG_ERROR_INVALID_ARG;
+    memcpy(token, arguments, sizeof(token) - 1U);
+    token[sizeof(token) - 1U] = '\0';
+    cog_tool_job_id_t id;
+    cog_result_t rc = cli_job_token_parse(token, &id);
+    if (rc != COG_OK) return rc;
+    static const struct { const char *name; cog_result_t status; } outcomes[] = {
+        {"succeeded ", COG_OK}, {"failed ", COG_ERROR_UNAVAILABLE},
+        {"cancelled ", COG_ERROR_ABORTED}, {"acknowledged ", COG_ERROR_INDETERMINATE}};
+    const char *selection = space + 1U;
+    for (size_t i = 0U; i < sizeof(outcomes) / sizeof(outcomes[0]); ++i) {
+        size_t length = strlen(outcomes[i].name);
+        if (strncmp(selection, outcomes[i].name, length) != 0) continue;
+        const char *evidence = selection + length;
+        cog_tool_output_t outcome = {.status = outcomes[i].status, .output = "", .side_effects_possible = true};
+        return cog_runtime_job_reconcile(app->runtime_owner, id,
+            outcome.status == COG_ERROR_INDETERMINATE ? NULL : &outcome, evidence, strlen(evidence));
+    }
+    return COG_ERROR_INVALID_ARG;
+}
+
 cog_result_t cog_cli_session_command(cog_cli_app_t *app, const char *text, bool *handled)
 {
     *handled = true;
     bool recovery = app->opts.session_action == COG_CLI_SESSION_RECOVER;
     if (strcmp(text, "/history") == 0) return history(app);
     if (strcmp(text, "/tools") == 0) return tools(app);
+    if (recovery && strcmp(text, "/jobs") == 0) return recovery_jobs(app);
+    if (recovery && strncmp(text, "/job-reconcile ", 15U) == 0) return recovery_job(app, text + 15U);
     if (strcmp(text, "/help") == 0) {
         const char *help = recovery ? "/tools /history /reconcile NODE CALL OUTCOME EVIDENCE /reconcile-index NODE ORDINAL OUTCOME EVIDENCE /quit\n" :
             "/sessions /history /tools /fork NODE /usage /cancel /quit\n";
@@ -323,6 +368,10 @@ static cog_result_t unresolved(cog_cli_app_t *app)
     for (size_t i = 0U; i < snapshot.ledger_count; i++)
         if (snapshot.ledger[i].state == COG_TOOL_EXECUTION_INDETERMINATE ||
             snapshot.ledger[i].state == COG_TOOL_EXECUTION_STARTED) return COG_ERROR_INDETERMINATE;
+    for (size_t i = 0U; i < snapshot.tool_job_count; ++i)
+        if (snapshot.tool_jobs[i].state == COG_TOOL_JOB_INDETERMINATE ||
+            snapshot.tool_jobs[i].state == COG_TOOL_JOB_INTENT ||
+            snapshot.tool_jobs[i].state == COG_TOOL_JOB_ACCEPTED) return COG_ERROR_INDETERMINATE;
     return COG_OK;
 }
 cog_result_t cog_cli_metadata_run(cog_cli_app_t *app)
@@ -337,6 +386,9 @@ cog_result_t cog_cli_metadata_run(cog_cli_app_t *app)
         "Use /tools, /history, /reconcile NODE CALL OUTCOME EVIDENCE, or /quit.\n"
         "For escaped IDs use /reconcile-index NODE ORDINAL OUTCOME EVIDENCE (1-based original call order).\n", stderr) < 0 ||
         fflush(stderr) != 0) return COG_ERROR_IO;
+    if (app->runtime_owner && (fputs(
+        "For background jobs use /jobs and /job-reconcile TOKEN OUTCOME EVIDENCE.\n", stderr) < 0 ||
+        fflush(stderr) != 0)) return COG_ERROR_IO;
     cog_result_t rc = COG_OK;
     while (!atomic_load_explicit(&app->stop_requested, memory_order_acquire)) {
         struct pollfd fds[2] = {{STDIN_FILENO, POLLIN, 0}, {app->signal_fd, POLLIN, 0}};
@@ -440,6 +492,17 @@ static cog_result_t terminal_ask(cog_cli_app_t *app,const cog_message_tool_call_
 static void terminal_error(cog_cli_app_t *app,const char *label,cog_result_t error)
 { (void)app; (void)fprintf(stderr,"cog-cli: %s: %s\n",label,cog_cli_result_name(error)); }
 static const cli_frontend_t terminal = { terminal_open,terminal_close,terminal_log,terminal_text,terminal_usage,terminal_ask,terminal_error,terminal_idle,cog_cli_metadata_run };
+
+cog_result_t cog_cli_terminal_recovery_dialog(cog_runtime_t *runtime, bool interactive,
+    int signal_fd)
+{
+    cog_cli_app_t *app = runtime->app;
+    app->frontend = &terminal;
+    app->opts.interactive = interactive;
+    app->signal_fd = signal_fd;
+    cog_result_t rc = terminal_open(app);
+    return rc == COG_OK ? cog_cli_metadata_run(app) : rc;
+}
 
 static cog_result_t terminal_job_receipts(cog_cli_app_t *app, uint64_t *latest, bool render)
 {

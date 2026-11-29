@@ -630,3 +630,9 @@ add_test(NAME cli-chat-completions-history COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/run_chat_completions.py ${PROJECT_BINARY_DIR})
 set_tests_properties(cli-chat-completions-history PROPERTIES TIMEOUT 90 LABELS "scenario"
     RESOURCE_LOCK cog-native-scenarios)
+
+if(TARGET test_job_recovery)
+    add_test(NAME cli-installed-job-recovery COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/run_job_recovery.py ${PROJECT_BINARY_DIR} $<TARGET_FILE:test_job_recovery>)
+    set_tests_properties(cli-installed-job-recovery PROPERTIES TIMEOUT 30 LABELS "scenario;installed")
+endif()

@@ -19,4 +19,8 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
 /** Attach terminal presentation and drive a locally owned runtime to drain. */
 cog_result_t cog_cli_terminal_drive(cog_runtime_t *runtime, bool interactive,
     bool usage, int signal_fd);
+/** Run a guarded offline recovery through the runtime's recovery entry point. */
+cog_result_t cog_cli_terminal_recover(const cog_cli_configuration_t *startup, int signal_fd);
+cog_result_t cog_cli_terminal_recovery_dialog(cog_runtime_t *runtime, bool interactive,
+    int signal_fd);
 #endif

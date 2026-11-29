@@ -127,3 +127,7 @@ The installed terminal path is exercised by `cli-chat-completions-history`.
 It checks opt-in bounds and explicit zero, escaped ASK detail, continued
 same-session input, status and duplicate cancellation without provider calls,
 and a single-prompt exit whose checkpoint restores the cancelled job.
+The `cli-installed-job-recovery` fixture seeds an accepted launch, checks
+that the installed command requires fencing, and recovers the job through
+`/job-reconcile`. Its history comparison checks that the original launch
+receipt survives the job-only repair.
