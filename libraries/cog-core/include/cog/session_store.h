@@ -39,6 +39,8 @@ extern "C" {
 /** V5 writes the canonical working directory after session/parent identity,
  * then all V4 sections, allowing zero jobs. Older identities remain readable. */
 #define COG_STORE_FORMAT_V5 5u
+#define COG_STORE_FORMAT_V6 6u /**< Includes the ordered turn inbox. */
+#define COG_STORE_CAP_TURN_EVENTS UINT64_C(8)
 #define COG_STORE_FORMAT_V4 4u /**< Typed background job records. */
 /** @brief Static promise: exact context preservation and atomic v3 saves. */
 #define COG_STORE_CAP_WORKING_DIRECTORY UINT64_C(4) /**< Immutable session directory. */

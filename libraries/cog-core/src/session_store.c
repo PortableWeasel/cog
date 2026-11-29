@@ -687,6 +687,19 @@ static cog_result_t job_monotonic(const cog_session_snapshot_t *old,
 static cog_result_t monotonic(cog_store_t *s, const cog_session_snapshot_t *old,
     const cog_session_snapshot_t *now, bool recovery, bool append)
 {
+    if (now->turn_event_count < old->turn_event_count ||
+        (recovery && now->turn_event_count != old->turn_event_count)) return COG_ERROR_INVALID_STATE;
+    for (size_t i = 0; i < old->turn_event_count; ++i) {
+        const cog_turn_admission_t *a = &old->turn_events[i], *b = &now->turn_events[i];
+        if ((a->node_id != b->node_id && (recovery || a->node_id || b->node_id <= old->node_id_high_water)) ||
+            a->branch_id != b->branch_id || a->event.kind != b->event.kind ||
+            a->event.source_id != b->event.source_id || a->event.ordinal != b->event.ordinal ||
+            !bytes_eq(a->event.text, a->event.text_bytes, b->event.text, b->event.text_bytes))
+            return COG_ERROR_INVALID_STATE;
+    }
+    for (size_t i = old->turn_event_count; i < now->turn_event_count; ++i)
+        if (now->turn_events[i].node_id && now->turn_events[i].node_id <= old->node_id_high_water)
+            return COG_ERROR_INVALID_STATE;
     cog_result_t job_rc = job_monotonic(old, now, recovery, append);
     if (job_rc != COG_OK) return job_rc;
     if (!str_eq(old->working_directory, now->working_directory) ||
@@ -1042,7 +1055,7 @@ static cog_result_t file_load_common(cog_store_t *s, const char *id, uint64_t ex
         rc = generation_read(s, dir, g, &m, &v);
         if (rc == COG_OK)
             r.source_version = m.first_transaction != 0U && g >= m.first_transaction ?
-                (v.working_directory != NULL ? COG_STORE_FORMAT_V5 :
+                (v.turn_event_count ? COG_STORE_FORMAT_V6 : v.working_directory != NULL ? COG_STORE_FORMAT_V5 :
                  v.tool_job_count != 0U ? COG_STORE_FORMAT_V4 :
                 (context_history(&v) ? COG_STORE_FORMAT_V3 : COG_STORE_FORMAT_V2)) :
                 (uint32_t)(s->read_buffer[GEN_SIZE + 7U] - '0');
@@ -1086,6 +1099,7 @@ static cog_result_t file_load_common(cog_store_t *s, const char *id, uint64_t ex
                 cfg.max_tool_job_output_bytes = o->output_len;
         }
     }
+    cfg.max_turn_events = v.turn_event_count;
     rc = cog_session_restore(out, &cfg, &v);
     if (rc != COG_OK) return rc;
     r.replay_safe = !v.inspection_only && r.indeterminate_jobs == 0U;
@@ -1344,7 +1358,7 @@ const cog_store_vtable_t cog_store_file_backend = {
     .checkpoint_save = file_checkpoint_save, .checkpoint_load = file_checkpoint_load,
     .owner_read = file_owner_read, .owner_compare_exchange = file_owner_cas,
     .owner_acquire = file_acquire, .owner_release = file_release, .owner_acquire_recovery = file_acquire_recovery,
-    .capabilities = COG_STORE_CAP_CONTEXT_V3 | COG_STORE_CAP_TOOL_JOBS_V4 | COG_STORE_CAP_WORKING_DIRECTORY
+    .capabilities = COG_STORE_CAP_CONTEXT_V3 | COG_STORE_CAP_TOOL_JOBS_V4 | COG_STORE_CAP_WORKING_DIRECTORY | COG_STORE_CAP_TURN_EVENTS
 };
 const cog_store_vtable_t cog_store_null_backend = {
     .name = "null", .save = null_save, .load = null_load, .append = null_append,
@@ -1363,7 +1377,7 @@ cog_result_t cog_store_new(cog_store_t **out, const cog_store_config_t *config)
     *out = NULL;
     cog_store_config_t c = config == NULL ? (cog_store_config_t){0} : *config;
     const cog_store_vtable_t *v = c.backend == NULL ? &cog_store_file_backend : c.backend;
-    if ((v->capabilities & ~(COG_STORE_CAP_CONTEXT_V3 | COG_STORE_CAP_TOOL_JOBS_V4 | COG_STORE_CAP_WORKING_DIRECTORY)) != 0U ||
+    if ((v->capabilities & ~(COG_STORE_CAP_CONTEXT_V3 | COG_STORE_CAP_TOOL_JOBS_V4 | COG_STORE_CAP_WORKING_DIRECTORY | COG_STORE_CAP_TURN_EVENTS)) != 0U ||
         (c.required_capabilities & ~v->capabilities) != 0U) return COG_ERROR_UNSUPPORTED;
     if ((v->capabilities & COG_STORE_CAP_TOOL_JOBS_V4) != 0U &&
         ((v->capabilities & COG_STORE_CAP_CONTEXT_V3) == 0U || !fenced(v))) return COG_ERROR_UNSUPPORTED;
@@ -1410,6 +1424,8 @@ static cog_result_t context_capability(const cog_store_t *s, const cog_session_t
     cog_session_snapshot_t snapshot;
     cog_result_t rc = cog_session_snapshot_view(session, &snapshot);
     if (rc != COG_OK) return rc;
+    if (snapshot.turn_event_count && !(s->backend->capabilities & COG_STORE_CAP_TURN_EVENTS))
+        return COG_ERROR_UNSUPPORTED;
     if (snapshot.working_directory != NULL && (s->backend->capabilities & COG_STORE_CAP_WORKING_DIRECTORY) == 0U)
         return COG_ERROR_UNSUPPORTED;
     if (snapshot.tool_job_count != 0U) {

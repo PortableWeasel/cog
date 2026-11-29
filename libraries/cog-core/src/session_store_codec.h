@@ -47,8 +47,8 @@ typedef struct cog_store_log_span {
 typedef struct cog_store_log_index {
     cog_session_snapshot_t layout;
     cog_store_log_span_t identity;
-    cog_store_log_span_t *nodes, *ledger, *contexts, *bindings, *jobs, *prior_ledger;
-    size_t node_count, ledger_count, context_count, binding_count, job_count;
+    cog_store_log_span_t *nodes, *ledger, *contexts, *bindings, *jobs, *events, *prior_ledger;
+    size_t node_count, ledger_count, context_count, binding_count, job_count, event_count;
 } cog_store_log_index_t;
 
 typedef cog_result_t (*cog_store_log_read_fn)(void *context, uint64_t offset,

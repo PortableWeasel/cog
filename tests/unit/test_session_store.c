@@ -299,11 +299,61 @@ static void working_directory_roundtrip(const char *base)
     cog_store_free(store);
 }
 
+static void turn_inbox_roundtrip(const char *base)
+{
+    cog_store_t *store = NULL;
+    cog_session_t *session = NULL;
+    const cog_session_config_t config = {.id = "inbox", .max_turn_events = 3U};
+    CHECK(cog_store_new(&store, &(cog_store_config_t){.base_dir = base}) == COG_OK);
+    CHECK(cog_session_new(&session, &config) == COG_OK);
+    add(session, "original");
+    CHECK(cog_store_save(store, session) == COG_OK);
+    char content[] = "child first";
+    cog_turn_event_t event = {COG_TURN_CHILD_MESSAGE, 7U, 1U, content, sizeof(content) - 1U};
+    uint64_t sequence = 0;
+    CHECK(cog_session_admit_turn_event(session, 0, &event, &sequence) == COG_OK && sequence == 1);
+    CHECK(cog_store_save(store, session) == COG_OK);
+    content[0] = 'X';
+    CHECK(cog_session_admit_turn_event(session, 0, &event, &sequence) == COG_ERROR_PROTOCOL);
+    CHECK(cog_session_admit_turn_event(session, 9, &event, &sequence) == COG_OK && sequence == 2);
+    cog_turn_event_t job = {COG_TURN_JOB_RESULT, 2U, 1U, "done", 4U};
+    CHECK(cog_session_admit_turn_event(session, 0, &job, &sequence) == COG_OK && sequence == 3);
+    CHECK(cog_store_save(store, session) == COG_OK);
+    cog_session_free(session);
+    cog_store_load_report_t report;
+    CHECK(cog_store_load_ex(store, "inbox", COG_STORE_LOAD_REPLAY, &session, &report) == COG_OK);
+    cog_session_snapshot_t snapshot;
+    CHECK(cog_session_snapshot_view(session, &snapshot) == COG_OK);
+    CHECK(report.source_version == COG_STORE_FORMAT_V6 && snapshot.turn_event_count == 3U);
+    CHECK(snapshot.node_count == 1 && snapshot.working_directory == NULL);
+    CHECK(strcmp(snapshot.turn_events[0].event.text, "child first") == 0);
+    CHECK(cog_session_admit_turn_event(session, 9, &event, &sequence) == COG_OK && sequence == 2);
+    size_t committed = 0;
+    CHECK(cog_session_commit_ready_turn_events(session, 0, NULL, &committed) == COG_OK && committed == 2);
+    CHECK(cog_store_save(store, session) == COG_OK);
+    cog_session_free(session);
+    CHECK(cog_store_load_ex(store, "inbox", COG_STORE_LOAD_REPLAY, &session, &report) == COG_OK);
+    CHECK(cog_session_snapshot_view(session, &snapshot) == COG_OK && snapshot.node_count == 3);
+    CHECK(snapshot.turn_events[0].node_id == snapshot.nodes[1].node_id);
+    CHECK(snapshot.turn_events[1].node_id == 0);
+    CHECK(snapshot.turn_events[2].node_id == snapshot.nodes[2].node_id);
+    CHECK(strcmp(snapshot.nodes[2].message->name, "job-0000000000000002") == 0);
+    CHECK(cog_session_commit_ready_turn_events(session, 0, NULL, &committed) == COG_OK && committed == 0);
+    cog_session_node_t *fork = NULL;
+    CHECK(cog_session_fork(session, cog_session_root(session), &fork) == COG_OK);
+    CHECK(cog_session_commit_ready_turn_events(session, 9, fork, &committed) == COG_OK && committed == 1);
+    CHECK(cog_store_save(store, session) == COG_OK);
+    job.source_id++;
+    CHECK(cog_session_admit_turn_event(session, 0, &job, &sequence) == COG_ERROR_AGAIN && sequence == 2);
+    cog_session_free(session);
+    cog_store_free(store);
+}
+
 int main(void)
 {
     char a[]="/tmp/cog-store-v2-XXXXXX",b[]="/tmp/cog-store-limit-XXXXXX",c[]="/tmp/cog-store-structured-XXXXXX";
     CHECK(mkdtemp(a)!=NULL && mkdtemp(b)!=NULL && mkdtemp(c)!=NULL);
     basics(a);limits(b);structured(c);legacy(a);journal_growth(c);
-    working_directory_roundtrip(a);custom_backend();sparse_committed(a,false);sparse_committed(a,true);
+    working_directory_roundtrip(a);turn_inbox_roundtrip(a);custom_backend();sparse_committed(a,false);sparse_committed(a,true);
     remove_tree(a);remove_tree(b);remove_tree(c);(void)puts("test_session_store: ok");return 0;
 }

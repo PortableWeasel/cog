@@ -592,6 +592,14 @@ cog_result_t cog_session_new(cog_session_t **out, const cog_session_config_t *co
             cog_session_free(s); return COG_ERROR_NOMEM;
         }
     }
+    if (config != NULL && config->max_turn_events != 0U) {
+        if (config->max_turn_events > SIZE_MAX / sizeof(*s->turn_events)) {
+            cog_session_free(s); return COG_ERROR_LIMIT;
+        }
+        s->turn_events = calloc(config->max_turn_events, sizeof(*s->turn_events));
+        if (!s->turn_events) { cog_session_free(s); return COG_ERROR_NOMEM; }
+        s->max_turn_events = config->max_turn_events;
+    }
     s->next_node_id = 1U;
     s->history_capacity = s->max_nodes;
     *out = s;
@@ -601,6 +609,7 @@ cog_result_t cog_session_new(cog_session_t **out, const cog_session_config_t *co
 void cog_session_free(cog_session_t *s)
 {
     if (s == NULL) return;
+    free(s->turn_events);
     free(s->working_directory);
     free(s->jobs); free(s->job_outputs); free(s->job_storage);
     free(s->nodes); free(s->arena); free(s->history); free(s->snapshot_nodes);
@@ -631,6 +640,96 @@ cog_result_t cog_session_append(cog_session_t *s, const cog_message_t *m, cog_se
 {
     if (s == NULL || m == NULL) return COG_ERROR_NULL_PTR;
     return insert(s, s->active, m, out, INSERT_MESSAGE);
+}
+
+static bool same_turn_key(const cog_turn_admission_t *entry, uint64_t branch, const cog_turn_event_t *e)
+{
+    return entry->branch_id == branch && entry->event.kind == e->kind &&
+        entry->event.source_id == e->source_id && entry->event.ordinal == e->ordinal;
+}
+
+cog_result_t cog_session_admit_turn_event(cog_session_t *s, uint64_t branch,
+    const cog_turn_event_t *e, uint64_t *sequence)
+{
+    if (!s || !e || !sequence) return COG_ERROR_NULL_PTR;
+    if (s->inspection_only) return COG_ERROR_INVALID_STATE;
+    char name[COG_TURN_EVENT_NAME_BYTES];
+    cog_message_t message;
+    cog_result_t rc = cog_turn_event_message(e, name, &message);
+    if (rc != COG_OK) return rc;
+    for (size_t i = 0; i < s->turn_event_count; ++i) {
+        const cog_turn_admission_t *row = &s->turn_events[i];
+        if (!same_turn_key(row, branch, e)) continue;
+        if (row->event.text_bytes != e->text_bytes || memcmp(row->event.text, e->text, e->text_bytes))
+            return COG_ERROR_PROTOCOL;
+        *sequence = i + 1U;
+        return COG_OK;
+    }
+    if (s->turn_event_count == s->max_turn_events || e->text_bytes == SIZE_MAX) return COG_ERROR_AGAIN;
+    char *owned = arena_alloc(s, e->text_bytes + 1U);
+    if (!owned) return COG_ERROR_AGAIN;
+    memcpy(owned, e->text, e->text_bytes);
+    owned[e->text_bytes] = 0;
+    cog_turn_admission_t *row = &s->turn_events[s->turn_event_count++];
+    *row = (cog_turn_admission_t){.branch_id = branch, .event = *e};
+    row->event.text = owned;
+    *sequence = s->turn_event_count;
+    return COG_OK;
+}
+
+cog_result_t cog_session_commit_ready_turn_events(cog_session_t *s, uint64_t branch,
+    cog_session_node_t *parent, size_t *committed)
+{
+    if (!s || !committed) return COG_ERROR_NULL_PTR;
+    if (parent && (!contains(s, parent) || !parent->shared)) return COG_ERROR_INVALID_ARG;
+    if (!parent) parent = s->active;
+    for (size_t i = s->turn_event_count; i > 0; --i) {
+        const cog_turn_admission_t *row = &s->turn_events[i - 1U];
+        if (row->branch_id != branch || !row->node_id) continue;
+        if (!on_path(parent, find_node(s, row->node_id))) return COG_ERROR_INVALID_STATE;
+        break;
+    }
+    size_t count = 0;
+    cog_session_node_t *original = s->active, *tail = parent;
+    const uint64_t binding = s->selected_context_binding_id, first_id = s->next_node_id;
+    for (size_t i = 0; i < s->turn_event_count; ++i) {
+        cog_turn_admission_t *row = &s->turn_events[i];
+        if (row->branch_id != branch || row->node_id) continue;
+        char name[COG_TURN_EVENT_NAME_BYTES];
+        cog_message_t message;
+        cog_result_t rc = cog_turn_event_message(&row->event, name, &message);
+        if (rc == COG_OK) rc = insert(s, tail, &message, &tail, INSERT_MESSAGE);
+        if (rc != COG_OK) {
+            /* No external call can observe this private suffix. At a fork
+             * the original leaf is on a sibling path, so unlink explicitly. */
+            while (tail != parent) {
+                cog_session_node_t *prior = tail->parent;
+                if (!prior) s->root = NULL;
+                else {
+                    prior->last_child = tail->prev_sibling;
+                    if (tail->prev_sibling) tail->prev_sibling->next_sibling = NULL;
+                    else prior->first_child = NULL;
+                    --prior->child_count;
+                }
+                arena_free(s, tail->payload);
+                memset(tail, 0, sizeof(*tail));
+                --s->node_count;
+                tail = prior;
+            }
+            s->active = original;
+            s->selected_context_binding_id = binding;
+            s->next_node_id = first_id;
+            return rc;
+        }
+        ++count;
+    }
+    uint64_t next = first_id;
+    for (size_t i = 0; i < s->turn_event_count; ++i) {
+        cog_turn_admission_t *row = &s->turn_events[i];
+        if (row->branch_id == branch && !row->node_id) row->node_id = next++;
+    }
+    *committed = count;
+    return COG_OK;
 }
 
 cog_result_t cog_session_append_turn_events(cog_session_t *s,
@@ -1022,6 +1121,8 @@ cog_result_t cog_session_discard_node(cog_session_t *s, cog_session_node_t *n)
 {
     if (s == NULL || n == NULL) return COG_ERROR_NULL_PTR;
     if (!contains(s, n)) return COG_ERROR_NOT_FOUND;
+    for (size_t i = 0; i < s->turn_event_count; ++i)
+        if (s->turn_events[i].node_id == n->data.node_id) return COG_ERROR_INVALID_STATE;
     if (n->child_count != 0U || n->shared || n->committed || n->data.message == NULL ||
         n->message.tool_call_count != 0U || n->message.role == COG_MESSAGE_ROLE_TOOL)
         return COG_ERROR_INVALID_STATE;
@@ -1049,7 +1150,7 @@ cog_result_t cog_session_discard_node(cog_session_t *s, cog_session_node_t *n)
 cog_result_t cog_session_reset(cog_session_t *s)
 {
     if (s == NULL) return COG_ERROR_NULL_PTR;
-    if (s->context_count != 0U || s->context_binding_count != 0U || s->attached || s->forked || s->ledger_count != 0U || s->inspection_only) return COG_ERROR_INVALID_STATE;
+    if (s->turn_event_count != 0U || s->context_count != 0U || s->context_binding_count != 0U || s->attached || s->forked || s->ledger_count != 0U || s->inspection_only) return COG_ERROR_INVALID_STATE;
     for (size_t i = 0U; i < s->max_nodes; ++i) {
         cog_session_node_t *n = &s->nodes[i];
         if (n->used && (n->committed || n->shared || n->data.message == NULL || n->message.role == COG_MESSAGE_ROLE_TOOL))
@@ -1140,7 +1241,8 @@ cog_result_t cog_session_snapshot_view(const cog_session_t *s, cog_session_snaps
         .context_high_water = s->context_high_water,
         .context_binding_high_water = s->context_binding_high_water,
         .selected_context_binding_id = s->selected_context_binding_id,
-        .tool_jobs = s->jobs, .tool_job_count = s->job_count};
+        .tool_jobs = s->jobs, .tool_job_count = s->job_count,
+        .turn_events = s->turn_events, .turn_event_count = s->turn_event_count};
     *out = snapshot;
     return COG_OK;
 }
@@ -1362,6 +1464,15 @@ cog_result_t cog_session_restore(cog_session_t **out, const cog_session_config_t
     s->context_high_water = snapshot->context_high_water;
     s->context_binding_high_water = snapshot->context_binding_high_water;
     s->selected_context_binding_id = snapshot->selected_context_binding_id;
+    if (snapshot->turn_event_count > s->max_turn_events) { rc = COG_ERROR_LIMIT; goto fail; }
+    for (size_t i = 0U; i < snapshot->turn_event_count; ++i) {
+        const cog_turn_admission_t *row = &snapshot->turn_events[i];
+        uint64_t sequence;
+        rc = cog_session_admit_turn_event(s, row->branch_id, &row->event, &sequence);
+        if (rc == COG_OK) s->turn_events[i].node_id = row->node_id;
+        if (rc == COG_ERROR_AGAIN) rc = COG_ERROR_LIMIT;
+        if (rc != COG_OK) goto fail;
+    }
     s->inspection_only = snapshot->inspection_only;
     s->next_node_id = snapshot->node_id_high_water + 1U;
     rc = cog_session_set_parent(s, snapshot->parent_session_id);
@@ -1570,6 +1681,32 @@ cog_result_t cog_session_snapshot_validate(const cog_session_snapshot_t *s)
         (s->ledger_count != 0U && s->ledger == NULL) ||
         ((s->node_count == 0U) != (s->active_node_id == 0U))) return COG_ERROR_PROTOCOL;
     if (!valid_working_directory(s->working_directory)) return COG_ERROR_PROTOCOL;
+    if (s->turn_event_count && !s->turn_events) return COG_ERROR_PROTOCOL;
+    for (size_t i = 0U; i < s->turn_event_count; ++i) {
+        const cog_turn_admission_t *row = &s->turn_events[i];
+        char name[COG_TURN_EVENT_NAME_BYTES];
+        cog_message_t message;
+        if (cog_turn_event_message(&row->event, name, &message) != COG_OK) return COG_ERROR_PROTOCOL;
+        if (row->node_id) {
+            const cog_node_data_t *node = snapshot_node(s, row->node_id);
+            const cog_message_t *m = node ? node->message : NULL;
+            if (!m || m->role != COG_MESSAGE_ROLE_USER || m->content_len != row->event.text_bytes ||
+                !m->content || memcmp(m->content, row->event.text, m->content_len) ||
+                (m->name == NULL) != (message.name == NULL) ||
+                (m->name && strcmp(m->name, message.name))) return COG_ERROR_PROTOCOL;
+        }
+        if (row->node_id) {
+            for (size_t j = i; j > 0; --j) {
+                const cog_turn_admission_t *prior = &s->turn_events[j - 1U];
+                if (prior->branch_id != row->branch_id) continue;
+                if (!prior->node_id || prior->node_id >= row->node_id ||
+                    !snapshot_path(s, row->node_id, prior->node_id)) return COG_ERROR_PROTOCOL;
+                break;
+            }
+        }
+        for (size_t j = 0U; j < i; ++j)
+            if ((row->node_id && s->turn_events[j].node_id == row->node_id) || same_turn_key(&s->turn_events[j], row->branch_id, &row->event)) return COG_ERROR_PROTOCOL;
+    }
     if (s->node_id_high_water == UINT64_MAX) return COG_ERROR_LIMIT;
     size_t roots = 0U, expected_ledger = 0U;
     bool active = s->node_count == 0U;
