@@ -1308,6 +1308,12 @@ prepare_provider(cog_runtime_t *r,
       }
     }
   }
+  if (rc == COG_OK && change != NULL) {
+    cog_session_snapshot_t state;
+    rc = cog_session_snapshot_view(r->app->session, &state);
+    if (rc == COG_OK) rc = context_capacity(r, &state, change->encoded_bytes);
+    if (rc == COG_OK && r->snapshot_count >= r->snapshot_capacity) rc = COG_ERROR_LIMIT;
+  }
   if(rc==COG_OK && (change!=NULL || snapshot!=NULL))
     rc=snapshot_restriction(r,change!=NULL ? change->snapshot : snapshot);
   if (rc == COG_OK)
