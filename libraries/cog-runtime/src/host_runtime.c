@@ -424,6 +424,10 @@ cog_result_t cli_runtime_start(cog_cli_host_runtime_t *r,
         return g->aggregate;
     }
     uint64_t remaining = g->deadline_ms - r->now_ms;
+    cog_session_config_t child_session = {0};
+    if (r->fixed.runtime_config != NULL) child_session = r->fixed.runtime_config->session;
+    if (r->executors[0].app != NULL)
+        child_session.working_directory = cog_session_working_directory(r->executors[0].app->session);
     cog_agent_config_t config = {
         .task = (const char *)g->tasks.data + g->task_offsets[member],
         .parent_session_id = g->parent_session,
@@ -433,7 +437,7 @@ cog_result_t cli_runtime_start(cog_cli_host_runtime_t *r,
         .execution_epoch = r->next_nonce,
         .max_status_bytes = r->bounds.status_bytes,
         .max_result_bytes = g->result_payload_cap + 1U,
-        .session_config = r->fixed.runtime_config == NULL ? NULL : &r->fixed.runtime_config->session};
+        .session_config = &child_session};
     cog_agent_id_t id;
     cog_result_t rc = cog_agent_spawn(r->control_core, &config, &id);
     if (rc == COG_ERROR_OVERFLOW || rc == COG_ERROR_AGAIN) return COG_ERROR_AGAIN;

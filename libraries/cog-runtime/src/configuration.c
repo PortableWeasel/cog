@@ -1215,6 +1215,18 @@ cog_result_t cog_cli_configuration_bootstrap_new(cog_cli_configuration_t **out,
     return COG_OK;
 }
 
+cog_result_t cli_configuration_probe_directory(cog_cli_configuration_t *c,
+    const char *directory)
+{
+    if (c == NULL) return COG_ERROR_NULL_PTR;
+    if (c->origin != ORIGIN_BOOTSTRAP || c->bound || c->options.working_directory != NULL)
+        return COG_ERROR_INVALID_STATE;
+    if (directory != NULL && !canonical_path(directory)) return COG_ERROR_PROTOCOL;
+    cog_result_t rc = owned(c, &directory);
+    if (rc == COG_OK) c->options.working_directory = directory;
+    return rc;
+}
+
 cog_result_t cli_configuration_runtime_paths(cog_cli_configuration_t *c,
     const char *workspace,const char *store)
 {

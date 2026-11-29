@@ -19,11 +19,13 @@ def main():
     scratch.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='native-instructions-', dir=scratch) as directory:
         root = Path(directory)
-        workspace = root / 'workspace'
+        authority = root / 'workspace'
+        workspace = authority / 'project'
         (workspace / 'skills/check').mkdir(parents=True)
         (workspace / 'skills/check/data.txt').write_text('PRIVATE_RESOURCE\n')
         (workspace / 'skills/check/SKILL.md').write_text('MUTATED_MUST_NOT_APPEAR\n')
         (workspace / 'AGENTS.md').write_text('PRIVATE_SCOPE\n')
+        (authority / 'file.txt').write_text('WRONG_DIRECTORY\n')
         (workspace / 'file.txt').write_text('READ_SUCCESS\n')
         cert, key = root / 'cert.pem', root / 'key.pem'
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
@@ -113,7 +115,7 @@ def main():
             env = {k: v for k, v in os.environ.items() if not k.startswith('COG_')}
             env['TMPDIR'] = str(scratch)
             process = subprocess.Popen([str(harness), str(worker), str(cert),
-                f'https://localhost:{server.server_port}/v1', str(workspace), str(root / 'store'),
+                f'https://localhost:{server.server_port}/v1', str(authority), str(root / 'store'),
                 str(root / 'worker.sock')], env=env, start_new_session=True)
             status = process.wait(timeout=75)
             assert status == 0, (status, errors, rounds)

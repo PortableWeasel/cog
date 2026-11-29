@@ -268,6 +268,7 @@ cog_result_t cli_sessions_admit(cog_cli_app_t *app, const cog_cli_execution_admi
         app->session = admission->local_session; /* ownership marker already set */
     } else {
         cog_session_config_t session = session_config(app, id);
+        if (session.working_directory == NULL) session.working_directory = app->opts.working_directory;
         rc = cog_session_new(&app->session, &session);
         if (rc == COG_OK) rc = cog_session_set_parent(app->session, admission->parent_session_id);
         if (rc != COG_OK) return rc;

@@ -65,14 +65,16 @@ int main(int argc,char **argv) {
         {&cog_runtime_read_skill_resource_tool,COG_PROMPT_TOOL_ALLOW},
         {&cog_workspace_tools.tools[0],COG_PROMPT_TOOL_ALLOW}};
     cog_runtime_scope_binding_t scope={&cog_workspace_tools.tools[0],"path",NULL,true};
-    cog_instruction_source_root_t root={"root",argv[4]};
+    char selected_directory[4096];
+    CHECK(cog_workspace_resolve_directory(argv[4],"project",selected_directory,sizeof(selected_directory))==COG_OK);
+    cog_instruction_source_root_t root={"root",selected_directory};
     cog_instruction_source_config_t sources={&root,1,{1,4096,8192,65536,16,16,2,16}};
     cog_runtime_workers_t workers={.executable=argv[1],.socket_path=argv[6],.workspace_root=argv[4],
         .net_config=&transport,.frame_bytes=2097152,.instruction_bytes=65536,.workers=1,.children=2,
         .request_budget=32,.tool_mask=1,.shutdown_ms=5000};
     cog_runtime_config_t config={.mode=COG_RUNTIME_NEW,.instruction_mode=COG_RUNTIME_INSTRUCTIONS_PINNED,
         .session_id="native-instructions",.store={.backend=&cog_store_file_backend,.base_dir=argv[5],.require_owner=true},
-        .session={.max_nodes=1024,.max_payload_bytes=2097152,.max_tool_calls_per_message=16,
+        .session={.working_directory=selected_directory,.max_nodes=1024,.max_payload_bytes=2097152,.max_tool_calls_per_message=16,
             .max_contexts=32,.max_context_bindings=64,.max_context_bytes=2097152},
         .limits={.max_input_bytes=4096,.max_queued_inputs=1,.max_view_bytes=1048576,
             .max_context_bytes=65536,.max_tool_output_bytes=8192,.max_instruction_bytes=65536,

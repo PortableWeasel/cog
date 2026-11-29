@@ -212,7 +212,7 @@ static cog_result_t retain_error(cog_cli_worker_host_t *worker,cog_result_t rc)
     }
     return rc;
 }
-static cog_result_t profile_probe(const cog_cli_configuration_t *configuration,
+static cog_result_t profile_probe(cog_cli_configuration_t *configuration,
     const cog_cli_bootstrap_probe_t *probe,bool exact_context)
 {
     const cog_cli_options_t *options=cog_cli_configuration_options(configuration);
@@ -245,6 +245,7 @@ static cog_result_t profile_probe(const cog_cli_configuration_t *configuration,
                 memcmp(context.data,capsule->bytes,capsule->length)!=0)) rc=COG_ERROR_PROTOCOL;
         }
     }
+    if (rc == COG_OK) rc = cli_configuration_probe_directory(configuration, cog_session_working_directory(session));
     cog_session_free(session);cog_store_free(store);return rc;
 }
 static bool same_transport(const cog_net_config_t *a,const cog_net_config_t *b)
