@@ -78,7 +78,10 @@ sequenceDiagram
 ```
 
 The [private wire header](../../libraries/cog-runtime/src/job_control.h)
-specifies the request and reply bytes. The coordinator validates role, actual
+specifies the request and reply bytes. The codec rejects invalid opcodes,
+zero identities, malformed lengths and invalid UTF-8 before returning a
+borrowed reply. The standalone codec fixture checks exact bytes and failed
+decodes. The coordinator validates role, actual
 peer binding, lease, session, primary placement, lane, current observed
 generation and sequence before new admission. QUERY and DETAIL use the
 command lane. CANCEL uses the cancellation lane, including through ordinary

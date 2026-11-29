@@ -27,6 +27,9 @@ typedef enum cog_cli_job_opcode {
     COG_CLI_JOB_APPROVAL_DETAIL = 12 /**< COMMAND lane, key is the published policy nonce. */
 } cog_cli_job_opcode_t;
 
+#define COG_CLI_JOB_REQUEST_BYTES 25U
+#define COG_CLI_JOB_REPLY_PREFIX_BYTES 13U
+
 /** @brief Fixed 25-byte command. Big-endian u8 opcode then u64 observed
  * generation, observed sequence and key. All three integers nonzero. CGL1
  * binds the authenticated controller lease, primary session, runtime and lane;
@@ -57,7 +60,8 @@ cog_result_t cog_cli_job_request_decode(const void *src, size_t bytes,
 
 /** @brief Controller-private payload appended to the fixed 21-byte FINAL
  * COMMAND_RESULT only on successful QUERY or APPROVAL_DETAIL. Encode opcode
- * u8, key u64, text length u32, exact UTF-8 bytes. All integers big-endian.
+ * u8, nonzero key u64, positive text length u32, exact UTF-8 bytes.
+ * All integers big-endian.
  * QUERY text is the bounded canonical status JSON produced by the primary
  * status renderer. DETAIL text is the original validated proposal arguments.
  * The client must match opcode, key, request wire and retained lease before

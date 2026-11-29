@@ -32,6 +32,91 @@ static bool encode_disjoint(const void *view, size_t view_size, const void *text
         cli_wire_disjoint(payload, payload_size, output, capacity) &&
         cli_wire_disjoint(payload, payload_size, required, sizeof(*required));
 }
+
+static bool job_request_valid(const cog_cli_job_request_t *request)
+{
+    return request->opcode >= COG_CLI_JOB_QUERY &&
+        request->opcode <= COG_CLI_JOB_APPROVAL_DETAIL &&
+        request->observed_generation != 0U && request->observed_sequence != 0U &&
+        request->key != 0U;
+}
+
+cog_result_t cog_cli_job_request_encode(const cog_cli_job_request_t *request,
+    void *dst, size_t capacity, size_t *required)
+{
+    if (request == NULL || required == NULL || (dst == NULL && capacity != 0U))
+        return COG_ERROR_NULL_PTR;
+    if (!job_request_valid(request) ||
+        !encode_disjoint(request, sizeof(*request), NULL, 0U, NULL, 0U, dst, capacity, required))
+        return COG_ERROR_INVALID_ARG;
+    *required = COG_CLI_JOB_REQUEST_BYTES;
+    if (capacity < *required) return COG_ERROR_OVERFLOW;
+    cli_wire_writer_t writer = {dst, 0U, true};
+    cli_wire_put(&writer, (uint64_t)request->opcode, 1U);
+    cli_wire_put(&writer, request->observed_generation, 8U);
+    cli_wire_put(&writer, request->observed_sequence, 8U);
+    cli_wire_put(&writer, request->key, 8U);
+    return COG_OK;
+}
+
+cog_result_t cog_cli_job_request_decode(const void *src, size_t bytes,
+    cog_cli_job_request_t *request)
+{
+    if (src == NULL || request == NULL) return COG_ERROR_NULL_PTR;
+    if (!cli_wire_disjoint(src, bytes, request, sizeof(*request))) return COG_ERROR_INVALID_ARG;
+    if (bytes != COG_CLI_JOB_REQUEST_BYTES) return COG_ERROR_PROTOCOL;
+    cli_wire_reader_t reader = {src, bytes, 0U, true};
+    cog_cli_job_request_t decoded;
+    decoded.opcode = (cog_cli_job_opcode_t)cli_wire_get(&reader, 1U);
+    decoded.observed_generation = cli_wire_get(&reader, 8U);
+    decoded.observed_sequence = cli_wire_get(&reader, 8U);
+    decoded.key = cli_wire_get(&reader, 8U);
+    if (!job_request_valid(&decoded)) return COG_ERROR_PROTOCOL;
+    *request = decoded;
+    return COG_OK;
+}
+
+static bool job_reply_valid(const cog_cli_job_reply_t *reply)
+{
+    return (reply->opcode == COG_CLI_JOB_QUERY || reply->opcode == COG_CLI_JOB_APPROVAL_DETAIL) &&
+        reply->key != 0U && reply->bytes != 0U && cli_wire_utf8(reply->text, reply->bytes);
+}
+
+cog_result_t cog_cli_job_reply_encode(const cog_cli_job_reply_t *reply,
+    void *dst, size_t capacity, size_t *required)
+{
+    if (reply == NULL || required == NULL || (dst == NULL && capacity != 0U))
+        return COG_ERROR_NULL_PTR;
+    size_t size = COG_CLI_JOB_REPLY_PREFIX_BYTES;
+    if (reply->bytes > UINT32_MAX || !cli_wire_add(&size, reply->bytes)) return COG_ERROR_LIMIT;
+    if (!job_reply_valid(reply) ||
+        !encode_disjoint(reply, sizeof(*reply), reply->text, reply->bytes, NULL, 0U, dst, capacity, required))
+        return COG_ERROR_INVALID_ARG;
+    *required = size;
+    if (capacity < size) return COG_ERROR_OVERFLOW;
+    cli_wire_writer_t writer = {dst, 0U, true};
+    cli_wire_put(&writer, (uint64_t)reply->opcode, 1U);
+    cli_wire_put(&writer, reply->key, 8U);
+    cli_wire_string(&writer, reply->text, reply->bytes);
+    return COG_OK;
+}
+
+cog_result_t cog_cli_job_reply_decode(const void *src, size_t bytes,
+    cog_cli_job_reply_t *reply)
+{
+    if (src == NULL || reply == NULL) return COG_ERROR_NULL_PTR;
+    if (!cli_wire_disjoint(src, bytes, reply, sizeof(*reply))) return COG_ERROR_INVALID_ARG;
+    cli_wire_reader_t reader = {src, bytes, 0U, true};
+    cog_cli_job_reply_t decoded;
+    decoded.opcode = (cog_cli_job_opcode_t)cli_wire_get(&reader, 1U);
+    decoded.key = cli_wire_get(&reader, 8U);
+    decoded.bytes = (size_t)cli_wire_get(&reader, 4U);
+    decoded.text = (const char *)cli_wire_take(&reader, decoded.bytes);
+    if (!reader.valid || reader.used != bytes || !job_reply_valid(&decoded)) return COG_ERROR_PROTOCOL;
+    *reply = decoded;
+    return COG_OK;
+}
+
 cog_result_t cog_cli_control_encode(const cog_cli_control_message_t *message,
     void *output, size_t capacity, size_t *required)
 {

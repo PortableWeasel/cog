@@ -9,6 +9,7 @@
  */
 #ifndef COG_CLI_CONTROL_H
 #define COG_CLI_CONTROL_H
+#include "job_control.h"
 #include <cog/agent.h>
 #include <cog/orchestrator.h>
 #include "control_receipt.h"

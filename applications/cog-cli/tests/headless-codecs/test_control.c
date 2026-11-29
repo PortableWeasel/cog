@@ -17,9 +17,58 @@ static void command_bad(const void *p, size_t n)
     CHECK(cog_cli_command_decode(p,n,&c,storage,0,&need)==COG_ERROR_PROTOCOL);
     test_unchanged(&c,sizeof(c)); test_unchanged(storage,sizeof(storage)); CHECK(need==999U);
 }
+static void job_control(void)
+{
+    unsigned char bytes[32];
+    size_t required = 0U;
+    const cog_cli_job_request_t request = {
+        COG_CLI_JOB_CANCEL, UINT64_C(0x0123456789abcdef), 2U, 3U};
+    const unsigned char expected[COG_CLI_JOB_REQUEST_BYTES] = {
+        11, 1, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, [16] = 2, [24] = 3};
+    test_fill(bytes, sizeof(bytes));
+    CHECK(cog_cli_job_request_encode(&request, bytes, sizeof(expected) - 1U, &required) == COG_ERROR_OVERFLOW);
+    CHECK(required == sizeof(expected));
+    test_unchanged(bytes, sizeof(bytes));
+    OK(cog_cli_job_request_encode(&request, bytes, sizeof(bytes), &required));
+    CHECK(required == sizeof(expected) && memcmp(bytes, expected, required) == 0);
+    cog_cli_job_request_t decoded;
+    OK(cog_cli_job_request_decode(bytes, required, &decoded));
+    CHECK(decoded.opcode == request.opcode && decoded.observed_generation == request.observed_generation &&
+        decoded.observed_sequence == request.observed_sequence && decoded.key == request.key);
+    test_fill(&decoded, sizeof(decoded));
+    for (size_t length = 0U; length < required; ++length)
+        CHECK(cog_cli_job_request_decode(bytes, length, &decoded) == COG_ERROR_PROTOCOL);
+    CHECK(cog_cli_job_request_decode(bytes, required + 1U, &decoded) == COG_ERROR_PROTOCOL);
+    bytes[24] = 0U;
+    CHECK(cog_cli_job_request_decode(bytes, required, &decoded) == COG_ERROR_PROTOCOL);
+    test_unchanged(&decoded, sizeof(decoded));
+
+    cog_cli_job_reply_t reply = {COG_CLI_JOB_APPROVAL_DETAIL, 7U, "{}", 2U}, borrowed;
+    const unsigned char suffix[] = {12, [8] = 7, [12] = 2, '{', '}'};
+    test_fill(bytes, sizeof(bytes));
+    CHECK(cog_cli_job_reply_encode(&reply, bytes, sizeof(suffix) - 1U, &required) == COG_ERROR_OVERFLOW);
+    CHECK(required == sizeof(suffix));
+    test_unchanged(bytes, sizeof(bytes));
+    OK(cog_cli_job_reply_encode(&reply, bytes, sizeof(bytes), &required));
+    CHECK(required == sizeof(suffix) && memcmp(bytes, suffix, required) == 0);
+    OK(cog_cli_job_reply_decode(bytes, required, &borrowed));
+    CHECK(borrowed.opcode == reply.opcode && borrowed.key == reply.key &&
+        borrowed.bytes == reply.bytes && borrowed.text == (const char *)bytes + COG_CLI_JOB_REPLY_PREFIX_BYTES);
+    test_fill(&borrowed, sizeof(borrowed));
+    for (size_t length = 0U; length < required; ++length)
+        CHECK(cog_cli_job_reply_decode(bytes, length, &borrowed) == COG_ERROR_PROTOCOL);
+    CHECK(cog_cli_job_reply_decode(bytes, required + 1U, &borrowed) == COG_ERROR_PROTOCOL);
+    bytes[13] = 0U;
+    CHECK(cog_cli_job_reply_decode(bytes, required, &borrowed) == COG_ERROR_PROTOCOL);
+    bytes[13] = '{';
+    bytes[0] = COG_CLI_JOB_CANCEL;
+    CHECK(cog_cli_job_reply_decode(bytes, required, &borrowed) == COG_ERROR_PROTOCOL);
+    test_unchanged(&borrowed, sizeof(borrowed));
+}
 int main(int argc, char **argv)
 {
     (void)test_negative_control(argc,argv);
+    job_control();
     static const unsigned char golden[86] = {[0]='C',[1]='G',[2]='L',[3]='1',[4]=2,[5]=1,
         [13]=1,[21]=2,[29]=3,[78]=1,[79]='r',[83]=2,[84]=0,[85]=255};
     static const unsigned char payload[] = {0,255};
