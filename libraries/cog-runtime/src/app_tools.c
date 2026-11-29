@@ -3,6 +3,7 @@
 #include "composition_internal.h"
 #include "runtime_internal.h"
 #include "child_profile.h"
+#include <cog/chat_completions.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -110,20 +111,18 @@ static bool json_append(cog_cli_app_t *app,size_t *used,const char *text,size_t 
     if(*used>=app->tools_json_capacity || bytes>=app->tools_json_capacity-*used)return false;
     memcpy(app->tools_json+*used,text,bytes);*used+=bytes;app->tools_json[*used]='\0';return true;
 }
-static bool json_quote(cog_cli_app_t *app,size_t *used,const char *text) {
-    static const char hex[]="0123456789abcdef";
-    if(text==NULL || !json_append(app,used,"\"",1U))return false;
-    for(const unsigned char *p=(const unsigned char *)text;*p!=0U;p++) {
-        char escaped[6];size_t bytes=1U;escaped[0]=(char)*p;
-        if(*p=='"' || *p=='\\'){escaped[0]='\\';escaped[1]=(char)*p;bytes=2U;}
-        else if(*p<32U){memcpy(escaped,"\\u00",4U);escaped[4]=hex[*p>>4U];escaped[5]=hex[*p&15U];bytes=6U;}
-        if(!json_append(app,used,escaped,bytes))return false;
-    }
-    return json_append(app,used,"\"",1U);
+static cog_result_t append_tool(cog_cli_app_t *app, size_t *used, const cog_tool_t *tool)
+{
+    if (*used > 1U && !json_append(app, used, ",", 1U)) return COG_ERROR_LIMIT;
+    size_t written;
+    cog_result_t rc = cog_chat_completions_render_tool(tool, app->tools_json + *used,
+        app->tools_json_capacity - *used, &written);
+    if (rc == COG_OK) *used += written;
+    return rc;
 }
 cog_result_t cli_runtime_tools_json(cog_cli_app_t *app,
     const cog_tool_t *const *disabled, size_t disabled_count) {
-    size_t used=0U,count=0U;
+    size_t used=0U;
     if(!json_append(app,&used,"[",1U))return COG_ERROR_LIMIT;
     for(size_t i=0U;i<app->runtime_config.tools.binding_count;i++) {
         const cog_prompt_tool_binding_t *b=&app->runtime_config.tools.bindings[i];
@@ -133,16 +132,8 @@ cog_result_t cli_runtime_tools_json(cog_cli_app_t *app,
         for(size_t j=0U;j<cog_runtime_delegation_tools.count;j++)
             if(b->descriptor==&cog_runtime_delegation_tools.tools[j] && ((j==0U && child)||(j!=0U && !child)))role_ok=false;
         if(!role_ok)continue;
-        const cog_tool_t *d=b->descriptor;
-        if(d->input_schema==NULL)return COG_ERROR_UNSUPPORTED;
-        if((count++!=0U && !json_append(app,&used,",",1U)) ||
-            !json_append(app,&used,"{\"type\":\"function\",\"function\":{\"name\":",38U) ||
-            !json_quote(app,&used,d->name))return COG_ERROR_LIMIT;
-        if(d->description!=NULL && (!json_append(app,&used,",\"description\":",15U) ||
-            !json_quote(app,&used,d->description)))return COG_ERROR_LIMIT;
-        if(!json_append(app,&used,",\"parameters\":",14U) ||
-            !json_append(app,&used,d->input_schema,strlen(d->input_schema)) ||
-            !json_append(app,&used,"}}",2U))return COG_ERROR_LIMIT;
+        cog_result_t rc = append_tool(app, &used, b->descriptor);
+        if (rc != COG_OK) return rc;
     }
     if(!json_append(app,&used,"]",1U))return COG_ERROR_LIMIT;
     app->tools_json_len=used;return COG_OK;
@@ -150,22 +141,19 @@ cog_result_t cli_runtime_tools_json(cog_cli_app_t *app,
 cog_result_t cog_cli_tools_json(cog_cli_app_t *app)
 {
     static const cog_tool_table_t *const tables[] = {&cog_workspace_tools, &cog_cli_delegation_tools};
-    size_t used = 0U, count = 0U;
-    app->tools_json[used++] = '[';
+    size_t used = 0U;
     if(app->runtime_resolved)return cli_runtime_tools_json(app,NULL,0U);
+    if (!json_append(app, &used, "[", 1U)) return COG_ERROR_LIMIT;
     for (size_t t = 0U; t < 2U; ++t) for (size_t i = 0U; i < tables[t]->count; ++i) {
         const cog_tool_t *tool = &tables[t]->tools[i]; const cog_tool_table_t *selected = NULL;
         cog_result_t rc = cli_tools_binding(app, tool->name, &selected, NULL);
         if (rc == COG_ERROR_NOT_FOUND) continue;
         if (rc != COG_OK) return rc;
-        int n = snprintf(app->tools_json + used, CLI_SCHEMA_BYTES - used,
-            "%s{\"type\":\"function\",\"function\":{\"name\":\"%s\",\"parameters\":%s}}",
-            count++ == 0U ? "" : ",", tool->name, tool->input_schema);
-        if (n < 0 || (size_t)n >= CLI_SCHEMA_BYTES - used) return COG_ERROR_LIMIT;
-        used += (size_t)n;
+        rc = append_tool(app, &used, tool);
+        if (rc != COG_OK) return rc;
     }
-    if (used + 2U > CLI_SCHEMA_BYTES) return COG_ERROR_LIMIT;
-    app->tools_json[used++] = ']'; app->tools_json[used] = '\0'; app->tools_json_len = used;
+    if (!json_append(app, &used, "]", 1U)) return COG_ERROR_LIMIT;
+    app->tools_json_len = used;
     return COG_OK;
 }
 static cog_result_t notify_saved(cog_cli_app_t *app)

@@ -21,6 +21,15 @@ sequenceDiagram
     CLI->>Provider: cog_provider_send(provider,history_request)
 ```
 
+## Tool declarations across a profile switch
+
+1. The standalone CLI resolves each workspace tool using its active bindings.
+2. The Chat Completions encoder takes each selected descriptor's name, optional description and JSON parameter schema. The prompt compiler uses the same encoder.
+3. The provider requests `read_file`. The CLI dispatches through its binding and records the tool result in the session.
+4. Resume the session with a different compatible model profile. The recorded call and result retain their association and the same workspace tools carry the same declarations.
+
+The wire fixture in `applications/cog-cli/tests/run_chat_completions.py` exercises both profiles.
+
 ## Exact public coverage
 
 Each symbol below is declared in the linked public header. Local application

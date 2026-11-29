@@ -27,6 +27,15 @@ typedef struct cog_chat_completions_config {
  * protocol-specific continuation bytes; ordinary history remains portable.
  */
 extern const cog_provider_vtable_t cog_chat_completions_provider_vtable;
+/** @brief Encode one compiled function tool declaration for Chat Completions.
+ * @param tool Descriptor with a name and a trusted JSON parameter schema.
+ * @param output Caller-owned buffer, including space for a trailing NUL.
+ * @param capacity Output capacity in bytes.
+ * @param written On success, declaration length excluding the trailing NUL.
+ * @return COG_ERROR_LIMIT if the declaration does not fit. Discard output on error.
+ */
+cog_result_t cog_chat_completions_render_tool(const cog_tool_t *tool,
+    char *output, size_t capacity, size_t *written);
 /** @brief Pure system instruction and function tool rendering for this adapter. */
 extern const cog_provider_prompt_template_t cog_chat_completions_prompt_template;
 #ifdef __cplusplus

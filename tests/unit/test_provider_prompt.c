@@ -1,4 +1,5 @@
 /** @file test_provider_prompt.c @brief Prompt ownership, strict codec and failure oracles. */
+#include <cog/chat_completions.h>
 #include <cog/openrouter.h>
 #include <cog/provider_prompt.h>
 #include <assert.h>
@@ -73,6 +74,14 @@ static void retained_and_strict(void)
     assert(out.messages[2].usage.input_tokens==4U && out.messages[2].usage.output_tokens==5U);
     assert(strstr(out.tools_json,"hidden")==NULL);
     assert(strstr(out.tools_json,"quote \\\" and newline\\u000a雪")!=NULL);
+    char declaration[256];
+    size_t written = 0U;
+    assert(cog_chat_completions_render_tool(&tools[0], declaration, sizeof(declaration), &written) == COG_OK);
+    assert(written + 2U == out.tools_json_len && memcmp(declaration, out.tools_json + 1, written) == 0);
+    assert(cog_chat_completions_render_tool(&tools[0], declaration, written + 1U, &written) == COG_OK);
+    assert(declaration[written] == '\0');
+    assert(cog_chat_completions_render_tool(&tools[0], declaration, written, &written) == COG_ERROR_LIMIT);
+    assert(cog_chat_completions_render_tool(&tools[1], declaration, sizeof(declaration), &written) == COG_ERROR_UNSUPPORTED);
     text[0]='X';
     assert(strcmp(out.messages[1].content,"user text")==0);
     unsigned char saved[sizeof(out)];memcpy(saved,&out,sizeof(out));

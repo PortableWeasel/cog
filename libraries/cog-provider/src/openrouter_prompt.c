@@ -23,6 +23,32 @@ static void quoted(prompt_writer_t *w, const char *s)
     }
     literal(w, "\"");
 }
+static void render_tool(prompt_writer_t *writer, const cog_tool_t *tool)
+{
+    literal(writer, "{\"type\":\"function\",\"function\":{\"name\":");
+    quoted(writer, tool->name);
+    if (tool->description != NULL) {
+        literal(writer, ",\"description\":"); quoted(writer, tool->description);
+    }
+    literal(writer, ",\"parameters\":"); literal(writer, tool->input_schema);
+    literal(writer, "}}");
+}
+
+cog_result_t cog_chat_completions_render_tool(const cog_tool_t *tool,
+    char *output, size_t capacity, size_t *written)
+{
+    if (tool == NULL || output == NULL || written == NULL) return COG_ERROR_NULL_PTR;
+    if (tool->name == NULL || tool->name[0] == '\0') return COG_ERROR_INVALID_ARG;
+    if (tool->input_schema == NULL) return COG_ERROR_UNSUPPORTED;
+    prompt_arena_t arena = {.data = (unsigned char *)output, .capacity = capacity};
+    prompt_writer_t writer = {.arena = &arena};
+    render_tool(&writer, tool);
+    emit(&writer, "", 1U);
+    if (arena.error != COG_OK) return arena.error;
+    *written = arena.used - 1U;
+    return COG_OK;
+}
+
 static cog_result_t render(const cog_provider_prompt_input_t *input,
     const cog_provider_prompt_limits_t *limits, void *scratch, size_t scratch_capacity,
     void *storage, size_t capacity, cog_provider_request_t *out)
@@ -67,13 +93,7 @@ static cog_result_t render(const cog_provider_prompt_input_t *input,
             if (input->prompt.tools[i].policy == COG_PROMPT_TOOL_DENY) continue;
             const cog_tool_t *tool = input->prompt.tools[i].descriptor;
             if (emitted++ != 0U) literal(&writer, ",");
-            literal(&writer, "{\"type\":\"function\",\"function\":{\"name\":");
-            quoted(&writer, tool->name);
-            if (tool->description != NULL) {
-                literal(&writer, ",\"description\":"); quoted(&writer, tool->description);
-            }
-            literal(&writer, ",\"parameters\":"); literal(&writer, tool->input_schema);
-            literal(&writer, "}}");
+            render_tool(&writer, tool);
         }
         literal(&writer, "]");
         request.tools_json_len = a.used - start;

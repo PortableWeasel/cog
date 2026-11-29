@@ -86,6 +86,10 @@ with tempfile.TemporaryDirectory() as tmp:
         run("--profile", "local", *common, "--resume", "shared", "--prompt", "Continue")
         assert len(requests) == 5
         first, replay, local, tool_result, continued = (entry[0] for entry in requests)
+        assert first["tools"] == local["tools"]
+        functions = {tool["function"]["name"]: tool["function"] for tool in first["tools"]}
+        assert functions["read_file"]["description"] == "Read bounded text from a workspace file."
+        assert functions["read_file"]["parameters"]["type"] == "object"
         assert first["model"] == "router/model.v1" and first["reasoning"] == {"enabled": False}
         assert local["model"] == "local/model.v1" and local["parallel_tool_calls"] is False
         assert "reasoning" not in local and "max_completion_tokens" in local
