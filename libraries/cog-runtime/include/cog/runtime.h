@@ -418,7 +418,8 @@ cog_result_t cog_runtime_reload(cog_runtime_t *runtime,
  * workspace instructions, active skills, tools and budgets. The endpoint must
  * list the selected model. A model or template change creates a fresh snapshot
  * from the saved source bytes. Uses the ownership, error and activation
- * contract of cog_runtime_reload. */
+ * contract of cog_runtime_reload. A running background job permits preparation;
+ * activation waits for its terminal checkpoint. */
 cog_result_t cog_runtime_select_provider(cog_runtime_t *runtime,
     const cog_runtime_provider_config_t *provider);
 

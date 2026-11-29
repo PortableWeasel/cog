@@ -147,9 +147,10 @@ static cog_result_t current_snapshot(cog_runtime_t *r) {
   if (rc != COG_OK)
     return rc;
   uint64_t selected_id = 0U;
+  const uint64_t binding = r->app->fork_parent
+      ? cog_node_data(r->app->fork_parent)->context_binding_id : state.selected_context_binding_id;
   for (size_t i = 0U; i < state.context_binding_count; i++)
-    if (state.context_bindings[i].binding_id ==
-        state.selected_context_binding_id)
+    if (state.context_bindings[i].binding_id == binding)
       selected_id = state.context_bindings[i].context_id;
   if (!r->snapshots_loaded) {
     cog_instruction_snapshot_t *initial = r->instructions;
@@ -1249,16 +1250,16 @@ cog_runtime_instruction_change_free(cog_runtime_instruction_change_t **owner) {
   *owner = NULL;
   return COG_OK;
 }
-cog_result_t
-cog_runtime_reload(cog_runtime_t *r,
+static cog_result_t
+prepare_provider(cog_runtime_t *r,
                    const cog_runtime_provider_config_t *provider,
-                   const cog_instruction_snapshot_t *instructions) {
+                   const cog_instruction_snapshot_t *instructions, bool allow_running_job) {
   if (r == NULL || provider == NULL || provider->endpoint == NULL ||
       provider->model_id == NULL)
     return COG_ERROR_NULL_PTR;
   if (r->offline || r->shutdown || r->app->recovery)
     return COG_ERROR_INVALID_STATE;
-  if (r->background_id!=0U || r->future_provider != NULL)
+  if ((!allow_running_job && r->background_id!=0U) || r->future_provider != NULL)
     return COG_ERROR_AGAIN;
   if (provider->endpoint->generation <= r->app->configuration_generation)
     return COG_ERROR_INVALID_ARG;
@@ -1398,6 +1399,11 @@ cog_runtime_reload(cog_runtime_t *r,
   r->future_instructions = change;
   return COG_OK;
 }
+cog_result_t cog_runtime_reload(cog_runtime_t *r,
+    const cog_runtime_provider_config_t *provider, const cog_instruction_snapshot_t *instructions) {
+  return prepare_provider(r, provider, instructions, false);
+}
+
 cog_result_t cog_runtime_select_provider(cog_runtime_t *r,
     const cog_runtime_provider_config_t *provider) {
   if (r == NULL || provider == NULL || provider->endpoint == NULL || provider->model_id == NULL)
@@ -1405,7 +1411,7 @@ cog_result_t cog_runtime_select_provider(cog_runtime_t *r,
   const cog_model_t *model = NULL;
   cog_result_t rc = cog_endpoint_model_lookup(provider->endpoint, provider->model_id, &model);
   if (rc != COG_OK) return rc;
-  if (r->instructions == NULL) return cog_runtime_reload(r, provider, NULL);
+  if (r->instructions == NULL) return prepare_provider(r, provider, NULL, true);
 
   const cog_provider_prompt_template_t *templ = provider->prompt_template;
   if (templ == NULL || templ->id == NULL) return COG_ERROR_UNSUPPORTED;
@@ -1415,7 +1421,7 @@ cog_result_t cog_runtime_select_provider(cog_runtime_t *r,
   if (manifest.provider_connection != NULL && provider->endpoint->name != NULL &&
       strcmp(manifest.provider_connection, provider->endpoint->name) == 0 &&
       strcmp(manifest.model_id, model->id) == 0 && strcmp(manifest.template_id, templ->id) == 0 &&
-      manifest.template_revision == templ->revision) return cog_runtime_reload(r, provider, NULL);
+      manifest.template_revision == templ->revision) return prepare_provider(r, provider, NULL, true);
   if (r->snapshot_high_water == UINT64_MAX) return COG_ERROR_LIMIT;
   if (provider->endpoint->name == NULL) return COG_ERROR_INVALID_ARG;
   manifest.provider_connection = provider->endpoint->name;
@@ -1426,7 +1432,7 @@ cog_result_t cog_runtime_select_provider(cog_runtime_t *r,
   cog_instruction_snapshot_t *updated = NULL;
   rc = cog_instruction_snapshot_restore(&updated, &r->config.instruction_limits, &manifest,
       COG_INSTRUCTION_EXECUTE, r->bindings, r->config.tools.binding_count, NULL);
-  if (rc == COG_OK) rc = cog_runtime_reload(r, provider, updated);
+  if (rc == COG_OK) rc = prepare_provider(r, provider, updated, true);
   cog_instruction_snapshot_free(updated);
   return rc;
 }
