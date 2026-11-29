@@ -41,7 +41,7 @@ static const struct field fields[] = {
 
 static bool name_ok(const char *s, size_t n)
 {
-    if (!n || n > 64U) return false;
+    if (!n || n >= COG_SETTINGS_NAME_CAPACITY) return false;
     for (size_t i = 0; i < n; ++i) {
         char c = s[i];
         if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
@@ -596,6 +596,9 @@ static cog_result_t resolve_profile(cog_config_txn_t *txn, const char *name,
     rc = record_value(txn, "providers", provider, "base-url", &url);
     if (rc != COG_OK) return rc;
     if (!cog_settings_contract_url_valid(contract, url)) return COG_ERROR_INVALID_ARG;
+    memcpy(profile->profile_name, name, strlen(name) + 1U);
+    memcpy(profile->provider_name, provider, strlen(provider) + 1U);
+    memcpy(profile->api_name, api, strlen(api) + 1U);
     memcpy(profile->contract, contract, strlen(contract) + 1U);
     memcpy(profile->base_url, url, strlen(url) + 1U);
     rc = record_value(txn, "profiles", name, "model", &model);
@@ -634,7 +637,7 @@ cog_result_t cog_settings_resolve_agent(const char *directory, const char *name,
     cog_config_tree_t *tree = NULL;
     cog_config_txn_t *txn = NULL;
     const char *source;
-    char preferred[65];
+    char preferred[COG_SETTINGS_NAME_CAPACITY];
     cog_result_t rc = cog_settings_load_committed(directory, &tree);
     if (rc == COG_OK) rc = cog_config_begin(tree, &txn);
     if (rc == COG_OK) rc = record_value(txn, "agents", name, "instructions", &source);

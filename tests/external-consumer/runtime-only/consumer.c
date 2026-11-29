@@ -138,12 +138,14 @@ static void check_settings_snapshot(const char *directory, const cog_settings_ag
         .workspace_root_id = "workspace", .scope = "", .agent_name = "reviewer",
         .model_id = agent->profile.model, .template_id = "chat", .template_revision = 1U,
         .max_context_bytes = 8192U, .max_output_tokens = 100U, .max_tool_rounds = 4U,
-        .bindings = tools, .binding_count = sizeof(tools) / sizeof(tools[0])};
+        .bindings = tools, .binding_count = sizeof(tools) / sizeof(tools[0]),
+        .provider_connection = agent->profile.provider_name};
     cog_instruction_snapshot_t *snapshot = NULL;
     CHECK(cog_runtime_settings_snapshot_new(&snapshot, &sources, &limits, &selection) == COG_OK);
     cog_instruction_manifest_t manifest;
     CHECK(cog_instruction_snapshot_view(snapshot, &manifest) == COG_OK);
     CHECK(manifest.catalog_generation == 5U && strcmp(manifest.agent_name, "reviewer") == 0);
+    CHECK(strcmp(manifest.provider_connection, "local") == 0);
     CHECK(manifest.source_count == 2U && manifest.fragment_count == 3U);
     CHECK(strcmp(manifest.fragments[0].text, "Operator policy.\n") == 0);
     CHECK(strcmp(manifest.fragments[1].text, "Review the input.\n") == 0);
@@ -161,6 +163,8 @@ static void check_settings(const char *directory)
 {
     cog_settings_profile_t profile = {0};
     CHECK(cog_settings_resolve_profile(directory, NULL, NULL, &profile) == COG_OK);
+    CHECK(strcmp(profile.profile_name, "dev") == 0);
+    CHECK(strcmp(profile.provider_name, "local") == 0 && strcmp(profile.api_name, "local") == 0);
     CHECK(strcmp(profile.contract, "openai.chat-completions") == 0);
     CHECK(strcmp(profile.base_url, "http://127.0.0.1:8080/v1") == 0);
     CHECK(strcmp(profile.credential_ref, "env:COG_FIXTURE_SECRET") == 0);

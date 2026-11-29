@@ -35,6 +35,8 @@ cog_result_t cog_settings_load_committed(const char *directory, cog_config_tree_
 
 /** Maximum bytes (including NUL) in one resolved settings value. */
 #define COG_SETTINGS_VALUE_CAPACITY 4096U
+/** Maximum bytes (including NUL) in one named settings record identifier. */
+#define COG_SETTINGS_NAME_CAPACITY 65U
 
 /** @brief Owned-by-value selection from a single committed settings revision.
  * Empty optional fields are absent. Instruction and CA paths retain their
@@ -42,6 +44,9 @@ cog_result_t cog_settings_load_committed(const char *directory, cog_config_tree_
  * Only the credential reference is copied.
  */
 typedef struct cog_settings_profile {
+    char profile_name[COG_SETTINGS_NAME_CAPACITY];
+    char provider_name[COG_SETTINGS_NAME_CAPACITY];
+    char api_name[COG_SETTINGS_NAME_CAPACITY];
     char contract[COG_SETTINGS_VALUE_CAPACITY];
     char model[COG_SETTINGS_VALUE_CAPACITY];
     char base_url[COG_SETTINGS_VALUE_CAPACITY];
