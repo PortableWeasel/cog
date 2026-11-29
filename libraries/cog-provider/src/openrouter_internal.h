@@ -7,6 +7,7 @@
 #define COG_OPENROUTER_INTERNAL_H
 #include "provider_prefix.h"
 #include <yyjson.h>
+#include <cog/chat_completions.h>
 #include <cog/openrouter.h>
 #include <cog/provider.h>
 typedef struct or_tool
@@ -30,6 +31,8 @@ typedef struct or_provider
     yyjson_alc parser, writer;
     yyjson_mut_doc *opaque_doc;
     yyjson_mut_val *details;
+    const char *reasoning_field;
+    bool standard, parallel_set, parallel;
     bool opaque_present, active, terminal, item_ready, done, skip_lf, stream;
     bool finish_seen, clock_seen, accepted, finalizing, used_receive, used_next;
     uint64_t now, sequence;

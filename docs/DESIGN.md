@@ -799,9 +799,14 @@ OpenRouter connections require HTTPS. Runtime adapter availability is checked
 separately from the saved settings schema.
 
 The settings examples each select one profile. To combine their records into
-one file, keep a single `profiles.selected` entry. The OpenRouter wire adapter
-exists today. The other examples specify the initial contracts for adapters
-that need implementation.
+one file, keep a single `profiles.selected` entry. OpenRouter and OpenAI Chat
+Completions have compiled adapters. The Responses and Messages examples specify
+proposed adapters. Chat Completions renders canonical session messages on each
+request. Tool calls and results retain their IDs across compatible adapters.
+Namespaced reasoning bytes remain attached to their original assistant turn.
+Preflight rejects an unsupported continuation before sending it to a different
+protocol. A standalone CLI can resolve a committed connection and model with
+`--profile NAME`, including when resuming an instruction-free session.
 
 | Cog contract and example | Wire behavior |
 |---|---|
@@ -827,7 +832,9 @@ fail at edit time; commit checks required fields and named references.
 The editor also supports provider-local model aliases (`id` and an optional
 `defaults` reference), a `parallel-tool-calls` model default or per-offering
 override, and agent instruction sources and ordered, space-separated profile
-names. Runtime consumption of these records is a separate integration step.
+names. Standalone profile selection uses connection, catalog and parallel-tool-call
+settings. Agent selection and loading profile-owned system prompts are separate
+runtime integration steps.
 The noninteractive commands are documented in the
 [CLI configuration reference](../applications/cog-cli/CONFIGURATION.md#offline-settings-commands).
 

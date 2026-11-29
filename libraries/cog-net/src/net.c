@@ -435,11 +435,12 @@ static bool valid_method(const char *s)
         if (!isalnum((unsigned char)*s) && strchr(extra, *s) == NULL) return false;
     return true;
 }
-static bool valid_url(const char *s)
+static bool valid_url(const char *s, bool allow_http)
 {
     const char *p;
-    if (strncmp(s, "https://", 8U) != 0) return false;
-    p = s + 8;
+    if (strncmp(s, "https://", 8U) == 0) p = s + 8;
+    else if (allow_http && strncmp(s, "http://", 7U) == 0) p = s + 7;
+    else return false;
     if (*p == '\0' || *p == '/' || *p == '?' || *p == '#') return false;
     while (*p != '\0' && *p != '/' && *p != '?' && *p != '#') {
         if (*p == '@' || isspace((unsigned char)*p) || (unsigned char)*p < 32U) return false;
@@ -471,7 +472,7 @@ static bool valid_headers(const char *s)
     return true;
 }
 #define SETOPT(r, option, value) do { if (curl_easy_setopt((r)->easy, (option), (value)) != CURLE_OK) goto setup_failed; } while (0)
-cog_result_t cog_net_request(cog_net_ctx_t *ctx, const char *method, const char *url,
+static cog_result_t request(bool allow_http, cog_net_ctx_t *ctx, const char *method, const char *url,
                              const char *headers, const char *body, size_t body_len,
                              cog_request_id_t *out_id)
 {
@@ -481,7 +482,7 @@ cog_result_t cog_net_request(cog_net_ctx_t *ctx, const char *method, const char 
     char *m, *u, *h, *b, *line;
     if (ctx == NULL || method == NULL || url == NULL || out_id == NULL ||
         (body == NULL && body_len != 0U)) return COG_ERROR_NULL_PTR;
-    if (!valid_method(method) || !valid_url(url) || !valid_headers(headers) ||
+    if (!valid_method(method) || !valid_url(url, allow_http) || !valid_headers(headers) ||
         (body != NULL && body_len == 0U) || body_len > (size_t)INT64_MAX) return COG_ERROR_INVALID_ARG;
     for (i = 0U; i < ctx->max_connections; ++i) if (ctx->requests[i].id == 0U) { r = &ctx->requests[i]; break; }
     if (r == NULL) return COG_ERROR_OVERFLOW;
@@ -533,7 +534,7 @@ cog_result_t cog_net_request(cog_net_ctx_t *ctx, const char *method, const char 
     SETOPT(r, CURLOPT_SSL_VERIFYPEER, 1L);
     SETOPT(r, CURLOPT_SSL_VERIFYHOST, 2L);
     SETOPT(r, CURLOPT_NOSIGNAL, 1L);
-    SETOPT(r, CURLOPT_PROTOCOLS_STR, "https");
+    SETOPT(r, CURLOPT_PROTOCOLS_STR, allow_http ? "http,https" : "https");
     SETOPT(r, CURLOPT_CONNECTTIMEOUT_MS, (long)ctx->connect_ms);
     if (ctx->http_inspector != NULL) {
         SETOPT(r, CURLOPT_DEBUGFUNCTION, inspect_transfer);
@@ -560,6 +561,19 @@ setup_failed:
     r->easy = NULL;
     curl_slist_free_all(r->request_headers); r->request_headers = NULL;
     return COG_ERROR_NOMEM;
+}
+
+cog_result_t cog_net_request(cog_net_ctx_t *ctx, const char *method, const char *url,
+                             const char *headers, const char *body, size_t body_len,
+                             cog_request_id_t *out_id)
+{
+    return request(false, ctx, method, url, headers, body, body_len, out_id);
+}
+cog_result_t cog_net_request_http_or_https(cog_net_ctx_t *ctx, const char *method, const char *url,
+                             const char *headers, const char *body, size_t body_len,
+                             cog_request_id_t *out_id)
+{
+    return request(true, ctx, method, url, headers, body, body_len, out_id);
 }
 
 cog_result_t cog_net_cancel(cog_net_ctx_t *ctx, cog_request_id_t id)

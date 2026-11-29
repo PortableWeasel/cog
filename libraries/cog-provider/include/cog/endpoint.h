@@ -88,7 +88,7 @@ typedef struct cog_endpoint {
     const cog_provider_vtable_t *vtable; /**< Provider implementation. */
     const cog_model_table_t *models;     /**< Models served by this endpoint. */
     const void *implementation_config; /**< Vtable-specific immutable config;
-       real adapter requires cog_openrouter_config_t. Borrowed until disconnect. */
+       use the config type declared by the selected adapter. Borrowed until disconnect. */
     uint64_t generation; /**< Application generation identity, never reused live. */
 } cog_endpoint_t;
 

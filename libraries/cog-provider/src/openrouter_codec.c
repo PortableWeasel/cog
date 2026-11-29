@@ -214,12 +214,13 @@ cog_result_t or_encode(or_provider *p, const cog_provider_request_t *r,
     if (!add(d, root, "model", str(d, r->model_id, strlen(r->model_id))) ||
         !add(d, root, "messages", messages) ||
         !add(d, root, "stream", yyjson_mut_bool(d, r->stream)) ||
-        !add(d, root, "max_tokens", yyjson_mut_uint(d, r->max_tokens)))
+        !add(d, root, p->standard ? "max_completion_tokens" : "max_tokens", yyjson_mut_uint(d, r->max_tokens)))
         goto end;
-    yyjson_mut_val *reasoning = yyjson_mut_obj(d);
-    if (!add(d, reasoning, "enabled", yyjson_mut_false(d)) ||
-        !add(d, root, "reasoning", reasoning))
-        goto end;
+    if (!p->standard) {
+        yyjson_mut_val *reasoning = yyjson_mut_obj(d);
+        if (!add(d, reasoning, "enabled", yyjson_mut_false(d)) ||
+            !add(d, root, "reasoning", reasoning)) goto end;
+    }
     if (r->temperature != 0.0f &&
         !add(d, root, "temperature",
              yyjson_mut_real(d, (double)r->temperature)))
@@ -235,6 +236,7 @@ cog_result_t or_encode(or_provider *p, const cog_provider_request_t *r,
     }
     if (r->tools_json != NULL)
     {
+        if (p->parallel_set && !add(d, root, "parallel_tool_calls", yyjson_mut_bool(d, p->parallel))) goto end;
         yyjson_mut_val *tools = NULL;
         rc = json_copy(p, d, r->tools_json, r->tools_json_len, false, &tools);
         if (rc != COG_OK)
@@ -255,9 +257,11 @@ cog_result_t or_encode(or_provider *p, const cog_provider_request_t *r,
             rc = COG_ERROR_INVALID_ARG;
             goto end;
         }
+        const char *role = p->standard && m->role == COG_MESSAGE_ROLE_SYSTEM
+                         ? "developer" : roles[m->role];
         yyjson_mut_val *msg = yyjson_mut_obj(d);
         if (!yyjson_mut_arr_append(messages, msg) ||
-            !add(d, msg, "role", yyjson_mut_str(d, roles[m->role])) ||
+            !add(d, msg, "role", yyjson_mut_str(d, role)) ||
             !add(d, msg, "content", str(d, m->content, m->content_len)))
             goto end;
         if (m->name != NULL &&
@@ -301,6 +305,20 @@ cog_result_t or_encode(or_provider *p, const cog_provider_request_t *r,
         for (size_t j = 0; j < m->opaque_count; ++j)
         {
             const cog_message_opaque_t *o = &m->opaque[j];
+            if (p->standard) {
+                if (strcmp(o->namespace_id, "openai.chat-completions") ||
+                    (strcmp(o->format, "reasoning") && strcmp(o->format, "reasoning_content"))) {
+                    rc = COG_ERROR_UNSUPPORTED;
+                    goto end;
+                }
+                if (o->size >= p->config.limits.max_opaque_bytes) { rc = COG_ERROR_LIMIT; goto end; }
+                if (!o->size || memchr(o->data, 0, o->size)) {
+                    rc = COG_ERROR_PROTOCOL;
+                    goto end;
+                }
+                if (!add(d, msg, o->format, str(d, (const char *)o->data, o->size))) goto end;
+                continue;
+            }
             if (strcmp(o->namespace_id, "openrouter.chat-completions") != 0 ||
                 strcmp(o->format, "json-v1") != 0)
             {
@@ -564,7 +582,33 @@ cog_result_t or_decode(or_provider *p, const char *s, size_t n)
             goto end;
         /* Unknown explicit continuation/signature channels are not discarded.
          */
-        if (yyjson_obj_get(delta, "reasoning") != NULL ||
+        if (p->standard) {
+            /* A text-only canonical message cannot carry a typed refusal or
+             * legacy function_call without changing its meaning. */
+            yyjson_val *refusal = yyjson_obj_get(delta, "refusal");
+            yyjson_val *legacy = yyjson_obj_get(delta, "function_call");
+            if ((refusal && !yyjson_is_null(refusal) && !yyjson_equals_str(refusal, "")) ||
+                (legacy && !yyjson_is_null(legacy))) {
+                rc = COG_ERROR_UNSUPPORTED;
+                goto end;
+            }
+            if ((opaque && !yyjson_is_null(opaque)) || yyjson_obj_get(delta, "signature")) {
+                rc = COG_ERROR_UNSUPPORTED;
+                goto end;
+            }
+            opaque = NULL;
+            static const char *const keys[] = {"reasoning", "reasoning_content"};
+            for (size_t k = 0; k < 2U; ++k) {
+                yyjson_val *part = yyjson_obj_get(delta, keys[k]);
+                if (!part || yyjson_is_null(part)) continue;
+                if (p->finish_seen || (p->reasoning_field && strcmp(p->reasoning_field, keys[k]))) goto end;
+                rc = append_value(part, p->opaque_bytes, &p->opaque_len, p->config.limits.max_opaque_bytes);
+                if (rc != COG_OK) goto end;
+                rc = COG_ERROR_PROTOCOL;
+                p->reasoning_field = keys[k];
+                p->opaque_present = p->opaque_len != 0U;
+            }
+        } else if (yyjson_obj_get(delta, "reasoning") != NULL ||
             yyjson_obj_get(delta, "signature") != NULL ||
             yyjson_obj_get(delta, "reasoning_content") != NULL)
         {
@@ -693,7 +737,7 @@ cog_result_t or_eof(or_provider *p)
     }
     if ((seen != 0U) != (p->finish == COG_FINISH_REASON_TOOL_CALLS))
         return COG_ERROR_PROTOCOL;
-    if (p->opaque_present)
+    if (p->opaque_present && !p->standard)
     {
         size_t n = 0U;
         char *s =
@@ -760,7 +804,8 @@ cog_result_t or_expand(or_provider *p)
         {
             item.kind = COG_PROVIDER_DELTA_OPAQUE;
             item.opaque = (cog_message_opaque_t){
-                "openrouter.chat-completions", "json-v1",
+                p->standard ? "openai.chat-completions" : "openrouter.chat-completions",
+                p->standard ? p->reasoning_field : "json-v1",
                 (const unsigned char *)p->opaque_bytes, p->opaque_len};
             return or_emit(p, &item);
         }

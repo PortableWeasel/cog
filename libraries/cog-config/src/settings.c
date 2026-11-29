@@ -509,6 +509,27 @@ static const struct api_scheme_policy *policy_for(const char *contract)
         if (!strcmp(api_policies[i].contract, contract)) return &api_policies[i];
     return NULL;
 }
+bool cog_settings_contract_url_valid(const char *contract, const char *url)
+{
+    const struct api_scheme_policy *policy = contract ? policy_for(contract) : NULL;
+    return policy && base_url_valid(url, policy->allow_http);
+}
+cog_result_t cog_settings_load_committed(const char *directory, cog_config_tree_t **out)
+{
+    if (!out) return COG_ERROR_NULL_PTR;
+    *out = NULL;
+    if (!directory) return COG_ERROR_NULL_PTR;
+    cog_settings_t snapshot = {.dir = open(directory, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC)};
+    if (snapshot.dir < 0) return errno == ENOENT ? COG_ERROR_NOT_FOUND : COG_ERROR_IO;
+    cog_result_t rc = cog_config_tree_new(&snapshot.tree);
+    if (rc == COG_OK) rc = cog_config_begin(snapshot.tree, &snapshot.running);
+    if (rc == COG_OK) rc = read_file(&snapshot, "settings.conf", false);
+    if (rc == COG_OK) rc = cog_config_commit(snapshot.running);
+    close(snapshot.dir);
+    if (rc == COG_OK) *out = snapshot.tree;
+    else cog_config_tree_free(snapshot.tree);
+    return rc;
+}
 static cog_result_t validate_provider_url(cog_settings_t *s, const char *path, const char *url)
 {
     const char *api, *contract;

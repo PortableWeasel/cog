@@ -106,3 +106,14 @@ success/error/success alternation to verify two-lane ownership.
 Integration must use the same prepared input for send, restored-tool preflight,
 reload and staged handoff. No compiler test alone proves runtime publication or
 execution eligibility; those belong to runtime/store scenarios.
+
+## OpenAI Chat Completions
+
+The public [Chat Completions adapter](../include/cog/chat_completions.h)
+uses the same bounded parser, tool assembly, usage tracking and SSE lifecycle
+as the OpenRouter adapter. Its wire encoder emits developer instructions and
+`max_completion_tokens`. It omits OpenRouter routing and reasoning controls.
+The model offering can set `parallel_tool_calls` on requests containing tools.
+Each send walks caller-owned canonical messages. Text and matched tool history
+can be replayed across the two adapters without changing the stored nodes.
+Unsupported required continuation formats fail preflight before transmission.

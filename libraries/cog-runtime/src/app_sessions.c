@@ -292,12 +292,11 @@ cog_result_t cog_cli_sessions_prepare(cog_cli_app_t *app)
             assistant_id = entry->assistant_node_id;
         }
     }
-    if (assistant_id == 0U) return COG_OK;
+    bool pending = assistant_id != 0U;
+    if (!pending && (app->opts.session_action != COG_CLI_SESSION_RESUME ||
+        app->opts.backend != COG_CLI_BACKEND_REAL || app->continuation_required ||
+        cog_session_active(app->session) == NULL)) return COG_OK;
     if (app->opts.session_action != COG_CLI_SESSION_RESUME) return COG_ERROR_INVALID_STATE;
-    cog_session_node_t *assistant = cog_cli_session_node(app, assistant_id);
-    if (assistant == NULL) return COG_ERROR_PROTOCOL;
-    const cog_message_t *message = cog_node_data(assistant)->message;
-    if (message->tool_call_count == 0U || message->tool_call_count > CLI_CALLS) return COG_ERROR_LIMIT;
     size_t count = 0U;
     for (cog_session_node_t *node = cog_session_active(app->session); node != NULL; node = cog_node_parent(node))
         if (++count > CLI_NODES) return COG_ERROR_LIMIT;
@@ -311,9 +310,15 @@ cog_result_t cog_cli_sessions_prepare(cog_cli_app_t *app)
         .max_tokens = app->opts.max_output_tokens, .configuration_generation = app->configuration_generation};
     if (app->workspace != NULL) { request.tools_json = app->tools_json; request.tools_json_len = app->tools_json_len; }
     rc=cli_runtime_compile(app,&request);
-    if(rc==COG_OK)rc = cog_provider_preflight(app->provider, &request, COG_PROVIDER_PREFLIGHT_PENDING_TOOLS);
+    if (rc == COG_OK) rc = cog_provider_preflight(app->provider, &request,
+        pending ? COG_PROVIDER_PREFLIGHT_PENDING_TOOLS : COG_PROVIDER_PREFLIGHT_COMPLETE);
     rc = cog_cli_observation_check(app, rc);
     if (rc != COG_OK) return rc;
+    if (!pending) return COG_OK;
+    cog_session_node_t *assistant = cog_cli_session_node(app, assistant_id);
+    if (assistant == NULL) return COG_ERROR_PROTOCOL;
+    const cog_message_t *message = cog_node_data(assistant)->message;
+    if (message->tool_call_count == 0U || message->tool_call_count > CLI_CALLS) return COG_ERROR_LIMIT;
     for (size_t i = 0U; i < message->tool_call_count; i++) {
         const cog_message_tool_call_t *source = &message->tool_calls[i];
         cli_call_t *call = &app->calls[i];

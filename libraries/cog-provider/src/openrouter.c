@@ -79,11 +79,13 @@ static cog_result_t disconnect(cog_provider_t *base)
     free(p);
     return COG_OK;
 }
-static bool valid_base_url(const char *url)
+static bool valid_base_url(const char *url, bool standard)
 {
-    if (strncmp(url, "https://", 8U) != 0)
-        return false;
-    const char *host = url + 8U, *end = host;
+    const char *host;
+    if (strncmp(url, "https://", 8U) == 0) host = url + 8U;
+    else if (standard && strncmp(url, "http://", 7U) == 0) host = url + 7U;
+    else return false;
+    const char *end = host;
     while (*end != '\0' && *end != '/')
     {
         unsigned char c = (unsigned char)*end;
@@ -145,7 +147,7 @@ static bool valid_base_url(const char *url)
             return false;
     return true;
 }
-static cog_result_t or_connect(const cog_endpoint_t *e, cog_provider_t **out)
+static cog_result_t chat_connect(const cog_endpoint_t *e, cog_provider_t **out, bool standard)
 {
     if (out == NULL)
         return COG_ERROR_NULL_PTR;
@@ -155,10 +157,14 @@ static cog_result_t or_connect(const cog_endpoint_t *e, cog_provider_t **out)
     if (e->implementation_config == NULL || e->base_url == NULL ||
         e->api_key == NULL || e->api_key[0] == '\0')
         return COG_ERROR_INVALID_ARG;
-    if (!valid_base_url(e->base_url) || strchr(e->api_key, '\r') != NULL ||
+    if (!valid_base_url(e->base_url, standard) || strchr(e->api_key, '\r') != NULL ||
         strchr(e->api_key, '\n') != NULL)
         return COG_ERROR_INVALID_ARG;
-    const cog_openrouter_config_t *cfg = e->implementation_config;
+    const cog_chat_completions_config_t *chat = standard ? e->implementation_config : NULL;
+    const cog_openrouter_config_t transport = chat
+        ? (cog_openrouter_config_t){.net=chat->net, .limits=chat->limits, .service_quantum=chat->service_quantum}
+        : *(const cog_openrouter_config_t *)e->implementation_config;
+    const cog_openrouter_config_t *cfg = &transport;
     const cog_provider_limits_t *l = &cfg->limits;
     if (cfg->net == NULL)
         return COG_ERROR_INVALID_ARG;
@@ -187,7 +193,12 @@ static cog_result_t or_connect(const cog_endpoint_t *e, cog_provider_t **out)
     or_provider *p = calloc(1U, sizeof(*p));
     if (p == NULL)
         return COG_ERROR_NOMEM;
-    p->base.vtable = &cog_openrouter_provider_vtable;
+    p->standard = standard;
+    if (chat) {
+        p->parallel_set = chat->parallel_tool_calls_set;
+        p->parallel = chat->parallel_tool_calls;
+    }
+    p->base.vtable = standard ? &cog_chat_completions_provider_vtable : &cog_openrouter_provider_vtable;
     p->endpoint = e;
     p->config = *cfg;
     p->request = calloc(l->request_bytes, 1U);
@@ -330,7 +341,7 @@ static cog_result_t send_request(cog_provider_t *base,
     memcpy(p->headers, prefix, sizeof(prefix) - 1U);
     memcpy(p->headers + sizeof(prefix) - 1U, p->endpoint->api_key, kn);
     memcpy(p->headers + sizeof(prefix) - 1U + kn, suffix, sizeof(suffix));
-    rc = cog_net_request(p->config.net, "POST", p->url, p->headers, p->request,
+    rc = (p->standard ? cog_net_request_http_or_https : cog_net_request)(p->config.net, "POST", p->url, p->headers, p->request,
                          len, &p->request_id);
     wipe(p->headers, p->config.limits.request_bytes);
     if (rc != COG_OK)
@@ -343,6 +354,7 @@ static cog_result_t send_request(cog_provider_t *base,
     p->finish_seen = false;
     p->accepted = false;
     p->finalizing = false;
+    p->reasoning_field = NULL;
     p->opaque_present = false;
     p->usage_present = false;
     p->usage_final = false;
@@ -724,6 +736,17 @@ static cog_result_t error(const cog_provider_t *base, cog_provider_error_t *out)
     *out = p->error;
     return COG_OK;
 }
+static cog_result_t or_connect(const cog_endpoint_t *e, cog_provider_t **out)
+{
+    return chat_connect(e, out, false);
+}
+static cog_result_t openai_connect(const cog_endpoint_t *e, cog_provider_t **out)
+{
+    return chat_connect(e, out, true);
+}
+const cog_provider_vtable_t cog_chat_completions_provider_vtable = {
+    openai_connect, disconnect, send_request, receive,
+    poll_provider, cancel, next, error, preflight};
 const cog_provider_vtable_t cog_openrouter_provider_vtable = {
     or_connect,    disconnect, send_request, receive,
     poll_provider, cancel,     next,         error, preflight};

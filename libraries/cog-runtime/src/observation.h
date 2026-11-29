@@ -12,7 +12,7 @@ typedef struct cog_cli_observer cog_cli_observer_t;
 typedef struct cog_cli_observation_scope {
     uint64_t request, configuration_generation; /**< App observation identity, not core event serial. */
     uint32_t attempt; /**< Zero-based application retry count. */
-    bool retry, mock, session_available, model_available;
+    bool retry, mock, chat_completions, session_available, model_available;
     char session[CLI_OBSERVATION_LABEL_BYTES], model[CLI_OBSERVATION_LABEL_BYTES];
 } cog_cli_observation_scope_t;
 

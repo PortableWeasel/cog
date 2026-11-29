@@ -6,6 +6,7 @@
 #include <limits.h>
 #include "options_internal.h"
 #include <cog/settings.h>
+#include <cog/chat_completions.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <fcntl.h>
@@ -29,7 +30,11 @@ struct cog_cli_configuration {
     cog_endpoint_t endpoint;
     cog_model_t model;
     cog_model_table_t models;
-    cog_openrouter_config_t adapter;
+    union {
+        cog_openrouter_config_t router;
+        cog_chat_completions_config_t chat;
+    } adapter;
+    uint32_t file_fields;
     uint64_t generation;
     bool bound, endpoint_present, host_finished;
     configuration_origin_t origin;
@@ -130,6 +135,7 @@ static cog_result_t file_options(cog_cli_configuration_t *c, const char *path)
             if (j == cog_cli_field_count)
                 return COG_ERROR_INVALID_ARG;
         }
+    c->file_fields = seen;
     return COG_OK;
 }
 static cog_result_t overlay(cog_cli_options_t *o, const cog_cli_options_t *input)
@@ -186,6 +192,15 @@ static bool token(const char *s)
         if (*p <= 32U || *p == 127U)
             return false;
     return true;
+}
+static bool is_chat_endpoint(const char *name)
+{
+    return name && strcmp(name, "openai.chat-completions") == 0;
+}
+static bool endpoint_url_valid(const char *name, const char *url)
+{
+    return is_chat_endpoint(name) ? cog_settings_contract_url_valid(name, url)
+                                  : cog_settings_base_url_valid(url);
 }
 static bool metadata_action(cog_cli_session_action_t action)
 {
@@ -257,7 +272,7 @@ static cog_result_t validate(cog_cli_configuration_t *c)
         if (o->endpoint_name != NULL &&
             (!token(o->endpoint_name) || !cog_cli_utf8_valid(o->endpoint_name)))
             return COG_ERROR_INVALID_ARG;
-        if (o->base_url != NULL && !cog_settings_base_url_valid(o->base_url))
+        if (o->base_url != NULL && !endpoint_url_valid(o->endpoint_name, o->base_url))
             return COG_ERROR_INVALID_ARG;
         if (o->credential_ref != NULL && strncmp(o->credential_ref, "env:", 4U) == 0 &&
             !environment_name_valid(o->credential_ref + 4))
@@ -273,9 +288,9 @@ static cog_result_t validate(cog_cli_configuration_t *c)
         } else {
             if (o->model_id == NULL)
                 return COG_ERROR_NOT_FOUND;
-            if (strcmp(o->endpoint_name, "openrouter") != 0)
+            if (strcmp(o->endpoint_name, "openrouter") != 0 && !is_chat_endpoint(o->endpoint_name))
                 return COG_ERROR_NOT_FOUND;
-            if (!cog_settings_base_url_valid(o->base_url))
+            if (!endpoint_url_valid(o->endpoint_name, o->base_url))
                 return COG_ERROR_INVALID_ARG;
         }
         if (!token(o->model_id) || !cog_cli_utf8_valid(o->model_id) ||
@@ -449,6 +464,15 @@ cog_result_t cog_cli_configuration_new(cog_cli_configuration_t **out,
     if ((input->explicit_options & COG_CLI_OPT_ENDPOINT) != 0U ||
         getenv("COG_ENDPOINT") != NULL)
         c->endpoint_present = true;
+    if (is_chat_endpoint(c->options.endpoint_name)) {
+        uint32_t supplied = input->explicit_options | c->file_fields;
+        if (!(supplied & COG_CLI_OPT_BASE_URL) && !getenv("COG_BASE_URL"))
+            c->options.base_url = "https://api.openai.com/v1";
+        if (!(supplied & COG_CLI_OPT_CREDENTIAL) && !getenv("COG_CREDENTIAL_REF")) {
+            c->options.credential_ref = c->options.base_url && !strcmp(c->options.base_url, "https://api.openai.com/v1")
+                                        ? "env:OPENAI_API_KEY" : NULL;
+        }
+    }
     c->options.prompt = input->prompt;
     c->options.session_id = input->session_id;
     c->options.session_action = input->session_action;
@@ -467,6 +491,8 @@ cog_result_t cog_cli_configuration_new(cog_cli_configuration_t **out,
     c->options.mock_delta_count = input->mock_delta_count;
     c->options.interactive = input->interactive;
     c->options.verbose = input->verbose;
+    c->options.parallel_tool_calls_set = input->parallel_tool_calls_set;
+    c->options.parallel_tool_calls = input->parallel_tool_calls;
     c->options.net = metadata_action(input->session_action) ? NULL : input->net;
     c->options.credential_read = input->credential_read;
     c->options.credential_arg = input->credential_arg;
@@ -566,7 +592,7 @@ cog_result_t cog_cli_configuration_reload_new(
         goto fail;
     if (!token(c->options.model_id) || !cog_cli_utf8_valid(c->options.model_id) ||
         (c->options.backend == COG_CLI_BACKEND_REAL &&
-         !cog_settings_base_url_valid(c->options.base_url)) ||
+         !endpoint_url_valid(c->options.endpoint_name, c->options.base_url)) ||
         (replacement->credential_ref != NULL && *c->options.credential_ref == '\0')) {
         rc = COG_ERROR_INVALID_ARG;
         goto fail;
@@ -640,10 +666,17 @@ cog_result_t cog_cli_configuration_bind(cog_cli_configuration_t *c,
         NONZERO(max_tool_arguments_bytes);
         NONZERO(max_opaque_bytes);
 #undef NONZERO
-        c->adapter.net = c->options.net;
-        c->adapter.limits = *limits;
-        c->adapter.service_quantum = 16U;
-        vtable = real;
+        if (is_chat_endpoint(c->options.endpoint_name)) {
+            c->adapter.chat = (cog_chat_completions_config_t){
+                .net=c->options.net, .limits=*limits, .service_quantum=16U,
+                .parallel_tool_calls_set=c->options.parallel_tool_calls_set,
+                .parallel_tool_calls=c->options.parallel_tool_calls};
+            vtable = &cog_chat_completions_provider_vtable;
+        } else {
+            c->adapter.router = (cog_openrouter_config_t){
+                .net=c->options.net, .limits=*limits, .service_quantum=16U};
+            vtable = real;
+        }
     } else {
         if (mock == NULL || script == NULL)
             return COG_ERROR_NULL_PTR;

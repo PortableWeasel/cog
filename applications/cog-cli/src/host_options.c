@@ -10,7 +10,7 @@
 enum host_flag {
     H_HEADLESS, H_ATTACH, H_WATCH, H_WORKER, H_WORKERS, H_WORKER_SOCKET,
     H_CHILDREN, H_REQUESTS, H_TOOLS, H_POLICY, H_RECONNECT, H_PROJECTION,
-    H_CONTROL_SOCKET, H_INCARNATION, H_NUMBER, H_PARENT, H_SLOTS, H_FRAME, H_INSTRUCTIONS, H_COUNT
+    H_CONTROL_SOCKET, H_INCARNATION, H_NUMBER, H_PARENT, H_SLOTS, H_FRAME, H_INSTRUCTIONS, H_PROFILE, H_COUNT
 };
 typedef struct host_flag_spec { const char *name; bool value; } host_flag_spec_t;
 static const host_flag_spec_t host_flags[H_COUNT] = {
@@ -19,7 +19,7 @@ static const host_flag_spec_t host_flags[H_COUNT] = {
     {"--child-requests", true}, {"--child-tools", true}, {"--child-policy", true},
     {"--reconnect-ms", true}, {"--projection-bytes", true}, {"--control-socket", true},
     {"--worker-incarnation", true}, {"--worker-number", true}, {"--parent-pid", true},
-    {"--executor-slots", true}, {"--frame-bytes", true}, {"--instruction-bytes", true}
+    {"--executor-slots", true}, {"--frame-bytes", true}, {"--instruction-bytes", true}, {"--profile", true}
 };
 static bool flag_match(const char *arg, const char *flag)
 {
@@ -88,6 +88,7 @@ static cog_result_t set_host(cog_cli_host_options_t *o, enum host_flag flag,
             COG_CLI_HOST_ATTACH : flag == H_WATCH ? COG_CLI_HOST_WATCH : COG_CLI_HOST_WORKER;
         if (flag == H_ATTACH || flag == H_WATCH) o->client.socket_path = value;
         return COG_OK;
+    case H_PROFILE: o->profile = value; return COG_OK;
     case H_WORKER_SOCKET: o->runtime.worker_socket = value; return COG_OK;
     case H_CONTROL_SOCKET: o->worker.socket_path = value; return COG_OK;
     case H_TOOLS:
@@ -165,11 +166,11 @@ static cog_result_t host_finish(cog_cli_host_options_t *o, uint32_t seen,
         return COG_OK;
     } else if (o->role == COG_CLI_HOST_WORKER) {
         permitted = bit(H_WORKER);
-        for (enum host_flag f = H_CONTROL_SOCKET; f < H_COUNT; f = (enum host_flag)(f + 1)) permitted |= bit(f);
+        for (enum host_flag f = H_CONTROL_SOCKET; f <= H_INSTRUCTIONS; f = (enum host_flag)(f + 1)) permitted |= bit(f);
         if ((seen | bit(H_INSTRUCTIONS)) != permitted || count > 1 ||
             o->worker.instruction_bytes>o->worker.frame_bytes) return host_bad(exit_code);
         return COG_OK;
-    } else if (seen != 0U) return host_bad(exit_code);
+    } else if ((seen & ~bit(H_PROFILE)) != 0U) return host_bad(exit_code);
     rc = cog_cli_options_parse(&o->application, count, filtered, exit_code);
     if (rc == COG_ERROR_ABORTED) {
         int output_error = fflush(stdout);

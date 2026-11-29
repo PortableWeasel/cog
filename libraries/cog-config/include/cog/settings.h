@@ -9,9 +9,9 @@ extern "C" {
 #endif
 
 typedef struct cog_settings cog_settings_t;
-/** @brief Whether a provider base URL satisfies the runtime HTTPS endpoint grammar.
- * @param url Candidate URL; NULL returns false.
- */
+/** @brief Validate the endpoint scheme and authority for a named API contract. */
+bool cog_settings_contract_url_valid(const char *contract, const char *url);
+/** @brief Validate an HTTPS base URL. */
 bool cog_settings_base_url_valid(const char *url);
 /** @brief Visit a borrowed path and value during a synchronous enumeration. */
 typedef cog_result_t (*cog_settings_visit_fn)(void *user, const char *path, const char *value);
@@ -26,6 +26,12 @@ typedef cog_result_t (*cog_settings_visit_fn)(void *user, const char *path, cons
 cog_result_t cog_settings_open(cog_settings_t **out, const char *directory, const char *editor);
 /** @brief Release storage and the lock. Successful edits are already staged. */
 void cog_settings_close(cog_settings_t *settings);
+/** @brief Read one committed file revision into a caller-owned tree.
+ * @param directory Existing settings directory. Ignores editor drafts.
+ * @param[out] out Independent tree; free with cog_config_tree_free. NULL on error.
+ * Reading uses atomic file replacement and holds no editor lock.
+ */
+cog_result_t cog_settings_load_committed(const char *directory, cog_config_tree_t **out);
 /** @brief Stage one declared scalar. Unknown fields fail before draft creation. */
 cog_result_t cog_settings_set(cog_settings_t *settings, const char *path, const char *value);
 /** @brief Stage removal of a leaf or an entire named subtree. */

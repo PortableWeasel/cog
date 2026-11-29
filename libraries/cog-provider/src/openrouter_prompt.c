@@ -1,5 +1,6 @@
 /** @file openrouter_prompt.c @brief Pure bounded Chat Completions template. */
 #include "prompt_internal.h"
+#include <cog/chat_completions.h>
 #include <cog/openrouter.h>
 
 typedef struct prompt_writer { prompt_arena_t *arena; } prompt_writer_t;
@@ -88,6 +89,14 @@ const cog_provider_prompt_template_t cog_openrouter_prompt_template = {
     .id = COG_OPENROUTER_PROMPT_TEMPLATE_ID,
     .revision = COG_OPENROUTER_PROMPT_TEMPLATE_REVISION,
     .provider = &cog_openrouter_provider_vtable,
+    .required_scratch_bytes = 1U,
+    .render = render
+};
+
+const cog_provider_prompt_template_t cog_chat_completions_prompt_template = {
+    .id = "openai.chat-completions/developer-v1",
+    .revision = 1U,
+    .provider = &cog_chat_completions_provider_vtable,
     .required_scratch_bytes = 1U,
     .render = render
 };

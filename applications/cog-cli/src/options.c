@@ -201,6 +201,7 @@ void cog_cli_print_usage(FILE *stream)
         return;
     fputs("Usage: cog-cli [options]\n"
           "       cog config [--dir PATH] [--editor NAME] COMMAND (see cog config --help)\n"
+          "      --profile NAME      Use a committed provider/model profile for standalone chat\n"
           "REAL OpenRouter is the default. Supply --model ID or COG_MODEL.\n"
           "Credentials default to env:OPENROUTER_API_KEY; keys are never arguments.\n"
           "  -p, --prompt TEXT       Run one prompt\n"

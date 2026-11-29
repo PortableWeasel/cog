@@ -23,6 +23,7 @@ typedef struct cog_cli_host_options {
     cog_cli_host_runtime_config_t runtime;
     cog_cli_host_client_config_t client;
     cog_cli_worker_startup_t worker;
+    const char *profile; /**< Explicit committed standalone profile. */
     void *owned_parse_storage; /**< Only close releases, no public ownership. */
 } cog_cli_host_options_t;
 /** @brief Parse fixed role flags, then ordinary options only for applicable role.

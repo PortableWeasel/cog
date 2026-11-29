@@ -127,3 +127,8 @@ An editor stages an HTTP vLLM endpoint and references an API record using
 `openai.chat-completions` revision 1. Commit validates the complete draft
 in either edit order. Changing the same API record to the OpenRouter contract
 requires an HTTPS endpoint before the next commit.
+
+A standalone chat can resume the same instruction-free durable session using a
+different saved profile. Rebuild the wire request from complete core messages,
+including tool call IDs and results. Reject incompatible opaque history during
+preflight. Never replay an unfinished tool or change a stored message to switch.

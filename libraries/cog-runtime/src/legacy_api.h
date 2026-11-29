@@ -191,7 +191,7 @@ typedef struct cog_cli_options {
     const char *socket_path;
     /** Model identifier sent in provider requests. */
     const char *model_id;
-    /** Endpoint name to connect through (default openrouter; mock explicit). */
+    /** Endpoint name: openrouter (default), openai.chat-completions, or explicit mock. */
     const char *endpoint_name;
     const char *base_url; /**< HTTPS OpenRouter base URL; explicit --base-url. */
     /** Comma-separated mock chunks. */
@@ -255,6 +255,8 @@ typedef struct cog_cli_options {
      * is INVALID_ARG; omitted capacities are dormant while disabled.
      */
     size_t max_tool_job_output_bytes;
+    bool parallel_tool_calls_set; /**< Resolved OpenAI-compatible offering preference. */
+    bool parallel_tool_calls; /**< Value when parallel_tool_calls_set is true. */
 } cog_cli_options_t;
 
 /**

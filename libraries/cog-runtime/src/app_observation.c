@@ -28,6 +28,11 @@ const cog_obs_field_table_t *cog_cli_observation_fields(void) { return &field_ta
 #define INT_FIELD(key, val) ((cog_obs_field_t){.index=(uint16_t)(key), .kind=COG_OBS_FIELD_INT, .value.integer=(int64_t)(val)})
 #define BOOL_FIELD(key, val) ((cog_obs_field_t){.index=(uint16_t)(key), .kind=COG_OBS_FIELD_BOOL, .value.boolean=(val)?1:0})
 #define STR_FIELD(key, val) ((cog_obs_field_t){.index=(uint16_t)(key), .kind=COG_OBS_FIELD_STRING, .value.string=(val)})
+static const char *scope_provider(const cog_cli_observation_scope_t *scope)
+{
+    if (scope->mock) return "mock";
+    return scope->chat_completions ? "openai.chat-completions" : "openrouter";
+}
 static size_t scope_fields(const cog_cli_observation_scope_t *scope, cog_obs_field_t *fields)
 {
     size_t count = 0U;
@@ -37,7 +42,7 @@ static size_t scope_fields(const cog_cli_observation_scope_t *scope, cog_obs_fie
     if (scope->model_available) fields[count++] = STR_FIELD(F_MODEL, scope->model);
     fields[count++] = UINT_FIELD(F_REQUEST, scope->request);
     fields[count++] = UINT_FIELD(F_GENERATION, scope->configuration_generation);
-    fields[count++] = STR_FIELD(F_PROVIDER, scope->mock ? "mock" : "openrouter");
+    fields[count++] = STR_FIELD(F_PROVIDER, scope_provider(scope));
     fields[count++] = UINT_FIELD(F_ATTEMPT, scope->attempt);
     return count;
 }
@@ -173,7 +178,7 @@ static cog_result_t deliver(cog_cli_observer_t *observer, observation_row_t *row
     cog_obs_conn_event_t event = {.kind = retry ? COG_OBS_CONN_EVENT_RETRY : kinds[value->kind],
         .conn_id = row->snapshot.conn_id, .timestamp_ns = entry->timestamp,
         .session_id = row->scope.session_available ? row->scope.session : NULL,
-        .endpoint = row->scope.mock ? "mock" : "openrouter", .provider = row->scope.mock ? "mock" : "openrouter",
+        .endpoint = scope_provider(&row->scope), .provider = scope_provider(&row->scope),
         .model = row->scope.model_available ? row->scope.model : NULL,
         .bytes_in_delta = retry ? 0U : value->bytes_in_delta, .bytes_out_delta = retry ? 0U : value->bytes_out_delta,
         .bytes_in_total = value->bytes_in_total, .bytes_out_total = value->bytes_out_total,
@@ -218,7 +223,7 @@ static cog_result_t consume(cog_cli_observer_t *observer, const observation_entr
         cog_result_t result = clear_row(observer, row); if (result != COG_OK) return result;
         row->used = true; row->net = entry->net; row->request = value->request_id; row->scope = entry->scope;
         row->snapshot = (cog_obs_conn_snapshot_t){.conn_id = observer->next_id++, .state = COG_OBS_CONN_CONNECTING,
-            .endpoint = row->scope.mock ? "mock" : "openrouter", .provider = row->scope.mock ? "mock" : "openrouter",
+            .endpoint = scope_provider(&row->scope), .provider = scope_provider(&row->scope),
             .started_ns = entry->timestamp, .retries = row->scope.attempt};
     } else if (row == NULL || row->terminal || row->sequence == UINT64_MAX || value->sequence != row->sequence + 1U)
         return COG_ERROR_PROTOCOL;
@@ -282,7 +287,8 @@ static void copy_scope(cog_cli_app_t *app)
     const cog_cli_safe_labels_t *labels = cog_cli_configuration_labels(app->configuration);
     app->observation_scope = (cog_cli_observation_scope_t){
         .request = ++app->observation_request_counter, .configuration_generation = app->configuration_generation,
-        .attempt = app->retries, .retry = app->observation_retry, .mock = app->opts.backend == COG_CLI_BACKEND_MOCK};
+        .attempt = app->retries, .retry = app->observation_retry, .mock = app->opts.backend == COG_CLI_BACKEND_MOCK,
+        .chat_completions = app->opts.endpoint_name && !strcmp(app->opts.endpoint_name, "openai.chat-completions")};
     if (labels != NULL) {
         app->observation_scope.session_available = labels->session_available;
         app->observation_scope.model_available = labels->model_available;

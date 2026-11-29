@@ -117,7 +117,7 @@ typedef enum cog_net_error_kind {
 /** @brief Real per-request transport transitions; net never emits RETRY. */
 typedef enum cog_net_observation_kind {
     COG_NET_OBSERVATION_OPEN = 0, /**< Successful request admission, before service. */
-    COG_NET_OBSERVATION_CONNECTED, /**< DNS/TCP/TLS ready for HTTP transmission. */
+    COG_NET_OBSERVATION_CONNECTED, /**< Connection ready to transmit, including TLS when using HTTPS. */
     COG_NET_OBSERVATION_PROGRESS, /**< Nonzero accepted body-byte progress. */
     COG_NET_OBSERVATION_STALLED, /**< Response inactivity timeout, before FAILED. */
     COG_NET_OBSERVATION_CLOSED, /**< Wire terminal with outcome COG_OK, even HTTP429. */
@@ -131,7 +131,7 @@ typedef enum cog_net_observation_kind {
  * No URL, header, body, credential, error text or provider-opaque pointer appears
  * here. The host assigns timestamps and optional sanitized application labels.
  * Sequence starts at 1 (OPEN) per admitted request; no reuse/wrap. CONNECTED is
- * observed only after actual DNS/TCP/TLS success, never inferred from send or a
+ * observed only after actual connection establishment, never inferred from send or a
  * first response chunk. PROGRESS may coalesce; totals count each accepted body
  * byte once, including across paused callback retries. Headers/TLS/framing are
  * excluded. bytes_out counts request entity-body bytes actually uploaded, not
@@ -243,6 +243,14 @@ void cog_net_free(cog_net_ctx_t *ctx);
  * still release the successfully constructed ID. Failed admission emits nothing.
  */
 cog_result_t cog_net_request(cog_net_ctx_t *ctx, const char *method,
+                             const char *url, const char *headers,
+                             const char *body, size_t body_len,
+                             cog_request_id_t *out_id);
+
+/** @brief Explicit HTTP or HTTPS request with the same ownership and limits
+ * as cog_net_request. The caller chooses the scheme. Redirects are disabled.
+ */
+cog_result_t cog_net_request_http_or_https(cog_net_ctx_t *ctx, const char *method,
                              const char *url, const char *headers,
                              const char *body, size_t body_len,
                              cog_request_id_t *out_id);

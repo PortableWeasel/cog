@@ -140,6 +140,11 @@ int main(int argc, char **argv)
     if (rc == COG_ERROR_ABORTED) { rc = COG_OK; goto done; }
     if (rc != COG_OK) { status = 2; goto done; }
     options = host_options.application;
+    cog_cli_saved_profile_t profile = {0};
+    if (host_options.profile) {
+        rc = cog_cli_load_profile(host_options.profile, &options, &profile);
+        if (rc != COG_OK) goto done;
+    }
     if (host_options.role != COG_CLI_HOST_STANDALONE) {
         (void)sigemptyset(&signals);
         (void)sigaddset(&signals, SIGINT); (void)sigaddset(&signals, SIGTERM);
@@ -182,7 +187,8 @@ int main(int argc, char **argv)
         cog_net_config_t config = {.host_runtime_initialized = true,
             .dependency_memory = COG_NET_DEPENDENCY_MEMORY_DYNAMIC,
             .max_request_bytes = context * 8U, .max_connections = 4U,
-            .observer = cog_cli_observer_capture, .observer_user = observer};
+            .observer = cog_cli_observer_capture, .observer_user = observer,
+            .ca_bundle = profile.ca_bundle[0] ? profile.ca_bundle : NULL};
         rc = cog_net_new(&net, &config);
         if (rc != COG_OK) goto done;
         options.net = net;

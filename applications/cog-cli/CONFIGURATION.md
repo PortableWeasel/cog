@@ -15,8 +15,10 @@ are bounded by SIZE_MAX and later constructor reservations.
 REAL is the default. There is no default paid model: supply `--model ID`, `COG_MODEL`
 or `models.default`. Missing model/credential/usable default store location returns
 NOT_FOUND. Help explicitly identifies the model requirement. Endpoint name and URL
-resolve independently; the supported REAL name is `openrouter`, with default URL
-`https://openrouter.ai/api/v1`. URLs require HTTPS with a nonempty ASCII hostname (or bracketed IPv6 literal),
+resolve independently. REAL defaults to `openrouter` at
+`https://openrouter.ai/api/v1`. The `openai.chat-completions` endpoint selects
+the compatible adapter. OpenRouter requires HTTPS; compatible connections
+accept HTTP or HTTPS. Both require a nonempty ASCII hostname (or bracketed IPv6 literal),
 an optional decimal port from 1 through 65535, and no user information, query,
 fragment or backslash. Invalid/missing IPv6 brackets, empty hosts and malformed
 ports fail before publication. Model identifiers must encode valid UTF-8 scalars:
@@ -191,9 +193,33 @@ to choose a directory and an independent draft. Invocations share editor
 `default` unless named. The committed file is `settings.conf`; its revision
 header and dotted assignments are written together. The settings editor and
 the legacy runtime `--config` input have distinct file schemas. Saving a
-revision is an offline operation; runtime profile selection is tracked separately.
+revision is an offline operation; standalone chat resolves an explicitly selected committed profile at startup.
 
 For a provider with a model catalog, `profiles.<name>.model` selects a local
 alias from `providers.<provider>.models`; each alias stores its exact service
 ID in `id`. Profiles on connections without a catalog retain the exact model-ID
 form. `list profiles.<name>.model` enumerates the selected provider's aliases.
+
+## Run a Chat Completions profile
+
+```sh
+cog --profile local-vllm --session design --prompt "Summarize this design"
+cog --profile local-vllm --resume design --prompt "Continue from the last turn"
+```
+
+Set the environment variable named by the profile's credential reference in
+the launching environment. The CLI resolves the committed model alias, API
+contract, URL, CA bundle and credential reference as a unit. It uses the
+offering's parallel-tool-call override or shared default for Chat Completions
+requests with tools. `--model ID` on the same invocation selects another
+model on that connection. A catalog alias uses its own settings; an exact
+service ID passes through. Legacy raw model IDs work for connections without a catalog.
+Profile-owned system prompts require a pinned embedding configuration and
+currently report UNSUPPORTED in this standalone selector.
+
+A different compatible profile may resume the same durable session. The CLI
+renders its existing messages and tool results for the new destination at the
+next turn. An incompatible required continuation fails preflight.
+For direct OpenAI usage, `--endpoint openai.chat-completions --model ID`
+defaults to `https://api.openai.com/v1` and `env:OPENAI_API_KEY`. Custom
+bearer-authenticated endpoints can supply `--base-url` and `--credential-ref`.
