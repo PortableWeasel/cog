@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 build = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
@@ -44,6 +45,11 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                          "path": "sample.txt", "old": "team fixture", "new": "unexpected edit"})}},
                 ]}
                 finish = "tool_calls"
+            if req["messages"][-1].get("content") == "Launch a background fixture":
+                arguments = {"command": "printf job-output; while test ! -f job-release; do sleep 0.02; done"}
+                delta = {"tool_calls": [{"index": 0, "id": "launch_job", "type": "function",
+                          "function": {"name": "start_background", "arguments": json.dumps(arguments)}}]}
+                finish = "tool_calls"
             body = ("data: " + json.dumps({"choices": [{"index": 0, "delta": delta,
                     "finish_reason": finish}]}) + "\n\ndata: [DONE]\n\n").encode()
             self.send_response(200)
@@ -62,6 +68,17 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         result = subprocess.run([cli, *args], text=True, env=env, capture_output=True, timeout=15)
         assert (result.returncode == 0) == ok, (args, result.stderr)
         return result.stdout
+
+    def wait_for(path, fragment, process):
+        end = time.monotonic() + 8
+        while time.monotonic() < end:
+            text = path.read_text()
+            if fragment in text:
+                return text
+            if process.poll() is not None:
+                break
+            time.sleep(0.02)
+        raise AssertionError((fragment, path.read_text(), process.poll()))
 
     servers = []
     try:
@@ -165,6 +182,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         run("--profile", "pinned", *common, "--resume", "legacy", "--adopt-legacy",
             "--prompt", "Unfenced adoption", ok=False)
         assert len(requests) == before
+
         run("--profile", "pinned", *common, "--resume", "legacy", "--adopt-legacy", "--fenced",
             "--prompt", "Apply the saved rule")
         assert len(requests) == before + 1
@@ -183,6 +201,93 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         run("--profile", "pinned", *common, "--resume", "review", "--prompt", "Wrong role", ok=False)
         run("--agent", "reviewer", *common, "--session", "missing-sources", "--prompt", "Missing rule", ok=False)
         assert len(requests) == before
+
+        jobs = ["--profile", "local", "--store", str(root / "store"), "--workspace", tmp,
+                "--job-timeout-ms", "10000", "--max-jobs", "2", "--job-output-bytes", "128"]
+        before = len(requests)
+        for invalid in [
+            ["--job-timeout-ms", "10", "--job-timeout-ms", "20"],
+            ["--job-timeout-ms", "-1"],
+            ["--job-timeout-ms", "4294967296"],
+            ["--job-timeout-ms", "10", "--max-jobs", "0"],
+            ["--job-timeout-ms", "10", "--job-output-bytes", "65537"],
+            ["--job-timeout-ms", "10", "--job-output-bytes", "8192", "--max-tool-output-bytes", "4096"],
+        ]:
+            run("--profile", "local", *common, *invalid, "--prompt", "Rejected job settings", ok=False)
+        assert len(requests) == before
+        env["COG_JOB_TIMEOUT_MS"] = "10000"
+        run("--profile", "local", "--no-store", "--job-timeout-ms", "0", "--prompt", "Disable inherited jobs")
+        del env["COG_JOB_TIMEOUT_MS"]
+        assert "tools" not in requests[-1][0]
+
+        output = root / "job-stdout"
+        diagnostic = root / "job-stderr"
+        with output.open("w") as out, diagnostic.open("w") as err:
+            process = subprocess.Popen([cli, *jobs, "--tool-policy", "ask", "--session", "job-live",
+                                        "--prompt", "Launch a background fixture", "--interactive"],
+                                       env=env, stdin=subprocess.PIPE, stdout=out, stderr=err, text=True)
+            try:
+                approval = wait_for(diagnostic, "Type allow or deny:", process)
+                assert "Allow tool start_background" in approval and "job-release" in approval
+                assert " accepted" not in approval
+
+                def line(value):
+                    process.stdin.write(value + "\n")
+                    process.stdin.flush()
+
+                line("allow")
+                wait_for(diagnostic, " accepted", process)
+                receipt = next(row for row in diagnostic.read_text().splitlines() if " accepted" in row)
+                token = receipt.split()[-2]
+                assert token.startswith("job-") and len(token) == 20, receipt
+                wait_for(output, "complete\n", process)
+                before = len(requests)
+                line("/job-status " + token)
+                assert "job-output" not in wait_for(output, '"state":"running"', process)
+                line("/job-status " + token + " trailing")
+                wait_for(diagnostic, "job command: invalid-argument", process)
+                line("/job-status job-ffffffffffffffff")
+                wait_for(diagnostic, "job command: not-found", process)
+                assert len(requests) == before
+                line("Reply while the job is live")
+                wait_for(output, "complete\n", process)
+                end = time.monotonic() + 5
+                while output.read_text().count("complete\n") != 2 and time.monotonic() < end:
+                    time.sleep(0.02)
+                assert output.read_text().count("complete\n") == 2
+                assert len(requests) == before + 1
+                line("/job-status " + token)
+                end = time.monotonic() + 5
+                while output.read_text().count('"state":"running"') != 2 and time.monotonic() < end:
+                    time.sleep(0.02)
+                assert output.read_text().count('"state":"running"') == 2
+                line("/job-cancel " + token)
+                line("/job-cancel " + token)
+                end = time.monotonic() + 5
+                while "cancelled" not in output.read_text() and time.monotonic() < end:
+                    line("/job-status " + token)
+                    time.sleep(0.05)
+                assert '"state":"cancelled"' in output.read_text()
+                assert output.read_text().count("Job cancellation requested") == 2
+                assert len(requests) == before + 1
+                line("/quit")
+                assert process.wait(timeout=8) == 0, diagnostic.read_text()
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait(timeout=15)
+                process.stdin.close()
+
+        one_shot = subprocess.run([cli, *jobs, "--tool-policy", "allow", "--session", "job-one-shot",
+                                   "--prompt", "Launch a background fixture"], env=env, text=True,
+                                  capture_output=True, timeout=8, check=True)
+        assert one_shot.stdout == "complete\n"
+        receipt = next(row for row in one_shot.stderr.splitlines() if " accepted" in row)
+        token = receipt.split()[-2]
+        stopped = subprocess.run([cli, *jobs, "--tool-policy", "allow", "--resume", "job-one-shot"],
+                                 env=env, input="/job-status " + token + "\n/quit\n",
+                                 text=True, capture_output=True, timeout=8, check=True)
+        assert '"state":"cancelled"' in stopped.stdout
     finally:
         for server in servers:
             server.shutdown()

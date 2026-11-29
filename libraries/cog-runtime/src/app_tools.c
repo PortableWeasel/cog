@@ -64,7 +64,7 @@ cog_result_t cli_tools_binding(const cog_cli_app_t *app, const char *name,
                    (app->headless!=NULL && app->headless->kind!=COG_CLI_EXECUTION_ROOT))
                     return COG_ERROR_NOT_FOUND;
                 if(user!=NULL)*user=b->descriptor==&cog_runtime_background_status_tool ?
-                    (void *)app->runtime_owner : configured->user;
+                    (void *)app->runtime_owner : configured->user != NULL ? configured->user : app->workspace;
                 *table=job_table;
                 return COG_OK;
             }

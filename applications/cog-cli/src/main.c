@@ -204,7 +204,7 @@ int main(int argc, char **argv)
     masked = true;
     signal_fd = signalfd(-1, &signals, SFD_CLOEXEC | SFD_NONBLOCK);
     if (signal_fd < 0) { rc = COG_ERROR_IO; goto done; }
-    if (pinned) {
+    if (pinned || effective->background_job_timeout_ms != 0U) {
         rc = cog_cli_terminal_run_saved(candidate, &selection, host_options.agent,
             host_options.adopt_legacy, net, observer, signal_fd);
         goto done;

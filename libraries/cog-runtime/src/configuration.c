@@ -263,6 +263,18 @@ static cog_result_t validate(cog_cli_configuration_t *c)
     if (o->session_action != COG_CLI_SESSION_NEW &&
         o->store_mode == COG_CLI_STORE_DISABLED)
         return COG_ERROR_INVALID_ARG;
+    if (o->max_tool_jobs == 0U || o->max_tool_jobs > 64U ||
+        o->max_tool_job_output_bytes == 0U || o->max_tool_job_output_bytes > 65536U)
+        return COG_ERROR_INVALID_ARG;
+    if (o->background_job_timeout_ms != 0U) {
+        if (metadata || o->backend != COG_CLI_BACKEND_REAL ||
+            o->store_mode != COG_CLI_STORE_DURABLE || !o->workspace_root)
+            return COG_ERROR_UNSUPPORTED;
+        size_t capacity = o->max_tool_output_bytes < o->max_context_bytes ?
+            o->max_tool_output_bytes : o->max_context_bytes;
+        if (capacity < 256U || o->max_tool_job_output_bytes > (capacity - 256U) / 6U)
+            return COG_ERROR_LIMIT;
+    }
     if (metadata) {
         /* Optional protocol settings are still checked without resolving a
          * credential, selecting a provider, or requiring a model. */
@@ -853,6 +865,7 @@ cog_result_t cog_cli_configuration_child_new(cog_cli_configuration_t **out,
     c = calloc(1U, sizeof(*c));
     if (c == NULL) return COG_ERROR_NOMEM;
     c->options = parent->options;
+    c->options.background_job_timeout_ms = 0U;
     c->generation = generation; c->origin = ORIGIN_CHILD;
     c->endpoint_present = parent->endpoint_present;
     c->tool_mask = parent->tool_mask & profile->tools;

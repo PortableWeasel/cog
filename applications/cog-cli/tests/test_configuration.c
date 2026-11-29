@@ -30,7 +30,8 @@ static const char *const variables[] = {"COG_MODEL",
                                         "COG_MAX_RETRIES",
                                         "COG_MAX_RETRY_ELAPSED_MS",
                                         "COG_STORE_MODE",
-                                        "COG_STORE_DIR"};
+                                        "COG_STORE_DIR",
+                                        "COG_JOB_TIMEOUT_MS", "COG_MAX_JOBS", "COG_JOB_OUTPUT_BYTES"};
 static int clean(void)
 {
     size_t i;
@@ -137,6 +138,10 @@ static int field_matrix(void)
             o.explicit_options &= ~(uint32_t)COG_CLI_OPT_MODEL;
         if (f->bit == COG_CLI_OPT_CREDENTIAL)
             o.explicit_options &= ~(uint32_t)COG_CLI_OPT_CREDENTIAL;
+        if (f->bit == COG_CLI_OPT_JOB_TIMEOUT) {
+            o.workspace_root = ".";
+            o.explicit_options |= COG_CLI_OPT_WORKSPACE;
+        }
         CHECK(setenv(f->environment, value, 1) == 0);
         CHECK(cog_cli_configuration_new(&c, &o, 10U + i) == COG_OK);
         field = (const unsigned char *)cog_cli_configuration_options(c) + f->offset;

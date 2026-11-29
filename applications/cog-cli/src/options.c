@@ -132,7 +132,9 @@ cog_result_t cog_cli_options_parse(cog_cli_options_t *out, int argc, char **argv
             const cli_field_t *f = &cog_cli_fields[j];
             if (!match(arg, f->flag) && !match(arg, f->short_flag))
                 continue;
-            if (value(argc, argv, &i, &v) != COG_OK ||
+            const uint32_t jobs = COG_CLI_OPT_JOB_TIMEOUT | COG_CLI_OPT_JOB_COUNT | COG_CLI_OPT_JOB_OUTPUT;
+            if ((out->explicit_options & f->bit & jobs) != 0U ||
+                value(argc, argv, &i, &v) != COG_OK ||
                 cog_cli_field_set(out, f, v) != COG_OK)
                 return bad(exit_code);
             out->explicit_options |= f->bit;
@@ -234,6 +236,9 @@ void cog_cli_print_usage(FILE *stream)
           "      --max-tool-output-bytes N --max-context-bytes N\n"
           "      --max-retries N     Additional attempts; zero disables\n"
           "      --max-retry-elapsed-ms N\n"
+          "      --job-timeout-ms N  Enable standalone primary background jobs (zero disables)\n"
+          "      --max-jobs N        Bound retained job records\n"
+          "      --job-output-bytes N  Bound each background job's retained output\n"
           "      --mock              Explicit deterministic fixture backend\n"
           "  -M, --mock-mode MODE    stream|error|cancel|rate-limit\n"
           "  -c, --chunks LIST       Mock chunks\n"

@@ -205,6 +205,9 @@ static cog_result_t construct(cog_cli_app_t **out, const cog_cli_options_t *inpu
     cog_result_t rc = admission == NULL ? cog_cli_configuration_new(&app->configuration, input, 1U) : COG_OK;
     if (rc != COG_OK) goto fail;
     app->opts = *cog_cli_configuration_options(app->configuration);
+    if (app->opts.background_job_timeout_ms != 0U && !app->runtime_resolved) {
+        rc = COG_ERROR_UNSUPPORTED; goto fail;
+    }
     if (app->frontend != NULL && app->frontend->open != NULL) {
         rc=app->frontend->open(app); if(rc!=COG_OK) goto fail;
     }
