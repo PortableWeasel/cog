@@ -140,7 +140,7 @@ int main(int argc, char **argv)
     if (rc == COG_ERROR_ABORTED) { rc = COG_OK; goto done; }
     if (rc != COG_OK) { status = 2; goto done; }
     options = host_options.application;
-    cog_cli_saved_profile_t profile = {0};
+    cog_settings_profile_t profile = {0};
     if (host_options.profile) {
         rc = cog_cli_load_profile(host_options.profile, &options, &profile);
         if (rc != COG_OK) goto done;

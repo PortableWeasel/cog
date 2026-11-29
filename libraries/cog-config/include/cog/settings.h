@@ -32,6 +32,57 @@ void cog_settings_close(cog_settings_t *settings);
  * Reading uses atomic file replacement and holds no editor lock.
  */
 cog_result_t cog_settings_load_committed(const char *directory, cog_config_tree_t **out);
+
+/** Maximum bytes (including NUL) in one resolved settings value. */
+#define COG_SETTINGS_VALUE_CAPACITY 4096U
+
+/** @brief Owned-by-value selection from a single committed settings revision.
+ * Empty optional fields are absent. Instruction and CA paths retain their
+ * stored spelling. A system prompt path is relative to the settings directory.
+ * Only the credential reference is copied.
+ */
+typedef struct cog_settings_profile {
+    char contract[COG_SETTINGS_VALUE_CAPACITY];
+    char model[COG_SETTINGS_VALUE_CAPACITY];
+    char base_url[COG_SETTINGS_VALUE_CAPACITY];
+    char credential_ref[COG_SETTINGS_VALUE_CAPACITY];
+    char ca_bundle[COG_SETTINGS_VALUE_CAPACITY];
+    char system_prompt_file[COG_SETTINGS_VALUE_CAPACITY];
+    bool parallel_tool_calls_set;
+    bool parallel_tool_calls;
+} cog_settings_profile_t;
+
+/** @brief Resolve a profile without reading instruction files or credentials.
+ * @param directory Settings directory, read once. Editor drafts are ignored.
+ * @param name Profile name, or NULL to use the committed profiles.selected.
+ * @param model_override Exact service ID or provider-local alias. NULL uses
+ * the profile's model, including any committed offering defaults.
+ * @param[out] out Caller-provided value. Unchanged on failure.
+ * @return OK, NOT_FOUND for an absent record, UNSUPPORTED for an unavailable
+ * API revision or offering option, INVALID_ARG for malformed settings,
+ * or the underlying I/O, memory or capacity error.
+ */
+cog_result_t cog_settings_resolve_profile(const char *directory, const char *name,
+    const char *model_override, cog_settings_profile_t *out);
+
+/** @brief Committed agent source and the profile selected for that source. */
+typedef struct cog_settings_agent {
+    char instructions_file[COG_SETTINGS_VALUE_CAPACITY]; /**< Relative to settings directory. */
+    cog_settings_profile_t profile;
+} cog_settings_agent_t;
+
+/** @brief Resolve a named agent and its profile from the same file revision.
+ * @param directory Settings directory, read once. Editor drafts are ignored.
+ * @param name Agent record name.
+ * @param profile_override Explicit profile, or NULL to use the first preferred
+ * profile, falling back to profiles.selected when the agent has no preference.
+ * @param model_override Optional service ID or alias as for resolve_profile.
+ * @param[out] out Caller-provided value. Unchanged on failure.
+ * No instruction, CA or credential file is accessed.
+ */
+cog_result_t cog_settings_resolve_agent(const char *directory, const char *name,
+    const char *profile_override, const char *model_override, cog_settings_agent_t *out);
+
 /** @brief Stage one declared scalar. Unknown fields fail before draft creation. */
 cog_result_t cog_settings_set(cog_settings_t *settings, const char *path, const char *value);
 /** @brief Stage removal of a leaf or an entire named subtree. */

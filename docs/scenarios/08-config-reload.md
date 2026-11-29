@@ -128,6 +128,22 @@ An editor stages an HTTP vLLM endpoint and references an API record using
 in either edit order. Changing the same API record to the OpenRouter contract
 requires an HTTPS endpoint before the next commit.
 
+A standalone chat and an installed embedder call
+[`cog_settings_resolve_profile`](../../libraries/cog-config/include/cog/settings.h)
+to select a profile, connection, and API from one committed revision. The
+result carries the credential reference and the relative prompt file path.
+An unsupported API or revision returns before either frontend opens the prompt,
+looks up the credential, or sends a request. Failed resolution leaves the
+caller's previous selection intact.
+
+The standalone named-agent entry point uses `cog_settings_resolve_agent` from
+the same header. It selects the agent's source and provider profile in one
+read. An explicit profile takes precedence over the first preferred profile,
+and a role with no preferences uses `profiles.selected`. Resolution succeeds
+without reading the instruction or granting a tool. Runtime construction must
+then parse the agent, intersect its tool names with host policy, and bind the
+resulting snapshot before sending a request.
+
 A standalone chat can resume the same instruction-free durable session using a
 different saved profile. Rebuild the wire request from complete core messages,
 including tool call IDs and results. Reject incompatible opaque history during

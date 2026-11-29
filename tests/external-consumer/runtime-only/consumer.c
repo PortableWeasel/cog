@@ -1,6 +1,7 @@
 /* Installed runtime-only consumer: no CLI or private Cog headers. */
 #include <cog/runtime.h>
 #include <cog/provider_vtable.h>
+#include <cog/settings.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -119,7 +120,32 @@ static cog_result_t external_error(const cog_provider_t *base, cog_provider_erro
 static const cog_provider_vtable_t provider_ops = {external_connect, external_disconnect,
     external_send, external_receive, external_poll, external_cancel, external_next, external_error, external_preflight};
 
-int main(void) {
+static void check_settings(const char *directory)
+{
+    cog_settings_profile_t profile = {0};
+    CHECK(cog_settings_resolve_profile(directory, NULL, NULL, &profile) == COG_OK);
+    CHECK(strcmp(profile.contract, "openai.chat-completions") == 0);
+    CHECK(strcmp(profile.base_url, "http://127.0.0.1:8080/v1") == 0);
+    CHECK(strcmp(profile.credential_ref, "env:COG_FIXTURE_SECRET") == 0);
+    CHECK(strcmp(profile.system_prompt_file, "prompts/operator.md") == 0);
+    CHECK(strcmp(profile.model, "operator/v1") == 0);
+    CHECK(profile.parallel_tool_calls_set && !profile.parallel_tool_calls);
+    CHECK(cog_settings_resolve_profile(directory, "dev", "operator/v2", &profile) == COG_OK);
+    CHECK(strcmp(profile.model, "operator/v2") == 0 && !profile.parallel_tool_calls_set);
+    CHECK(cog_settings_resolve_profile(directory, "future", NULL, &profile) == COG_ERROR_UNSUPPORTED);
+    CHECK(strcmp(profile.model, "operator/v2") == 0);
+    cog_settings_agent_t agent = {0};
+    CHECK(cog_settings_resolve_agent(directory, "reviewer", NULL, NULL, &agent) == COG_OK);
+    CHECK(strcmp(agent.instructions_file, "agents/reviewer.md") == 0);
+    CHECK(strcmp(agent.profile.model, "operator/v1") == 0);
+    CHECK(cog_settings_resolve_agent(directory, "reviewer", "future", NULL, &agent) == COG_ERROR_UNSUPPORTED);
+    CHECK(strcmp(agent.profile.model, "operator/v1") == 0);
+    CHECK(cog_settings_resolve_agent(directory, "missing", NULL, NULL, &agent) == COG_ERROR_NOT_FOUND);
+}
+
+int main(int argc, char **argv) {
+    CHECK(argc == 2);
+    check_settings(argv[1]);
     external_provider_t state = {0};
     const external_provider_config_t binding = {&state};
     static const cog_model_t model = {.id="external", .name="external", .capabilities=COG_MODEL_CAPABILITY_STREAMING};

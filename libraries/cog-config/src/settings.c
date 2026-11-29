@@ -11,7 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-enum { KEY_CAP = 512, VALUE_CAP = 4096, CHILD_CAP = 512 };
+enum { KEY_CAP = 512, VALUE_CAP = COG_SETTINGS_VALUE_CAPACITY, CHILD_CAP = 512 };
 struct cog_settings {
     int dir, lock;
     char draft[96], invalid_field[KEY_CAP];
@@ -530,6 +530,134 @@ cog_result_t cog_settings_load_committed(const char *directory, cog_config_tree_
     else cog_config_tree_free(snapshot.tree);
     return rc;
 }
+
+static cog_result_t record_value(cog_config_txn_t *txn, const char *collection,
+    const char *name, const char *field, const char **out)
+{
+    char record[KEY_CAP], key[KEY_CAP];
+    if (!name_ok(name, strlen(name))) return COG_ERROR_INVALID_ARG;
+    cog_result_t rc = join(record, collection, name);
+    if (rc == COG_OK) rc = join(key, record, field);
+    return rc == COG_OK ? cog_config_get(txn, key, out) : rc;
+}
+
+static cog_result_t copy_optional(cog_config_txn_t *txn, const char *collection,
+    const char *name, const char *field, char out[VALUE_CAP])
+{
+    const char *value;
+    cog_result_t rc = record_value(txn, collection, name, field, &value);
+    if (rc == COG_OK) memcpy(out, value, strlen(value) + 1U);
+    return rc == COG_ERROR_NOT_FOUND ? COG_OK : rc;
+}
+
+static cog_result_t resolve_profile_model(cog_config_txn_t *txn, const char *provider,
+    const char *selection, cog_settings_profile_t *profile)
+{
+    if (strlen(selection) >= VALUE_CAP) return COG_ERROR_LIMIT;
+    if (!scalar_ok(selection)) return COG_ERROR_INVALID_ARG;
+    const char *id, *preference, *defaults;
+    char collection[KEY_CAP];
+    int length = snprintf(collection, sizeof(collection), "providers.%s.models", provider);
+    if (length < 0 || (size_t)length >= sizeof(collection)) return COG_ERROR_LIMIT;
+    cog_result_t rc = name_ok(selection, strlen(selection))
+        ? record_value(txn, collection, selection, "id", &id) : COG_ERROR_NOT_FOUND;
+    if (rc == COG_ERROR_NOT_FOUND) {
+        memcpy(profile->model, selection, strlen(selection) + 1U);
+        return COG_OK;
+    }
+    if (rc != COG_OK) return rc;
+    memcpy(profile->model, id, strlen(id) + 1U);
+    rc = record_value(txn, collection, selection, "overrides.parallel-tool-calls", &preference);
+    if (rc == COG_ERROR_NOT_FOUND) {
+        rc = record_value(txn, collection, selection, "defaults", &defaults);
+        if (rc == COG_OK)
+            rc = record_value(txn, "models.defaults", defaults, "parallel-tool-calls", &preference);
+    }
+    if (rc == COG_ERROR_NOT_FOUND) return COG_OK;
+    if (rc != COG_OK) return rc;
+    if (strcmp(preference, "true") && strcmp(preference, "false")) return COG_ERROR_INVALID_ARG;
+    if (strcmp(profile->contract, "openai.chat-completions")) return COG_ERROR_UNSUPPORTED;
+    profile->parallel_tool_calls_set = true;
+    profile->parallel_tool_calls = !strcmp(preference, "true");
+    return COG_OK;
+}
+
+static cog_result_t resolve_profile(cog_config_txn_t *txn, const char *name,
+    const char *model_override, cog_settings_profile_t *profile)
+{
+    const char *provider, *api, *contract, *revision, *url, *model, *prompt, *file;
+    cog_result_t rc = name ? COG_OK : cog_config_get(txn, "profiles.selected", &name);
+    if (rc == COG_OK) rc = record_value(txn, "profiles", name, "provider", &provider);
+    if (rc == COG_OK) rc = record_value(txn, "providers", provider, "api", &api);
+    if (rc == COG_OK) rc = record_value(txn, "apis", api, "contract", &contract);
+    if (rc == COG_OK) rc = record_value(txn, "apis", api, "revision", &revision);
+    if (rc != COG_OK) return rc;
+    if (!policy_for(contract) || strcmp(revision, "1")) return COG_ERROR_UNSUPPORTED;
+    rc = record_value(txn, "providers", provider, "base-url", &url);
+    if (rc != COG_OK) return rc;
+    if (!cog_settings_contract_url_valid(contract, url)) return COG_ERROR_INVALID_ARG;
+    memcpy(profile->contract, contract, strlen(contract) + 1U);
+    memcpy(profile->base_url, url, strlen(url) + 1U);
+    rc = record_value(txn, "profiles", name, "model", &model);
+    if (rc == COG_OK)
+        rc = resolve_profile_model(txn, provider, model_override ? model_override : model, profile);
+    if (rc == COG_OK) rc = copy_optional(txn, "providers", provider, "credential-ref", profile->credential_ref);
+    if (rc == COG_OK) rc = copy_optional(txn, "providers", provider, "ca-bundle", profile->ca_bundle);
+    if (rc != COG_OK) return rc;
+    rc = record_value(txn, "profiles", name, "system-prompt", &prompt);
+    if (rc == COG_ERROR_NOT_FOUND) return COG_OK;
+    if (rc == COG_OK) rc = record_value(txn, "prompts", prompt, "file", &file);
+    if (rc == COG_OK) memcpy(profile->system_prompt_file, file, strlen(file) + 1U);
+    return rc;
+}
+
+cog_result_t cog_settings_resolve_profile(const char *directory, const char *name,
+    const char *model_override, cog_settings_profile_t *out)
+{
+    if (!directory || !out) return COG_ERROR_NULL_PTR;
+    cog_settings_profile_t profile = {0};
+    cog_config_tree_t *tree = NULL;
+    cog_config_txn_t *txn = NULL;
+    cog_result_t rc = cog_settings_load_committed(directory, &tree);
+    if (rc == COG_OK) rc = cog_config_begin(tree, &txn);
+    if (rc == COG_OK) rc = resolve_profile(txn, name, model_override, &profile);
+    cog_config_tree_free(tree);
+    if (rc == COG_OK) *out = profile;
+    return rc;
+}
+
+cog_result_t cog_settings_resolve_agent(const char *directory, const char *name,
+    const char *profile_override, const char *model_override, cog_settings_agent_t *out)
+{
+    if (!directory || !name || !out) return COG_ERROR_NULL_PTR;
+    cog_settings_agent_t agent = {0};
+    cog_config_tree_t *tree = NULL;
+    cog_config_txn_t *txn = NULL;
+    const char *source;
+    char preferred[65];
+    cog_result_t rc = cog_settings_load_committed(directory, &tree);
+    if (rc == COG_OK) rc = cog_config_begin(tree, &txn);
+    if (rc == COG_OK) rc = record_value(txn, "agents", name, "instructions", &source);
+    if (rc == COG_OK) memcpy(agent.instructions_file, source, strlen(source) + 1U);
+    if (rc == COG_OK && !profile_override) {
+        const char *names;
+        rc = record_value(txn, "agents", name, "preferred-profiles", &names);
+        if (rc == COG_OK) {
+            size_t first = strcspn(names, " ");
+            if (!name_ok(names, first)) rc = COG_ERROR_INVALID_ARG;
+            else {
+                memcpy(preferred, names, first);
+                preferred[first] = '\0';
+                profile_override = preferred;
+            }
+        } else if (rc == COG_ERROR_NOT_FOUND) rc = COG_OK;
+    }
+    if (rc == COG_OK) rc = resolve_profile(txn, profile_override, model_override, &agent.profile);
+    cog_config_tree_free(tree);
+    if (rc == COG_OK) *out = agent;
+    return rc;
+}
+
 static cog_result_t validate_provider_url(cog_settings_t *s, const char *path, const char *url)
 {
     const char *api, *contract;

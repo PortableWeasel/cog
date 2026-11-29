@@ -114,89 +114,28 @@ int cog_cli_settings_command(int argc, char **argv)
     return 1;
 }
 
-static cog_result_t field(cog_config_txn_t *s, const char *group, const char *name,
-                          const char *leaf, char out[4096])
+cog_result_t cog_cli_load_profile(const char *name, cog_cli_options_t *options,
+    cog_settings_profile_t *profile)
 {
-    char path[512];
-    int n = snprintf(path, sizeof(path), "%s.%s.%s", group, name, leaf);
-    if (n < 0 || (size_t)n >= sizeof(path)) return COG_ERROR_LIMIT;
-    const char *value;
-    cog_result_t rc = cog_config_get(s, path, &value);
-    if (rc == COG_OK) {
-        size_t size = strlen(value) + 1U;
-        if (size > 4096U) return COG_ERROR_LIMIT;
-        memcpy(out, value, size);
-    }
-    return rc;
-}
-static cog_result_t optional_field(cog_config_txn_t *s, const char *group, const char *name,
-                                   const char *leaf, char out[4096])
-{
-    out[0] = 0;
-    cog_result_t rc = field(s, group, name, leaf, out);
-    return rc == COG_ERROR_NOT_FOUND ? COG_OK : rc;
-}
-cog_result_t cog_cli_load_profile(const char *name, cog_cli_options_t *o, cog_cli_saved_profile_t *p)
-{
-    if (!name || !*name || strchr(name, '.') || !o || !p) return COG_ERROR_INVALID_ARG;
-    memset(p, 0, sizeof(*p));
-    char dir[4096], provider[4096], api[4096], model[4096], value[4096];
-    cog_result_t rc = settings_directory(NULL, dir);
-    cog_config_tree_t *tree = NULL;
-    cog_config_txn_t *s = NULL;
-    if (rc == COG_OK) rc = cog_settings_load_committed(dir, &tree);
-    if (rc == COG_OK) rc = cog_config_begin(tree, &s);
-    if (rc == COG_OK) rc = field(s, "profiles", name, "provider", provider);
-    if (rc == COG_OK) rc = field(s, "profiles", name, "model", model);
-    if (rc == COG_OK) rc = optional_field(s, "profiles", name, "system-prompt", value);
-    if (rc == COG_OK && *value) rc = COG_ERROR_UNSUPPORTED;
-    if (rc == COG_OK) rc = field(s, "providers", provider, "api", api);
-    if (rc == COG_OK) rc = field(s, "providers", provider, "base-url", p->url);
-    if (rc == COG_OK) rc = field(s, "providers", provider, "credential-ref", p->credential);
-    if (rc == COG_OK) rc = optional_field(s, "providers", provider, "ca-bundle", p->ca_bundle);
-    if (rc == COG_OK) rc = field(s, "apis", api, "revision", value);
-    if (rc == COG_OK && strcmp(value, "1")) rc = COG_ERROR_UNSUPPORTED;
-    if (rc == COG_OK) rc = field(s, "apis", api, "contract", value);
-    if (rc == COG_OK) {
-        if (!strcmp(value, "openai.chat-completions")) o->endpoint_name = "openai.chat-completions";
-        else if (!strcmp(value, "openrouter.chat-completions")) o->endpoint_name = "openrouter";
-        else rc = COG_ERROR_UNSUPPORTED;
-    }
-    const char *selection = (o->explicit_options & COG_CLI_OPT_MODEL) ? o->model_id : model;
-    char catalog[96];
-    if (rc == COG_OK) {
-        int n = snprintf(catalog, sizeof(catalog), "providers.%s.models", provider);
-        if (n < 0 || (size_t)n >= sizeof(catalog)) rc = COG_ERROR_LIMIT;
-    }
-    if (rc == COG_OK) {
-        /* A raw service ID may contain dots or slashes. Only a single valid
-         * segment can name one of the committed aliases. */
-        size_t length = strlen(selection);
-        if (length >= sizeof(p->model)) rc = COG_ERROR_LIMIT;
-        else if (length <= 64U && !strpbrk(selection, "./"))
-            rc = optional_field(s, catalog, selection, "id", p->model);
-        if (rc == COG_OK && !p->model[0]) memcpy(p->model, selection, length + 1U);
-        else if (rc == COG_OK) {
-            char defaults[4096];
-            rc = optional_field(s, catalog, selection, "overrides.parallel-tool-calls", value);
-            if (rc == COG_OK && !*value) {
-                rc = optional_field(s, catalog, selection, "defaults", defaults);
-                if (rc == COG_OK && *defaults)
-                    rc = optional_field(s, "models.defaults", defaults, "parallel-tool-calls", value);
-            }
-            if (rc == COG_OK && *value) {
-                o->parallel_tool_calls_set = true;
-                o->parallel_tool_calls = !strcmp(value, "true");
-            }
-        }
-    }
-    cog_config_tree_free(tree);
-    if (rc != COG_OK) return rc;
-    if (o->explicit_options & (COG_CLI_OPT_BASE_URL | COG_CLI_OPT_ENDPOINT | COG_CLI_OPT_CREDENTIAL))
+    if (options->explicit_options & (COG_CLI_OPT_BASE_URL | COG_CLI_OPT_ENDPOINT | COG_CLI_OPT_CREDENTIAL))
         return COG_ERROR_INVALID_ARG;
-    if (o->parallel_tool_calls_set && !strcmp(o->endpoint_name, "openrouter")) return COG_ERROR_UNSUPPORTED;
-    o->model_id = p->model;
-    o->base_url = p->url; o->credential_ref = p->credential;
-    o->explicit_options |= COG_CLI_OPT_MODEL | COG_CLI_OPT_BASE_URL | COG_CLI_OPT_ENDPOINT | COG_CLI_OPT_CREDENTIAL;
+    char directory[4096];
+    cog_result_t rc = settings_directory(NULL, directory);
+    if (rc == COG_OK) {
+        const char *model = (options->explicit_options & COG_CLI_OPT_MODEL) ? options->model_id : NULL;
+        rc = cog_settings_resolve_profile(directory, name, model, profile);
+    }
+    if (rc != COG_OK) return rc;
+    if (profile->system_prompt_file[0]) return COG_ERROR_UNSUPPORTED;
+    if (!profile->credential_ref[0]) return COG_ERROR_NOT_FOUND;
+    options->endpoint_name = !strcmp(profile->contract, "openrouter.chat-completions")
+        ? "openrouter" : profile->contract;
+    options->model_id = profile->model;
+    options->base_url = profile->base_url;
+    options->credential_ref = profile->credential_ref;
+    options->parallel_tool_calls_set = profile->parallel_tool_calls_set;
+    options->parallel_tool_calls = profile->parallel_tool_calls;
+    options->explicit_options |= COG_CLI_OPT_MODEL | COG_CLI_OPT_BASE_URL |
+        COG_CLI_OPT_ENDPOINT | COG_CLI_OPT_CREDENTIAL;
     return COG_OK;
 }

@@ -832,9 +832,12 @@ fail at edit time; commit checks required fields and named references.
 The editor also supports provider-local model aliases (`id` and an optional
 `defaults` reference), a `parallel-tool-calls` model default or per-offering
 override, and agent instruction sources and ordered, space-separated profile
-names. Standalone profile selection uses connection, catalog and parallel-tool-call
-settings. Agent selection and loading profile-owned system prompts are separate
-runtime integration steps.
+names. The installed settings API resolves a committed profile or an agent and
+its profile from a single file read. The selection carries the adapter ID,
+connection, model and offering overrides along with any relative instruction
+paths. The CLI uses the same profile resolver. Runtime startup loads the
+selected instruction sources separately, against the host's bounds and tool
+policy.
 The noninteractive commands are documented in the
 [CLI configuration reference](../applications/cog-cli/CONFIGURATION.md#offline-settings-commands).
 

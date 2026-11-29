@@ -50,6 +50,30 @@ with tempfile.TemporaryDirectory(prefix="runtime-installed-", dir=build) as temp
                       "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread"]
     run(configure, root, env)
     run(["cmake", "--build", consumer, "--parallel", "2"], root, env)
-    run([consumer / "installed_runtime"], root, env)
+    settings = root / "settings"
+    settings.mkdir()
+    (settings / "settings.conf").write_text(
+        "# revision 5\n"
+        "apis.local.contract = openai.chat-completions\n"
+        "apis.local.revision = 1\n"
+        "apis.future.contract = openai.responses\n"
+        "apis.future.revision = 1\n"
+        "providers.local.api = local\n"
+        "providers.local.base-url = http://127.0.0.1:8080/v1\n"
+        "providers.local.credential-ref = env:COG_FIXTURE_SECRET\n"
+        "providers.local.models.operator.id = operator/v1\n"
+        "providers.local.models.operator.defaults = bounded\n"
+        "models.defaults.bounded.parallel-tool-calls = false\n"
+        "providers.future.api = future\n"
+        "profiles.future.provider = future\n"
+        "profiles.dev.provider = local\n"
+        "profiles.dev.model = operator\n"
+        "profiles.dev.system-prompt = operator\n"
+        "prompts.operator.file = prompts/operator.md\n"
+        "profiles.selected = dev\n"
+        "agents.reviewer.instructions = agents/reviewer.md\n"
+        "agents.reviewer.preferred-profiles = dev future\n"
+    )
+    run([consumer / "installed_runtime", settings], root, env)
     run([consumer / "installed_ui_fixture"], root, env)
 print("CLI-disabled relocated installed runtime consumer passed")
