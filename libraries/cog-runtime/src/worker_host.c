@@ -472,7 +472,8 @@ static cog_result_t bootstrap_duplicate(cog_cli_worker_host_t *worker,cli_secret
         &transport,exchange->scratch+5U,exchange->scratch_capacity-5U,&profile_length);
     if(rc==COG_OK) {
         cli_wire_writer_t prefix={exchange->scratch,0U,true};
-        cli_wire_put(&prefix,exchange->purpose,1U);cli_wire_put(&prefix,exchange->reload_attempts_used,4U);
+        cli_wire_put(&prefix,exchange->named_profiles ? CLI_BOOTSTRAP_STAGED_NAMED : exchange->purpose,1U);
+        cli_wire_put(&prefix,exchange->reload_attempts_used,4U);
         cog_cli_control_message_t original=*message;original.payload=exchange->scratch;
         original.payload_len=profile_length+5U;
         rc=cog_cli_control_encode(&original,exchange->frame,exchange->frame_capacity,&frame_length);
@@ -506,6 +507,8 @@ static cog_result_t bootstrap(cog_cli_worker_host_t *worker,const cog_cli_contro
     if(message->payload_len<17U) return COG_ERROR_PROTOCOL;
     cli_wire_reader_t reader={message->payload,message->payload_len,0U,true};
     uint8_t purpose=(uint8_t)cli_wire_get(&reader,1U);
+    bool named_profiles = purpose == CLI_BOOTSTRAP_STAGED_NAMED;
+    if (named_profiles) purpose = 3U;
     uint32_t attempts=(uint32_t)cli_wire_get(&reader,4U);
     if(purpose<1U || purpose>4U || attempts>64U ||
        ((purpose==1U || purpose==2U) && attempts!=0U) || (purpose==4U && attempts==0U) ||
@@ -549,7 +552,9 @@ static cog_result_t bootstrap(cog_cli_worker_host_t *worker,const cog_cli_contro
         cog_cli_configuration_free(configuration);return COG_ERROR_PROTOCOL;
     }
     if(exchange->wire!=0U) exchange->retired_through=exchange->wire;
-    secret_bind(exchange,message);exchange->purpose=purpose;exchange->reload_attempts_used=attempts;
+    secret_bind(exchange,message);
+    exchange->named_profiles = named_profiles;
+    exchange->purpose=purpose;exchange->reload_attempts_used=attempts;
     exchange->generation=number;exchange->probe=probe;exchange->source=configuration;
     if(configuration!=NULL) {
         if(purpose==1U) {
@@ -961,6 +966,7 @@ static cog_result_t handoff_receive(cog_cli_worker_host_t *worker,cli_executor_s
             return COG_ERROR_INVALID_STATE;
         {
             cog_cli_execution_admission_t admission={0};admission.kind=COG_CLI_EXECUTION_STAGED;
+            admission.delegation_capabilities.named_profiles = slot->profile.named_profiles;
             admission.configuration=slot->pending_profile;slot->pending_profile=NULL;
             admission.session_id=slot->session;admission.expected=request.expected;admission.next=request.next;
             admission.checkpoint=request.checkpoint;admission.configuration_generation=slot->configuration_generation;

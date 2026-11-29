@@ -34,6 +34,10 @@ static cog_result_t validate(const cog_cli_execution_admission_t *a)
         (o->session_action == COG_CLI_SESSION_RECOVER && !offline_recovery) ||
         o->socket_path != NULL) return COG_ERROR_INVALID_ARG;
     bool is_child = a->kind == COG_CLI_EXECUTION_LOCAL_CHILD || a->kind == COG_CLI_EXECUTION_REMOTE_CHILD;
+    const cli_delegation_capabilities_t caps = a->delegation_capabilities;
+    if ((is_child && caps.named_profiles) ||
+        (a->kind != COG_CLI_EXECUTION_ROOT && (caps.background || caps.durable_results)))
+        return COG_ERROR_INVALID_ARG;
     if (is_child) {
         size_t n;
         if (!id_valid(a->parent_session_id) || a->absolute_deadline_ms == 0U ||

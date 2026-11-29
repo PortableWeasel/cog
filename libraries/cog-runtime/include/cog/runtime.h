@@ -138,7 +138,10 @@ typedef struct cog_runtime_scope_binding {
  * Parent-only delegate accepts {"tasks":[{"task":STRING,"agent":STRING?,
  * "skills":[STRING,...]?,"profile":STRING?},...]}, 1..16 tasks. The installed CLI
  * resolves an optional committed profile at group reservation. Omission inherits
- * the parent connection. Embedded hosts without settings resolution return
+ * the parent connection. Provider-facing declarations include profile only when
+ * a resolver is available and background only when the parent accepts ordered
+ * child events. The original descriptor remains the identity for grants and
+ * persisted snapshots. Hosts without settings resolution return
  * UNSUPPORTED for an explicit profile. Role/skill names are exact, with no duplicate
  * keys or skills and no other properties. Model choices pass the same validated
  * child_select constructor as host choices; conflicting choices fail closed.

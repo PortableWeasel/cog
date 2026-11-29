@@ -63,19 +63,22 @@ install_context(cog_cli_app_t *app,
 }
 static void restrict_prompt_tools(cog_runtime_t *r, cog_prompt_bundle_t *prompt,
                                   bool for_model) {
-  const bool offer_child_result = for_model && r->coordinated_root != NULL;
-  if (r->disabled_tool_count == 0U && !offer_child_result)
+  const bool project = for_model && r->prompt_bindings != NULL;
+  if (r->disabled_tool_count == 0U && !project)
     return;
+  const cli_delegation_capabilities_t caps = r->app->headless->delegation_capabilities;
   size_t count = 0U;
   cog_prompt_tool_policy_t child_result_policy = COG_PROMPT_TOOL_DENY;
   for (size_t i = 0U; i < prompt->tool_count; i++) {
     const cog_prompt_tool_binding_t binding = prompt->tools[i];
     if (cli_runtime_tool_disabled(r, binding.descriptor)) continue;
     r->prompt_bindings[count++] = binding;
-    if (binding.descriptor == &cog_runtime_delegation_tools.tools[0])
+    if (binding.descriptor == &cog_runtime_delegation_tools.tools[0]) {
       child_result_policy = binding.policy;
+      if (project) r->prompt_bindings[count - 1U].descriptor = cli_delegation_declaration(caps);
+    }
   }
-  if (offer_child_result && child_result_policy != COG_PROMPT_TOOL_DENY)
+  if (project && caps.durable_results && child_result_policy != COG_PROMPT_TOOL_DENY)
     r->prompt_bindings[count++] = (cog_prompt_tool_binding_t){
         &cli_runtime_child_result_tool, child_result_policy};
   prompt->tools = r->prompt_bindings;
@@ -545,7 +548,10 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
     goto fail;
   }
   bool coordinated = local_root || installed != NULL || (override == NULL && config->workers != NULL);
-  if (local_root) {
+  bool has_delegate = false;
+  for (size_t i = 0; i < config->tools.binding_count; ++i)
+    if (config->tools.bindings[i].descriptor == &cog_runtime_delegation_tools.tools[0]) has_delegate = true;
+  if (has_delegate || (config->mutable_tool_availability && config->tools.binding_count)) {
     r->prompt_bindings = calloc(config->tools.binding_count + 1U, sizeof(*r->prompt_bindings));
     if (r->prompt_bindings == NULL) { rc = COG_ERROR_NOMEM; goto fail; }
   }
@@ -559,9 +565,8 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
   }
   if (config->mutable_tool_availability && config->tools.binding_count != 0U) {
     r->disabled_tools = calloc(config->tools.binding_count, sizeof(*r->disabled_tools));
-    r->prompt_bindings = calloc(config->tools.binding_count, sizeof(*r->prompt_bindings));
     r->tools_json_scratch = malloc(config->limits.max_context_bytes);
-    if (!r->disabled_tools || !r->prompt_bindings || !r->tools_json_scratch) {
+    if (!r->disabled_tools || !r->tools_json_scratch) {
       rc = COG_ERROR_NOMEM;
       goto fail;
     }
@@ -576,6 +581,7 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
     } else if (local_root) {
       r->coordinated_root = supplied;
       supplied = NULL;
+      host.durable_child_results = true;
       host.resolved_root = r->coordinated_root;
       host.resolved_observer = override->observer;
       host.net_config = override->local_child_net;

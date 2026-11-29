@@ -25,7 +25,7 @@ static cog_prompt_tool_policy_t runtime_policy(const cog_cli_app_t *app,
 {
     cog_runtime_t *r=app->runtime_owner;
     if (strcmp(name, cli_runtime_child_result_tool.name) == 0) {
-        if (r == NULL || r->coordinated_root == NULL ||
+        if (r == NULL || !app->headless || !app->headless->delegation_capabilities.durable_results ||
             cli_runtime_tool_disabled(r, &cog_runtime_delegation_tools.tools[0]))
             return COG_PROMPT_TOOL_DENY;
         name = cog_runtime_delegation_tools.tools[0].name;
@@ -131,6 +131,8 @@ static bool json_append(cog_cli_app_t *app,size_t *used,const char *text,size_t 
 static cog_result_t append_tool(cog_cli_app_t *app, size_t *used, const cog_tool_t *tool)
 {
     if (*used > 1U && !json_append(app, used, ",", 1U)) return COG_ERROR_LIMIT;
+    if (tool == &cog_runtime_delegation_tools.tools[0] && app->headless)
+        tool = cli_delegation_declaration(app->headless->delegation_capabilities);
     size_t written;
     cog_result_t rc = cog_chat_completions_render_tool(tool, app->tools_json + *used,
         app->tools_json_capacity - *used, &written);
@@ -151,6 +153,11 @@ cog_result_t cli_runtime_tools_json(cog_cli_app_t *app,
         if(!role_ok)continue;
         cog_result_t rc = append_tool(app, &used, b->descriptor);
         if (rc != COG_OK) return rc;
+        if (b->descriptor == &cog_runtime_delegation_tools.tools[0] && app->headless &&
+            app->headless->delegation_capabilities.durable_results) {
+            rc = append_tool(app, &used, &cli_runtime_child_result_tool);
+            if (rc != COG_OK) return rc;
+        }
     }
     if(!json_append(app,&used,"]",1U))return COG_ERROR_LIMIT;
     app->tools_json_len=used;return COG_OK;

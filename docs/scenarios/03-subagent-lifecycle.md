@@ -13,7 +13,12 @@ For an oversized standalone child reply, the coordinator preserves its terminal
 outcome and returns a durable session reference. Resuming the parent exposes
 `read_child_result` under the existing delegation grant. The parent follows
 bounded page offsets and cannot read children named only by another session.
-See the `cli-chat-completions-history` acceptance fixture.
+The provider sees a task `profile` field on a headless parent with a resolver.
+A standalone parent omits that field and refuses an unsolicited named profile
+before any child request. Both accept an omitted profile and inherit the parent
+connection. For the same oversized local child reply, the headless parent
+reports a capture-limit failure and the standalone parent returns its durable
+reference. See the `cli-chat-completions-history` acceptance fixture.
 
 O9 executable update: the canonical CTest now runs actual local/native REAL
 child work, durable parent results and cancellation. Historical registry-only

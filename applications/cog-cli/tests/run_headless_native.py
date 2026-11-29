@@ -49,6 +49,10 @@ def main():
                                 "function": {"name": "start_background", "arguments": json.dumps(arguments)}}]}
                             finish = "tool_calls"
                     elif "delegate" in names:
+                        delegate = next(t["function"] for t in request["tools"] if t["function"]["name"] == "delegate")
+                        properties = delegate["parameters"]["properties"]
+                        assert ("profile" in properties["tasks"]["items"]["properties"]) == (mode == "handoff")
+                        assert "background" not in properties
                         round_number = int(task.split()[-1])
                         if messages[-1]["role"] == "tool":
                             print("parent TOOL result:", messages[-1]["content"], flush=True)

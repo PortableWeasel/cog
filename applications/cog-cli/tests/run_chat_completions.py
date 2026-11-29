@@ -47,6 +47,12 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                     pass
         raise AssertionError("Provider request did not originate in the coordinator or its worker")
 
+    def delegate_fields(request):
+        declaration = next(t["function"] for t in request["tools"] if t["function"]["name"] == "delegate")
+        options = declaration["parameters"]["properties"]
+        assert "background" not in options
+        return options["tasks"]["items"]["properties"]
+
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             assert self.path == "/v1/models"
@@ -103,11 +109,30 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 assert [m["result"] for m in members] == [
                     "Recovered from refused search", "Hello from the child"]
                 delta["content"] = "Both children finished"
-            if last.get("content") == "Delegate a long reply":
+            if last.get("content") == "Try an explicit profile":
+                assert "profile" not in delegate_fields(req)
+                delta = {"tool_calls": [{"index": 0, "id": "explicit_profile", "type": "function",
+                         "function": {"name": "delegate", "arguments": json.dumps({
+                             "tasks": [{"task": "Give the fixture greeting", "profile": "router"}]})}}]}
+                finish = "tool_calls"
+            if last.get("tool_call_id") == "explicit_profile":
+                assert "unsupported" in last["content"], last
+                delta["content"] = "Profile refused"
+            if last.get("content") in ("Delegate a long reply", "Headless long reply"):
+                headless = last["content"] == "Headless long reply"
+                names = {t["function"]["name"] for t in req["tools"]}
+                assert ("read_child_result" in names) == (not headless)
+                assert ("profile" in delegate_fields(req)) == headless
                 delta = {"tool_calls": [{"index": 0, "id": "delegate_long", "type": "function",
                          "function": {"name": "delegate", "arguments":
                                       '{"tasks":[{"task":"Give the durable fixture reply"}]}'}}]}
                 finish = "tool_calls"
+                if headless:
+                    delta["tool_calls"][0]["id"] = "headless_long"
+            if last.get("tool_call_id") == "headless_long":
+                member = json.loads(last["content"].split("\n", 1)[1])["members"][0]
+                assert member["status"] != 2 and "exceeds negotiated capture" in member["result"], member
+                delta["content"] = "Headless capture limit"
             if last.get("content") == "Give the durable fixture reply":
                 assert "read_child_result" not in {entry["function"]["name"] for entry in req.get("tools", [])}
                 delta["content"] = durable_reply
@@ -149,6 +174,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 finish = "tool_calls"
             last = req["messages"][-1]
             if last.get("content") in ("Dispatch the pair", "Named dispatch", "Unknown dispatch", "Pinned named dispatch"):
+                assert "profile" in delegate_fields(req)
                 tasks = [{"task": task} for task in ("first child", "second child")]
                 if last["content"] != "Dispatch the pair":
                     tasks[1]["profile"] = "router" if last["content"] == "Named dispatch" else "missing"
@@ -373,6 +399,10 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         retrieval = ["--profile", "router-pinned", *common, "--max-tool-output-bytes", "16384"]
         assert run(*retrieval, "--session", "durable-reply",
                    "--prompt", "Delegate a long reply") == "The child reply is durable\n"
+        before = len(requests)
+        assert run(*retrieval, "--session", "refused-profile",
+                   "--prompt", "Try an explicit profile") == "Profile refused\n"
+        assert len(requests) == before + 2
         ui = root / "ui"
         native = ["--headless", "--socket", ui, "--workers", "1", "--worker-socket", root / "workers",
                   "--child-tools", "read", "--children", "2", "--child-requests", "64", *common]
@@ -423,6 +453,9 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                         assert b"unknown child profile" in diagnostic
             return host.pid
 
+        headless_turn(["--headless", "--socket", ui, *retrieval, "--session", "headless-long"],
+                      "Headless long reply", "Headless capture limit")
+        before = len(requests)
         coordinator = headless_turn([*native, "--session", "dispatch", "--profile", "pinned"],
                                     "Dispatch the pair", "Dispatch finished")
         assert set(child_senders) == {"first child", "second child"}

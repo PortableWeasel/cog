@@ -69,6 +69,9 @@ typedef struct cli_control_lane {
        handle pending frames use that executor outbound stream. See scheduling
        and retirement rules archived under tix show 92a7d46. */
 } cli_control_lane_t;
+/** Wire purpose 3 stages an inheriting parent. Purpose 5 also permits named profiles. */
+enum { CLI_BOOTSTRAP_STAGED_NAMED = 5U };
+
 /** Dedicated PROFILE lane. Re-encode exact pinned generation for duplicate
  * comparison using its ORIGINAL probe snapshot below, not a worker-global
  * current probe or a later store read. NEVER retain secret originals in
@@ -102,6 +105,7 @@ typedef struct cli_secret_exchange {
     uint32_t reload_attempts_used;
     char child_ca[4096]; /**< Child-specific trust path for exact bootstrap replay. */
     uint8_t purpose;
+    bool named_profiles; /**< Staged parent may forward profile names to its coordinator. */
     bool pending, acknowledged;
     const cog_cli_configuration_t *source; /**< Borrow exact owned generation. */
 } cli_secret_exchange_t;

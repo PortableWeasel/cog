@@ -69,6 +69,7 @@ typedef struct cli_group_record {
  * credential callbacks and net_config input pointers are NOT retained. Paths/CA
  * strings have owned constructor copies; diagnostics/signal_fd are borrows. */
 struct cog_cli_host_runtime {
+    cli_delegation_capabilities_t delegation_capabilities;
     cog_runtime_t *instruction_owner; /**< Borrowed stable embedded instruction owner. */
     cog_cli_host_runtime_config_t fixed; /**< Rebound owned path/template pointers;
        root_options=NULL after new, no resolver/caller-source authority. */

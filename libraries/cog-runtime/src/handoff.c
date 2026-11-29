@@ -381,6 +381,7 @@ static cog_result_t handoff_prepare(cog_cli_handoff_t *h)
     cog_result_t context_result=handoff_profile_context(h,s->pending_profile);
     if(context_result!=COG_OK)return context_result;
     cog_cli_execution_admission_t admission = {.kind = COG_CLI_EXECUTION_STAGED,
+        .delegation_capabilities.named_profiles = h->runtime->delegation_capabilities.named_profiles,
         .configuration = s->pending_profile, .session_id = h->runtime->primary_session,
         .configuration_generation = s->configuration_generation, .reload_attempts_used = h->reload_attempts_used,
         .expected = h->expected, .next = h->next, .checkpoint = h->checkpoint, .observer = s->observer};

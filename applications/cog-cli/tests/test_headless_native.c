@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "app_internal.h"
 #include "composition_internal.h"
+#include "settings_command.h"
 #include <curl/curl.h>
 #include <poll.h>
 #include <signal.h>
@@ -81,6 +82,7 @@ int main(int argc,char **argv)
         .shutdown_ms=move && !fault?15000U:3000U,
         .child_profile={.policy=COG_CLI_CHILD_POLICY_INHERIT,.tools=COG_CLI_CHILD_COMMAND,
             .max_tool_rounds=1U,.max_retries=0U},.signal_fd=-1};
+    if (strcmp(argv[7], "handoff") == 0) config.resolve_profile = cog_cli_load_child_profile;
     primary=cog_cli_host_runtime_new(&host,&config);CHECK(primary==COG_OK);
     primary=cog_cli_host_runtime_begin(host);CHECK(primary==COG_OK);
     uint64_t deadline=clock_ms()+10000U;bool done=false;
@@ -211,6 +213,10 @@ int main(int argc,char **argv)
         CHECK(cog_store_owner_read(host->catalog,host->primary_session,&actual,&checkpoint)==COG_OK);
         CHECK(actual.epoch==host->primary_owner.epoch && actual.instance_id==host->primary_owner.instance_id);
         CHECK(i%2U==0U?host->executors[host->primary_slot].app==NULL:host->executors[host->primary_slot].app!=NULL);
+        if (i % 2U == 1U) {
+            const cog_cli_app_t *returned = host->executors[host->primary_slot].app;
+            CHECK(returned->headless->delegation_capabilities.named_profiles == (config.resolve_profile != NULL));
+        }
         fprintf(stderr,"native handoff %u complete epoch=%llu\n",i+1U,(unsigned long long)actual.epoch);
     }
     if (jobs) {

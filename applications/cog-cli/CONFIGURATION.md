@@ -294,6 +294,8 @@ a durable store, and background jobs disabled can offer the model the
 `delegate` tool. The parent can request a local child with
 `{"tasks":[{"task":"Reply with a frank, one-line greeting."}]}`.
 The child uses the same provider and model, and returns its result to the parent.
+Standalone sessions omit the per-task `profile` field. Headless sessions can
+advertise that field because the coordinator resolves named child profiles.
 It cannot delegate again or use workspace tools that require approval in the
 parent. With the default `ask` policy, use `allow` or `deny` at the terminal's
 approval prompt. A saved agent or pinned context can further restrict the tools.

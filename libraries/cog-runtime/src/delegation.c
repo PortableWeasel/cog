@@ -262,8 +262,13 @@ static cog_result_t tool_new(cog_core_t *core,const char *request,size_t length,
     if(h->skills==NULL){handle_storage_free(h);return COG_ERROR_NOMEM;}
     cog_result_t rc=arguments_parse(h,request,length);
     if(rc!=COG_OK) { handle_storage_free(h);return rc; }
-    if (h->background && (!context->coordinator || !app->runtime_owner ||
-        !app->runtime_config.session.max_turn_events)) {
+    const cli_delegation_capabilities_t caps = app->headless->delegation_capabilities;
+    for (size_t i = 0; i < h->request.count; ++i) {
+        if (h->profiles[i] && !caps.named_profiles) {
+            handle_storage_free(h); return COG_ERROR_UNSUPPORTED;
+        }
+    }
+    if (h->background && !caps.background) {
         handle_storage_free(h); return COG_ERROR_UNSUPPORTED;
     }
     const char *session=cog_session_id(app->session),*call=app->call_views[app->tool_index].id;
@@ -517,8 +522,29 @@ cog_result_t cli_delegation_saved(cog_cli_delegation_context_t *context,uint64_t
 static const cog_tool_async_vtable_t delegate_operations={delegate_new,tool_start,tool_poll,tool_cancel,tool_result,tool_destroy};
 static const cog_tool_async_vtable_t send_operations={send_new,tool_start,tool_poll,tool_cancel,tool_result,tool_destroy};
 static const cog_tool_async_vtable_t receive_operations={receive_new,tool_start,tool_poll,tool_cancel,tool_result,tool_destroy};
+#define DELEGATE_PROFILE "\"profile\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"description\":\"Saved child connection profile. Omit to inherit.\"},"
+#define DELEGATE_BACKGROUND "\"background\":{\"type\":\"boolean\"},"
+#define DELEGATE_DESCRIPTION "Run child tasks."
+#define DELEGATE_ASYNC_DESCRIPTION DELEGATE_DESCRIPTION " Set background to true to receive later parent messages and results."
+#define DELEGATE(description, background, profile) \
+    {"delegate", description, "{\"type\":\"object\",\"properties\":{" background \
+     "\"tasks\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":16,\"items\":{\"type\":\"object\",\"properties\":{" \
+     "\"task\":{\"type\":\"string\",\"minLength\":1}," profile "\"agent\":{\"type\":\"string\",\"minLength\":1}," \
+     "\"skills\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1}}}," \
+     "\"required\":[\"task\"],\"additionalProperties\":false}}},\"required\":[\"tasks\"],\"additionalProperties\":false}", \
+     NULL, &delegate_operations, COG_TOOL_SIDE_EFFECTING}
+
+const cog_tool_t *cli_delegation_declaration(cli_delegation_capabilities_t caps)
+{
+    static const cog_tool_t declarations[2][2] = {
+        {DELEGATE(DELEGATE_DESCRIPTION, "", ""), DELEGATE(DELEGATE_DESCRIPTION, "", DELEGATE_PROFILE)},
+        {DELEGATE(DELEGATE_ASYNC_DESCRIPTION, DELEGATE_BACKGROUND, ""),
+         DELEGATE(DELEGATE_ASYNC_DESCRIPTION, DELEGATE_BACKGROUND, DELEGATE_PROFILE)}
+    };
+    return &declarations[caps.background][caps.named_profiles];
+}
 static const cog_tool_t delegation_descriptors[]={
-    {"delegate","Run child tasks. Set background to true to receive later parent messages and results.", "{\"type\":\"object\",\"properties\":{\"background\":{\"type\":\"boolean\"},\"tasks\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":16,\"items\":{\"type\":\"object\",\"properties\":{\"task\":{\"type\":\"string\",\"minLength\":1},\"profile\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"description\":\"Saved child connection profile. Omit to inherit.\"},\"agent\":{\"type\":\"string\",\"minLength\":1},\"skills\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1}}},\"required\":[\"task\"],\"additionalProperties\":false}}},\"required\":[\"tasks\"],\"additionalProperties\":false}",NULL,&delegate_operations,COG_TOOL_SIDE_EFFECTING},
+    DELEGATE(DELEGATE_ASYNC_DESCRIPTION, DELEGATE_BACKGROUND, DELEGATE_PROFILE),
     {"send_message","Send to an admitted sibling ID or to parent for a background task", "{\"type\":\"object\",\"properties\":{\"agent_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":20},\"message\":{\"type\":\"string\",\"maxLength\":4095}},\"required\":[\"agent_id\",\"message\"],\"additionalProperties\":false}",NULL,&send_operations,COG_TOOL_SIDE_EFFECTING},
     {"receive_messages","Receive a bounded whole-message prefix", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}",NULL,&receive_operations,COG_TOOL_SIDE_EFFECTING}
 };

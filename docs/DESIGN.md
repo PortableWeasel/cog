@@ -925,7 +925,16 @@ UPDATE receipt consumption precedes physical slot reuse. Transport-copy
 ownership, semantic request ownership and reply-delivery retention remain
 separate, with bounded resend eligibility and unchanged operation deadlines.
 
-The installed coordinator resolves each optional `delegate.tasks[].profile` at
+At launch the coordinator records which delegation options the parent can use.
+It passes those capabilities to the executor before provider preflight. Both
+prompt compilation and direct tool JSON use them to declare named profiles and
+background delivery. Admission checks the same capabilities before starting any
+child. The canonical descriptor remains the identity for grants and saved
+instructions. A staged parent carries the coordinator’s named-profile capability
+across handoff. Only a parent with durable child-result retrieval offers
+`read_child_result` or refers the model to it when a reply exceeds inline capacity.
+
+The installed headless coordinator resolves each optional `delegate.tasks[].profile` at
 group reservation. Provider settings, credential, trust bundle and child prompt
 are pinned before STARTED. An omitted name inherits the active parent generation.
 Local and native children use the same configuration and restricted prompt.

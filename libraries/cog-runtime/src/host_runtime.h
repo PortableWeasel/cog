@@ -59,6 +59,7 @@ typedef struct cog_cli_host_runtime_config {
        and no UI socket. Its bound provider stays borrowed through host close. */
     struct cog_cli_observer *resolved_observer; /**< Optional borrowed root observer,
        valid through host close when resolved_root is supplied. */
+    bool durable_child_results; /**< Parent can retrieve a bounded page from a saved child reply. */
     bool headless; /**< Explicit embedded host: no UI endpoint or automatic root-view ACK. */
     const cog_runtime_config_t *runtime_config; /**< Borrowed constructor override for resolved root admission; NULL for legacy host. */
     const char *ui_socket; /**< Required unless headless, then must be NULL. Copied local Unix path. One UI endpoint

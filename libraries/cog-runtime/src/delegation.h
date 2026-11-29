@@ -82,6 +82,17 @@ cog_result_t cog_cli_delegation_prepare(cog_cli_delegation_context_t *context,
  * literals or runtime registration. Advertise only enabled descriptors/masks.
  */
 extern const cog_tool_table_t cog_cli_delegation_tools;
+
+/** Host-owned launch capabilities. Copied to the parent executor before
+ * provider preflight. A zero-initialized child receives no parent capabilities. */
+typedef struct cli_delegation_capabilities {
+    bool named_profiles;
+    bool background;
+    bool durable_results;
+} cli_delegation_capabilities_t;
+
+/** Provider-facing declaration only. Execution and snapshots use the original. */
+const cog_tool_t *cli_delegation_declaration(cli_delegation_capabilities_t capabilities);
 /** Explicit parsing constructor helper; validates complete immutable delegate
  * arguments and returns task count. Temporary bounded allocation is released
  * before return; no registry/effect/policy mutation. */

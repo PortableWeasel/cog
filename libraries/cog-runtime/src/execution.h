@@ -10,6 +10,7 @@
 #ifndef COG_CLI_EXECUTION_H
 #define COG_CLI_EXECUTION_H
 #include "configuration.h"
+#include "delegation.h"
 #include "instruction_transfer.h"
 #include "observation.h"
 #include "control.h"
@@ -34,6 +35,7 @@ typedef enum cog_cli_execution_kind {
  */
 typedef struct cog_cli_execution_admission {
     cog_cli_execution_kind_t kind;
+    cli_delegation_capabilities_t delegation_capabilities;
     const cog_runtime_config_t *runtime_config; /**< Private constructor-only override. */
     cog_runtime_t *runtime_owner; /**< Borrowed preconstructed owner for initial preflight. */
     cog_cli_configuration_t *configuration; /**< Owned resolved generation,

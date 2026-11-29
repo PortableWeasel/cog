@@ -264,7 +264,7 @@ cog_result_t cli_runtime_reserve(cog_cli_host_runtime_t *r,
             inherited = owner->child_snapshots[i];
         }
         cog_instruction_snapshot_t *instructions = NULL;
-        if (r->fixed.resolve_profile && length && length < sizeof(member->profile_name))
+        if (r->delegation_capabilities.named_profiles && length && length < sizeof(member->profile_name))
             rc = r->fixed.resolve_profile(name, q->pinned_configuration, mirror,
                 &r->fixed.child_profile, inherited, &member->selection, &instructions,
                 member->ca_bundle, sizeof(member->ca_bundle));
@@ -1518,6 +1518,10 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
     if (r == NULL) { cog_cli_configuration_free(resolved); return COG_ERROR_NOMEM; }
     r->workspace_directory_fd = -1; r->store_directory_fd = -1;
     r->bounds = bounds; r->fixed = *config; r->fixed.root_options = NULL; r->fixed.prepared_root = NULL;
+    r->delegation_capabilities = (cli_delegation_capabilities_t){
+        .named_profiles = config->resolve_profile != NULL,
+        .background = config->runtime_owner && config->runtime_config && config->runtime_config->session.max_turn_events != 0U,
+        .durable_results = config->durable_child_results};
     r->fixed.resolved_root = NULL; r->fixed.resolved_observer = NULL;
     r->fixed.children = bounds.children; r->fixed.ui_clients = bounds.clients;
     r->fixed.controller_reconnect_ms = config->controller_reconnect_ms == 0U ? 3000U : config->controller_reconnect_ms;
@@ -1605,7 +1609,8 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
     cog_cli_execution_admission_t admission = {.kind = COG_CLI_EXECUTION_ROOT,
         .configuration = resolved, .configuration_generation = r->active_configuration,
         .observer = config->resolved_root != NULL ? config->resolved_observer : root->observer,
-        .runtime_config = config->runtime_config, .runtime_owner=config->runtime_owner};
+        .runtime_config = config->runtime_config, .runtime_owner=config->runtime_owner,
+        .delegation_capabilities = r->delegation_capabilities};
     resolved = NULL;
     const bool jobs = options->background_job_timeout_ms != 0U;
     rc = jobs ? cli_runtime_job_primary_new(&root->app, &admission) :
@@ -2060,7 +2065,7 @@ static cog_result_t host_local_terminal(cog_cli_host_runtime_t *r, cli_executor_
     cli_group_record_t *group = host_slot_group(r, slot);
     if (group == NULL) return COG_ERROR_INVALID_STATE;
     if (length > group->result_payload_cap) {
-        if (r->instruction_owner != NULL && r->instruction_owner->coordinated_root != NULL) {
+        if (r->delegation_capabilities.durable_results) {
             text = "Reply stored in the durable child session. Use read_child_result with this member's session ID.";
         } else {
             status = COG_AGENT_STATUS_FAILED; outcome = COG_ERROR_LIMIT;
@@ -2172,7 +2177,8 @@ static cog_result_t host_profile_send(cog_cli_host_runtime_t *r, cli_worker_reco
         if (rc != COG_OK) return rc;
         if (secret->body_length > secret->scratch_capacity - 5U) return COG_ERROR_LIMIT;
         cli_wire_writer_t payload = {secret->scratch, 0U, true};
-        cli_wire_put(&payload, purpose, 1U); cli_wire_put(&payload, secret->reload_attempts_used, 4U);
+        cli_wire_put(&payload, purpose == 3U && r->delegation_capabilities.named_profiles ? CLI_BOOTSTRAP_STAGED_NAMED : purpose, 1U);
+        cli_wire_put(&payload, secret->reload_attempts_used, 4U);
         cli_wire_bytes(&payload, secret->body, secret->body_length);
         cog_cli_control_message_t m = {.kind = COG_CLI_CONTROL_BOOTSTRAP, .lane = COG_CLI_LANE_PROFILE,
             .runtime_incarnation = r->runtime_incarnation, .sender_incarnation = r->runtime_incarnation,
