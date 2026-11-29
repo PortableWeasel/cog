@@ -55,12 +55,12 @@ static int roles(void)
 static int invalid(void)
 {
     static const char *const cases[][5] = {
-        {"--socket=/ui", NULL}, {"--headless", NULL},
+        {"--socket=/ui", NULL},
         {"--headless", "--socket=/ui", "--interactive", NULL},
         {"--headless", "--socket=/ui", "--no-store", NULL},
         {"--headless", "--socket=/ui", "--sessions", NULL},
         {"--headless", "--socket=/ui", "--recover=id", "--fenced", NULL},
-        {"--headless", "--socket=/ui", "--workers=1", NULL},
+        {"--headless", "--worker-socket=/workers", NULL},
         {"--headless", "--socket=/ui", "--workers=9", NULL},
         {"--headless", "--socket=/ui", "--worker-socket=/ui", "--workers=1", NULL},
         {"--headless", "--socket=/ui", "--children=17", NULL},

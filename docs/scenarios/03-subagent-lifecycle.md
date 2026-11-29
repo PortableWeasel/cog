@@ -175,3 +175,14 @@ child requests, checks the tool declarations and parent result, then resumes
 after removing the original instructions. An invalid profile fails before the
 provider request. Dispatch uses the existing [runtime](../../libraries/cog-runtime/include/cog/runtime.h)
 and [instruction selection](../../libraries/cog-runtime/include/cog/runtime_instructions.h) contracts.
+
+The installed coordinator accepts a committed profile name on each
+delegate task. The group reservation resolves all named connections before
+STARTED. An omitted name retains the parent generation. The child receives
+the parent's workspace and intersected tool and budget ceilings in either
+placement. The installed fixture switches a native child between HTTP and TLS
+connections, checks the credential and output ceiling on the wire, and runs
+both local and native children with a saved child prompt under plain and
+instruction-pinned parents. A failed lookup rejects the group before any child provider call.
+The controller discovers the coordinator in its workspace and receives the
+parent's correlated result over the same socket.

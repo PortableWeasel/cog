@@ -51,20 +51,26 @@ def main():
     processes, streams = [], []
     with tempfile.TemporaryDirectory(prefix="local-", dir=scratch) as directory:
         root = Path(directory)
-        socket = root / "ui.sock"
+        workspace = root / "ws"
+        workspace.mkdir()
+        config = root / "launch.conf"
+        config.write_text("workspace.root = " + str(root) + "\nstore.directory = " + str(root / "unused") + "\n")
+        env["COG_WORKSPACE"] = str(workspace)
+        socket = workspace / ".cog.sock"
         def start(name, arguments):
             output, diagnostic = root / (name + ".out"), root / (name + ".err")
             out, err = output.open("wb"), diagnostic.open("wb")
             streams.extend([out, err])
             process = subprocess.Popen([str(executable), *arguments], stdin=subprocess.PIPE,
-                                       stdout=out, stderr=err, env=env)
+                                       stdout=out, stderr=err, env=env, cwd=workspace)
             processes.append(process)
             return process, output
         try:
             host, host_output = start("host", ["--headless", "--mock", "--store", str(root / "store"),
-                "--socket", str(socket), "--children", "1", "--prompt", "initial"])
+                "--config", str(config), "--children", "1", "--prompt", "initial"])
             wait_for(socket.exists, [host])
-            watch, watch_output = start("watch", ["--watch", str(socket)])
+            assert (root / "store").is_dir() and not (root / "unused").exists()
+            watch, watch_output = start("watch", ["--watch"])
             initial = wait_for(lambda: completed(watch_output, "initial"), [host, watch])
             controller, controller_output = start("controller", ["--attach", str(socket)])
             wait_for(lambda: completed(controller_output, "initial"), [host, controller])

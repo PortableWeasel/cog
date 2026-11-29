@@ -10,7 +10,7 @@
 #include <poll.h>
 #include <limits.h>
 
-enum { INSTRUCTION_BYTES = 256U * 1024U, CONTEXT_SLOTS = 16U };
+enum { INSTRUCTION_BYTES = CLI_HOST_INSTRUCTION_BYTES, CONTEXT_SLOTS = 16U };
 
 static const char *workspace_scope(const char *root, const char *directory)
 {

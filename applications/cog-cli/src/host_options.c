@@ -92,7 +92,7 @@ static cog_result_t set_host(cog_cli_host_options_t *o, enum host_flag flag,
         if (o->role != COG_CLI_HOST_STANDALONE) return COG_ERROR_INVALID_ARG;
         o->role = flag == H_HEADLESS ? COG_CLI_HOST_HEADLESS : flag == H_ATTACH ?
             COG_CLI_HOST_ATTACH : flag == H_WATCH ? COG_CLI_HOST_WATCH : COG_CLI_HOST_WORKER;
-        if (flag == H_ATTACH || flag == H_WATCH) o->client.socket_path = value;
+        if (flag == H_ATTACH || flag == H_WATCH) o->client.socket_path = value ? value : ".cog.sock";
         return COG_OK;
     case H_PROFILE: o->profile = value; return COG_OK;
     case H_AGENT: o->agent = value; return COG_OK;
@@ -165,7 +165,7 @@ static cog_result_t host_finish(cog_cli_host_options_t *o, uint32_t seen,
         if (count > 1) {
             if (count != 2 || (strcmp(filtered[1], "--help") != 0 && strcmp(filtered[1], "-h") != 0))
                 return host_bad(exit_code);
-            if (fputs("Usage: cog-cli --attach PATH | --watch PATH [--reconnect-ms N] [--projection-bytes N]\n", stdout) == EOF ||
+            if (fputs("Usage: cog-cli --attach [PATH] | --watch [PATH] [--reconnect-ms N] [--projection-bytes N]\n", stdout) == EOF ||
                 fflush(stdout) != 0) return COG_ERROR_IO;
             return COG_ERROR_ABORTED;
         }
@@ -196,14 +196,14 @@ static cog_result_t host_finish(cog_cli_host_options_t *o, uint32_t seen,
             o->application.session_action == COG_CLI_SESSION_RECOVER)) return host_bad(exit_code);
         return COG_OK;
     }
-    if (interactive || sockets != 1U || o->application.socket_path == NULL ||
+    if (interactive || sockets > 1U ||
         o->application.store_mode == COG_CLI_STORE_DISABLED ||
         o->application.session_action == COG_CLI_SESSION_LIST ||
         o->application.session_action == COG_CLI_SESSION_RECOVER)
         return host_bad(exit_code);
-    if ((o->runtime.workers == 0U) != (o->runtime.worker_socket == NULL))
+    if (o->runtime.workers == 0U && o->runtime.worker_socket)
         return host_usage_error(exit_code, "cog-cli: use --workers N and --worker-socket PATH together for native dispatch\n");
-    if (o->runtime.worker_socket && strcmp(o->runtime.worker_socket, o->application.socket_path) == 0)
+    if (o->application.socket_path && o->runtime.worker_socket && strcmp(o->runtime.worker_socket, o->application.socket_path) == 0)
         return host_usage_error(exit_code, "cog-cli: --socket and --worker-socket require distinct paths\n");
     o->application.interactive = false;
     o->runtime.ui_socket = o->application.socket_path;
@@ -253,6 +253,8 @@ cog_result_t cog_cli_host_options_open(cog_cli_host_options_t *out,
             if (host_flags[flag].value) {
                 value = strchr(arg, '=');
                 if (value != NULL) ++value;
+                else if ((f == H_ATTACH || f == H_WATCH) &&
+                         (i + 1 == argc || argv[i + 1][0] == '-')) value = ".cog.sock";
                 else if (i + 1 < argc) value = argv[++i];
                 if (value == NULL || *value == '\0') return host_bad(exit_code);
             } else if (strchr(arg, '=') != NULL) return host_bad(exit_code);

@@ -25,6 +25,7 @@ typedef struct cog_cli_host_options {
     cog_cli_worker_startup_t worker;
     const char *profile; /**< Explicit committed standalone or headless profile. */
     const char *agent; /**< Explicit committed standalone or headless agent. */
+    char default_ui[4096], default_worker[4096]; /**< Derived from effective workspace. */
     bool adopt_legacy; /**< Explicit initial context adoption on resume. */
     void *owned_parse_storage; /**< Only close releases, no public ownership. */
 } cog_cli_host_options_t;
@@ -39,7 +40,9 @@ typedef struct cog_cli_host_options {
  * per token, startup file read, secret resolver, net/store/provider or fork.
  * Headless --socket/--workers/--worker-socket/--children/--child-requests/
  * --child-tools/--child-policy use host bounds in HOST_RUNTIME/CONTROL contracts.
- * Attach/watch accept only socket, finite reconnect/output bounds and help;
+ * Headless socket paths may be omitted and are derived after layered workspace
+ * resolution. Attach/watch default to .cog.sock in the current directory and
+ * accept an explicit socket, finite reconnect/output bounds and help;
  * Internal worker grammar (all seven options required exactly once):
  * --worker --control-socket PATH --worker-incarnation U64 --worker-number U64
  * --parent-pid U64 --executor-slots N --frame-bytes N. U64 identities/PID and

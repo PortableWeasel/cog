@@ -34,6 +34,10 @@ typedef struct cog_cli_safe_labels {
 cog_result_t cog_cli_configuration_new(cog_cli_configuration_t **out,
                                        const cog_cli_options_t *input,
                                        uint64_t generation);
+/** Installed headless startup uses the layered workspace (default cwd) and
+ * a durable .cog-store below it when no store was selected. */
+cog_result_t cli_configuration_headless_new(cog_cli_configuration_t **out,
+    const cog_cli_options_t *input, uint64_t generation);
 /** @brief Independently own an exact resolved generation without source IO.
  * @param[out] out Empty output slot for owned unbound copy, NULL on failure;
  * configuration_free matches. Must not overwrite the caller's current owner slot.

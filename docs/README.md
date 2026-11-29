@@ -237,28 +237,43 @@ permits; GAP requests an atomic replacement, never tool replay. Keep Unix socket
 paths short. NEW refuses an existing identity; explicitly use `--resume ID` to
 restart one.
 
-A coordinator can select a committed Chat Completions profile and its pinned
-system prompt. With a configured `local-vllm` profile and its credential in the
-environment, start the host from the workspace you want the children to read.
-For first-time setup, follow the [local-vllm profile example](../applications/cog-cli/CONFIGURATION.md#run-a-chat-completions-profile).
+With a committed profile called `opencode-deepseek` and its credential available,
+run the following from the workspace. The coordinator runs in the foreground.
 
-```bash
-mkdir -p build
-cog --headless --profile local-vllm --session review \
-  --store "$PWD/build/review-store" --workspace "$PWD" \
-  --socket "$PWD/build/review.sock" --worker-socket "$PWD/build/review-workers.sock" \
-  --workers 1 --children 2 --child-requests 64 --child-tools read,search \
-  --child-policy inherit --tool-policy ask
+```sh
+cog --headless --profile opencode-deepseek --workers 1 --child-tools read --tool-policy allow
 ```
 
-In another terminal, run `cog --attach "$PWD/build/review.sock"` and ask the
-model to delegate two tasks. The controller can approve the parent delegation.
-For autonomous child reads, select a parent agent that grants the required
-tools and use `--tool-policy allow` with the intended workspace. Child tool
-grants are bounded by the parent, the selected agent and `--child-tools`.
-After shutdown, replace `--session review` with `--resume review` to restore
-the saved history and instructions. Use `--agent NAME` to select an agent's
-preferred profile, or combine it with an explicit compatible `--profile`.
+Open a second terminal in the same directory and attach.
+
+```sh
+cog --attach
+```
+
+Paste this request into the controller. The first task inherits the effective
+parent configuration. The second explicitly selects the committed profile.
+
+```text
+Call delegate with {"tasks":[{"task":"Read AGENTS.md and summarize the project in one sentence."},{"task":"Read AGENTS.md and list the build command.","profile":"opencode-deepseek"}]}. Report both results.
+```
+
+After the answer arrives, enter `/shutdown` to stop the coordinator. To detach
+and keep it running, enter `/quit`. Use `cog --watch` in the workspace to
+observe. The launch grants the parent automatic tool execution and limits
+children to the read tool. To approve parent tool calls individually, use
+`--tool-policy ask` and the displayed approval nonce. Children cannot answer
+approval prompts.
+
+The default store is `.cog-store/` in the effective workspace. The coordinator
+listens on `.cog.sock`, and native workers use `.cog-worker.sock`. An occupied
+socket makes a second launch fail. To run a second coordinator in the same
+workspace, give it a distinct `--socket` and, when using workers, a distinct
+`--worker-socket`. Attach to its explicit UI path. Set `--store` for independent
+history, or use distinct session IDs in a shared store. Select a short explicit
+socket path when the workspace path exceeds the Unix socket address limit.
+For a named session, pass `--session review` at creation and `--resume review`
+on restart. Saved agents and prompts retain their instruction and tool grants.
+See the [CLI configuration guide](../applications/cog-cli/CONFIGURATION.md#headless-sessions-and-child-workers).
 
 A REAL host can also specify its connection explicitly.
 

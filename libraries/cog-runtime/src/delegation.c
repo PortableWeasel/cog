@@ -115,6 +115,9 @@ static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *reque
                             h->tasks[i]=json_string(&p,&h->task_lengths[i]);
                             if(h->tasks[i]==NULL || h->task_lengths[i]==0U)return COG_ERROR_INVALID_ARG;
                             have_task=true;
+                        } else if(key_is(key,n,"profile") && !h->profiles[i]) {
+                            h->profiles[i]=json_string(&p,&n);
+                            if(!h->profiles[i] || !n || n>64U)return COG_ERROR_INVALID_ARG;
                         } else if(key_is(key,n,"agent") && !have_role) {
                             h->roles[i]=json_string(&p,&n);
                             if(h->roles[i]==NULL || n==0U)return COG_ERROR_INVALID_ARG;
@@ -276,7 +279,7 @@ static cog_result_t tool_new(cog_core_t *core,const char *request,size_t length,
     h->request.call_id=h->call_id;h->request.parent_node=cog_node_data(app->assistant)->node_id;
     h->request.ordinal=(uint16_t)app->tool_index;h->request.pinned_configuration=app->configuration_generation;
     h->request.background=h->background;
-    h->request.tasks=h->tasks;h->request.task_lengths=h->task_lengths;
+    h->request.profiles=h->profiles;h->request.tasks=h->tasks;h->request.task_lengths=h->task_lengths;
     if(operation==CLI_DELEGATE && app->runtime_owner!=NULL && app->runtime_owner->instructions!=NULL) {
         for(size_t i=0U;i<h->request.count;i++) {
             if(h->roles[i]==NULL && h->skill_counts[i]==0U &&
@@ -515,7 +518,7 @@ static const cog_tool_async_vtable_t delegate_operations={delegate_new,tool_star
 static const cog_tool_async_vtable_t send_operations={send_new,tool_start,tool_poll,tool_cancel,tool_result,tool_destroy};
 static const cog_tool_async_vtable_t receive_operations={receive_new,tool_start,tool_poll,tool_cancel,tool_result,tool_destroy};
 static const cog_tool_t delegation_descriptors[]={
-    {"delegate","Run child tasks. Set background to true to receive later parent messages and results.", "{\"type\":\"object\",\"properties\":{\"background\":{\"type\":\"boolean\"},\"tasks\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":16,\"items\":{\"type\":\"object\",\"properties\":{\"task\":{\"type\":\"string\",\"minLength\":1},\"agent\":{\"type\":\"string\",\"minLength\":1},\"skills\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1}}},\"required\":[\"task\"],\"additionalProperties\":false}}},\"required\":[\"tasks\"],\"additionalProperties\":false}",NULL,&delegate_operations,COG_TOOL_SIDE_EFFECTING},
+    {"delegate","Run child tasks. Set background to true to receive later parent messages and results.", "{\"type\":\"object\",\"properties\":{\"background\":{\"type\":\"boolean\"},\"tasks\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":16,\"items\":{\"type\":\"object\",\"properties\":{\"task\":{\"type\":\"string\",\"minLength\":1},\"profile\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"description\":\"Saved child connection profile. Omit to inherit.\"},\"agent\":{\"type\":\"string\",\"minLength\":1},\"skills\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1}}},\"required\":[\"task\"],\"additionalProperties\":false}}},\"required\":[\"tasks\"],\"additionalProperties\":false}",NULL,&delegate_operations,COG_TOOL_SIDE_EFFECTING},
     {"send_message","Send to an admitted sibling ID or to parent for a background task", "{\"type\":\"object\",\"properties\":{\"agent_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":20},\"message\":{\"type\":\"string\",\"maxLength\":4095}},\"required\":[\"agent_id\",\"message\"],\"additionalProperties\":false}",NULL,&send_operations,COG_TOOL_SIDE_EFFECTING},
     {"receive_messages","Receive a bounded whole-message prefix", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}",NULL,&receive_operations,COG_TOOL_SIDE_EFFECTING}
 };

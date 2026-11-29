@@ -5,6 +5,8 @@
 #include "runtime_internal.h"
 #include "instruction_transfer.h"
 #include <cog/runtime_instructions.h>
+#include <cog/chat_completions.h>
+#include <cog/workspace.h>
 #include <cog/workspace_instructions.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1272,4 +1274,105 @@ cog_result_t cli_runtime_resource_request_matches(cog_runtime_t *r,
     if(path==NULL || strcmp(path,request->path)!=0)return COG_ERROR_PROTOCOL;
   }
   return COG_OK;
+}
+
+cog_result_t cli_runtime_child_snapshot(cog_instruction_snapshot_t **out,
+    const cog_instruction_snapshot_t *inherited, const char *directory,
+    const cog_settings_profile_t *profile, const cog_cli_options_t *selected,
+    const cog_cli_configuration_t *parent, const cog_cli_child_profile_t *ceiling)
+{
+    const cog_instruction_limits_t limits = {64U,32U,4096U,65536U,8192U,131072U,128U,16U,16U,16U};
+    const cog_instruction_source_limits_t reader_limits = {1U,4096U,65536U,131072U,64U,32U,64U,8192U};
+    const cog_cli_options_t *root = cog_cli_configuration_options(parent);
+    const cog_provider_prompt_template_t *templ = strcmp(selected->endpoint_name, "openrouter") == 0
+        ? &cog_openrouter_prompt_template : &cog_chat_completions_prompt_template;
+    cog_instruction_manifest_t m = {0};
+    cog_prompt_bundle_t prompt = {0};
+    cog_prompt_tool_binding_t bindings[6]; /* Four workspace tools and two sibling messaging tools. */
+    if (cog_workspace_tools.count != 4U || cog_runtime_delegation_tools.count != 3U)
+        return COG_ERROR_UNSUPPORTED;
+    size_t count = 0;
+    cog_result_t rc;
+    if (inherited) {
+        rc = cog_instruction_snapshot_view(inherited, &m);
+        if (rc == COG_OK) rc = cog_instruction_prompt_view(inherited, &prompt);
+        if (rc != COG_OK) return rc;
+    } else {
+        uint32_t mask;
+        rc = cog_cli_configuration_tool_mask(parent, &mask);
+        if (rc != COG_OK) return rc;
+        if (root->tool_policy == COG_CLI_TOOL_POLICY_ALLOW && ceiling->policy == COG_CLI_CHILD_POLICY_INHERIT) {
+            for (size_t i = 0; i < cog_workspace_tools.count; ++i)
+                if ((mask & ceiling->tools) & (1U << i))
+                    bindings[count++] = (cog_prompt_tool_binding_t){&cog_workspace_tools.tools[i], COG_PROMPT_TOOL_ALLOW};
+            for (size_t i = 1; i < cog_runtime_delegation_tools.count; ++i)
+                bindings[count++] = (cog_prompt_tool_binding_t){&cog_runtime_delegation_tools.tools[i], COG_PROMPT_TOOL_ALLOW};
+        }
+        prompt.tools = bindings;
+        prompt.tool_count = count;
+        m.workspace_root_id = "workspace";
+        m.scope = root->tool_scope_base ? root->tool_scope_base : "";
+        m.catalog_generation = 1U;
+        m.max_context_bytes = root->max_context_bytes;
+        m.max_tool_rounds = root->max_tool_rounds;
+        m.max_output_tokens = root->max_output_tokens;
+    }
+    cog_instruction_selection_t selection = {.snapshot_id = 1U, .workspace_root_id = m.workspace_root_id,
+        .scope = m.scope, .agent_name = m.agent_name, .skill_names = m.active_skills,
+        .skill_count = m.active_skill_count, .model_id = selected->model_id,
+        .provider_connection = profile->provider_name, .template_id = templ->id, .template_revision = templ->revision,
+        .bindings = prompt.tools, .binding_count = prompt.tool_count};
+#define CHILD_LIMIT(field) selection.field = m.field < selected->field ? m.field : selected->field; \
+    if (ceiling->field && ceiling->field < selection.field) selection.field = ceiling->field
+    CHILD_LIMIT(max_context_bytes);
+    CHILD_LIMIT(max_tool_rounds);
+    CHILD_LIMIT(max_output_tokens);
+#undef CHILD_LIMIT
+    if (!inherited) {
+        const cog_instruction_source_root_t workspace = {m.workspace_root_id, root->workspace_root};
+        const cog_instruction_source_config_t reader = {&workspace, 1U, reader_limits};
+        const cog_runtime_settings_sources_t sources = {.directory = directory,
+            .system_prompt_file = profile->system_prompt_file, .catalog_generation = 1U,
+            .reader_limits = reader_limits, .workspace_reader = root->workspace_root ? &reader : NULL};
+        return cog_runtime_settings_snapshot_new(out, &sources, &limits, &selection);
+    }
+
+    /* Keep the selected role, workspace sources, skills and host instructions from
+     * the restricted parent snapshot. Reuse an already pinned copy of the same file. */
+    cog_instruction_source_t *catalog_sources = calloc(m.source_count + 1U, sizeof(*catalog_sources));
+    cog_instruction_source_t *additions = calloc(m.source_count + 1U, sizeof(*additions));
+    if (!catalog_sources || !additions) {
+        free(catalog_sources);
+        free(additions);
+        return COG_ERROR_NOMEM;
+    }
+    size_t catalog_count = 0, addition_count = 0;
+    bool read_prompt = profile->system_prompt_file[0] != 0;
+    for (size_t i = 0; i < m.source_count; ++i) {
+        const cog_instruction_source_t *source = &m.sources[i];
+        if (source->kind == COG_INSTRUCTION_AGENTS || source->kind == COG_INSTRUCTION_RESOURCE)
+            additions[addition_count++] = *source;
+        else catalog_sources[catalog_count++] = *source;
+        if (source->kind == COG_INSTRUCTION_HOST && !strcmp(source->root_id, "settings") &&
+            !strcmp(source->path, profile->system_prompt_file)) read_prompt = false;
+    }
+    cog_instruction_source_reader_t *reader = NULL;
+    cog_instruction_catalog_t *catalog = NULL;
+    rc = COG_OK;
+    if (read_prompt) {
+        const cog_instruction_source_root_t settings = {"settings", directory};
+        const cog_instruction_source_config_t config = {&settings, 1U, reader_limits};
+        rc = cog_instruction_source_reader_new(&reader, &config, NULL);
+        if (rc == COG_OK) rc = read_settings_source(reader, COG_INSTRUCTION_HOST,
+            profile->system_prompt_file, &catalog_sources[catalog_count++]);
+    }
+    if (rc == COG_OK) rc = cog_instruction_catalog_new(&catalog, &limits, m.catalog_generation,
+        catalog_sources, catalog_count, NULL);
+    if (rc == COG_OK) rc = cog_instruction_snapshot_new(out, catalog, &limits, &selection,
+        additions, addition_count, NULL);
+    cog_instruction_catalog_free(catalog);
+    cog_result_t closed = cog_instruction_source_reader_free(reader);
+    free(catalog_sources);
+    free(additions);
+    return rc == COG_OK ? closed : rc;
 }

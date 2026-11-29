@@ -65,8 +65,13 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 ]}
                 finish = "tool_calls"
             last = req["messages"][-1]
-            if last.get("content") == "Dispatch the pair":
+            if last.get("content") in ("Dispatch the pair", "Named dispatch", "Unknown dispatch", "Pinned named dispatch"):
                 tasks = [{"task": task} for task in ("first child", "second child")]
+                if last["content"] != "Dispatch the pair":
+                    tasks[1]["profile"] = "router" if last["content"] == "Named dispatch" else "missing"
+                if last["content"] == "Pinned named dispatch":
+                    for task in tasks:
+                        task["profile"] = "router-prompt"
                 delta = {"tool_calls": [{"index": 0, "id": "dispatch_1", "type": "function",
                          "function": {"name": "delegate", "arguments": json.dumps({"tasks": tasks})}}]}
                 finish = "tool_calls"
@@ -186,7 +191,10 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                         "tools: read_file\n---\nReview findings carefully.\n")
         system = settings / "rules.md"
         system.write_text("The pinned host rule.\n")
+        (settings / "child.md").write_text("The selected child rule.\n")
         for path, value in {
+            "profiles.router-prompt.provider": "router", "profiles.router-prompt.model": "coder",
+            "profiles.router-prompt.system-prompt": "child", "prompts.child.file": "child.md",
             "profiles.pinned.provider": "local", "profiles.pinned.model": "coder",
             "profiles.pinned.system-prompt": "house", "prompts.house.file": "rules.md",
             "agents.reviewer.preferred-profiles": "pinned local",
@@ -230,18 +238,26 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                   "--child-tools", "read", "--children", "2", "--child-requests", "64", *common]
         assert "--worker-socket" in run("--help")
         run(*native, "--profile", "unknown-profile", ok=False)
-        bad_socket = subprocess.run([cli, "--headless", "--socket", ui, "--workers", "1"],
+        bad_socket = subprocess.run([cli, "--headless", "--socket", ui, "--worker-socket", ui, "--workers", "1"],
                                     env=env, text=True, capture_output=True, timeout=5)
         assert bad_socket.returncode == 2 and "--worker-socket" in bad_socket.stderr
         before = len(requests)
         views = root / "controller.out"
 
-        def headless_turn(arguments, prompt, expected):
-            with subprocess.Popen([cli, *arguments], env=env, stderr=subprocess.PIPE) as host:
+        def headless_turn(arguments, prompt, expected, defaults=False):
+            socket = root / ".cog.sock" if defaults else ui
+            address = [] if defaults else [ui]
+            with subprocess.Popen([cli, *arguments], cwd=root, env=env, stderr=subprocess.PIPE) as host:
                 try:
-                    servers[-1].coordinator_pid = host.pid
-                    wait_for(ui.exists, [host])
-                    with views.open("w") as output, subprocess.Popen([cli, "--attach", ui], env=env,
+                    for server in servers:
+                        server.coordinator_pid = host.pid
+                    wait_for(socket.exists, [host])
+                    if defaults:
+                        assert (root / ".cog-store").is_dir()
+                        collision = subprocess.run([cli, "--headless", "--mock"], cwd=root,
+                                                   env=env, capture_output=True, timeout=8)
+                        assert collision.returncode != 0 and b"cannot bind coordinator socket" in collision.stderr and socket.exists()
+                    with views.open("w") as output, subprocess.Popen([cli, "--attach", *address], cwd=root, env=env,
                             stdin=subprocess.PIPE, stdout=output, text=True) as controller:
                         try:
                             wait_for(lambda: replacements(views), [host, controller])
@@ -250,9 +266,12 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                             wait_for(lambda: any(v["items"] and v["items"][-1][1:] == [2, 0, expected]
                                                  and any(item[3] == prompt for item in v["items"])
                                                  for v in replacements(views)), [host, controller], 20)
-                            controller.stdin.write("/quit\n")
+                            controller.stdin.write("/shutdown\n" if defaults else "/quit\n")
                             controller.stdin.flush()
-                            assert controller.wait(timeout=6) == 0
+                            if defaults:
+                                assert host.wait(timeout=8) == 0
+                            else:
+                                assert controller.wait(timeout=6) == 0
                         finally:
                             controller.terminate()
                             controller.wait(timeout=6)
@@ -260,6 +279,8 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                     host.terminate()
                     _, diagnostic = host.communicate(timeout=8)
                     assert host.returncode == 0, diagnostic
+                    if prompt == "Unknown dispatch":
+                        assert b"unknown child profile" in diagnostic
             return host.pid
 
         coordinator = headless_turn([*native, "--session", "dispatch", "--profile", "pinned"],
@@ -282,6 +303,39 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         result = dispatched[-1]["messages"][-1]
         assert result["tool_call_id"] == "dispatch_1"
         assert all(task + " done" in result["content"] for task in ("first child", "second child"))
+        launch = ["--headless", "--profile", "local", "--workers", "1", "--tool-policy", "allow",
+                  "--child-tools", "read"]
+        before = len(requests)
+        pid = headless_turn(launch, "Named dispatch", "Dispatch finished", defaults=True)
+        named = requests[before:]
+        assert child_senders["first child"] == pid and child_senders["second child"] != pid
+        assert len(named) == 5, named
+        assert {r["model"] for r, _, _ in named} == {"router/model.v1", "local/model.v1"}
+        for request, auth, _ in named:
+            if request["model"] == "router/model.v1":
+                assert auth == "Bearer first" and request["max_tokens"] == 500
+                names = {t["function"]["name"] for t in request["tools"]}
+                assert "read_file" in names and not {"edit_file", "delegate"} & names
+            else:
+                assert auth == "Bearer second"
+        assert "second child done" in named[-1][0]["messages"][-1]["content"]
+        assert (root / "sample.txt").read_text() == "fixture history"
+        before = len(requests)
+        headless_turn(launch, "Unknown dispatch", "Dispatch finished", defaults=True)
+        refused = requests[before:]
+        assert len(refused) == 2 and "not-found" in refused[-1][0]["messages"][-1]["content"], refused
+        for parent, workers in (("local", True), ("pinned", True), ("pinned", False)):
+            before = len(requests)
+            host_args = native if workers else ["--headless", "--socket", ui, "--child-tools", "read", *common]
+            headless_turn([*host_args, "--profile", parent], "Pinned named dispatch", "Dispatch finished")
+            selected = requests[before:]
+            assert len(selected) == 5, [(r["model"], r["messages"][-1]) for r, _, _ in selected]
+            for request, auth, _ in selected[1:-1]:
+                assert request["model"] == "router/model.v1" and auth == "Bearer first"
+                assert "The selected child rule." in request["messages"][0]["content"]
+                if parent == "pinned":
+                    assert "The pinned host rule." in request["messages"][0]["content"]
+            assert "second child done" in selected[-1][0]["messages"][-1]["content"]
         # Exercise the original instruction-free launch with an explicit HTTP contract.
         explicit = ["--endpoint", "openai.chat-completions", "--base-url",
                     f"http://localhost:{servers[-1].server_port}/v1", "--model", "local/model.v1",

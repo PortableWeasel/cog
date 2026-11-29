@@ -19,19 +19,22 @@ typedef enum cli_group_phase {
     CLI_GROUP_RUNNING, CLI_GROUP_ROLLBACK, CLI_GROUP_RESULT, CLI_GROUP_SAVED
 } cli_group_phase_t;
 /** Already authenticated request, byte views borrowed only through reserve.
- * No model-selected placement/config/policy; owner must compare this entire
- * tuple and task bytes for duplicate reserve/start, never IDs alone. */
+ * Only a committed profile name may select a child connection; owner must compare this entire
+ * tuple, names and task bytes for duplicate reserve/start, never IDs alone. */
 typedef struct cli_group_request {
     cog_store_owner_t owner;
     const char *parent_session, *call_id;
     uint64_t parent_node, pinned_configuration, deadline_ms;
     uint16_t ordinal;
     const char *const *tasks;
+    const char *const *profiles; /**< Optional per-task committed profile names. */
     const size_t *task_lengths;
     size_t count;
     bool background;
 } cli_group_request_t;
 typedef struct cli_group_member {
+    char profile_name[65], ca_bundle[4096];
+    cog_cli_configuration_t *selection; /**< Owned from grant through group retirement. */
     bool present, terminal, effects_uncertain;
     cog_agent_id_t agent;
     uint64_t attempt;
@@ -174,6 +177,7 @@ struct cli_delegation_handle {
     char parent_session[128], call_id[256];
     const char *tasks[CLI_HOST_MAX_CHILDREN];
     size_t task_lengths[CLI_HOST_MAX_CHILDREN];
+    const char *profiles[CLI_HOST_MAX_CHILDREN];
     const char *roles[CLI_HOST_MAX_CHILDREN];
     const char **skills;
     size_t skill_capacity, skill_used, skill_offsets[CLI_HOST_MAX_CHILDREN], skill_counts[CLI_HOST_MAX_CHILDREN];

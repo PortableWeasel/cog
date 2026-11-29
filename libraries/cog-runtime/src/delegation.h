@@ -67,7 +67,7 @@ cog_result_t cog_cli_delegation_prepare(cog_cli_delegation_context_t *context,
     bool *ready);
 
 /** Static strict schemas with additionalProperties=false, all six async ops:
- * delegate: {"tasks":[{"task":STRING},...]} required1..16 tasks (host child count
+ * delegate: {"tasks":[{"task":STRING,"profile"?:NAME},...]} required1..16 tasks (host child count
  * may be lower), no placement/config/policy/path/model fields. Primary only.
  * send_message: {"agent_id":STRING,"message":STRING}, canonical1..20 digit
  * nonzero decimal uint64 (no leading zero; overflow checked), admitted sibling

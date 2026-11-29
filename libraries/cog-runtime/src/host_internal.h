@@ -100,6 +100,7 @@ typedef struct cli_secret_exchange {
        generic lane, but PROFILE bytes stay in their dedicated secret arenas.
        Exact re-armed failure ACK preserves this schedule across stale retries. */
     uint32_t reload_attempts_used;
+    char child_ca[4096]; /**< Child-specific trust path for exact bootstrap replay. */
     uint8_t purpose;
     bool pending, acknowledged;
     const cog_cli_configuration_t *source; /**< Borrow exact owned generation. */
@@ -213,6 +214,8 @@ typedef struct cli_executor_slot {
     cog_cli_app_t *app; /**< Owned LOCAL/worker app;NULL remote coordinator shadow. */
     cog_net_ctx_t *net; /**< Owned slot transport, outlives app/provider/config. */
     cog_cli_observer_t *observer; /**< Owned slot; outlives net. */
+    const cog_cli_configuration_t *selection; /**< Borrowed from the group's admission. */
+    const char *selected_ca; /**< NULL selects system trust for a named profile. */
     cog_cli_configuration_t *pending_profile; /**< Owned until transfer/free. */
     cog_session_t *borrowed_session; /**< Exact local registry lease, never owned. */
     bool borrow_live, started, cancel_latched, effects_uncertain;

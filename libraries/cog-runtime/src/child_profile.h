@@ -3,7 +3,7 @@
  * @brief Private resolved child generation and secret bootstrap constructors.
  *
  * Owner thread. Explicit constructors/paired configuration_free, never startup
- * precedence rerun or resolver callback. Fixed parent provider/workspace/store
+ * precedence rerun. A named selection supplies a pinned provider. Parent workspace/store
  * profile and at most depth1. Permission answers never modify this generation.
  */
 #ifndef COG_CLI_CHILD_PROFILE_H
@@ -106,6 +106,13 @@ cog_result_t cog_cli_configuration_child_new(cog_cli_configuration_t **out,
     const cog_cli_configuration_t *parent, const cog_cli_child_profile_t *profile,
     uint64_t generation, uint64_t now_ms, uint64_t parent_deadline_ms,
     cog_net_ctx_t *net, uint64_t *deadline_ms);
+
+/** Like child_new with an admission-pinned provider and additional budget ceilings.
+ * Workspace, tool mask and policy always come from the parent. */
+cog_result_t cli_configuration_selected_child_new(cog_cli_configuration_t **out,
+    const cog_cli_configuration_t *parent, const cog_cli_configuration_t *selection,
+    const cog_cli_child_profile_t *profile, uint64_t generation, uint64_t now_ms,
+    uint64_t parent_deadline_ms, cog_net_ctx_t *net, uint64_t *deadline_ms);
 
 /** Instruction-aware bootstrap wraps the configuration body in CGB2 from
  * instruction_transfer.h. Intersect child policy/limits FIRST, construct a

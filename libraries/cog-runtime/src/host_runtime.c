@@ -78,7 +78,7 @@ cog_result_t cli_host_plan(const cog_cli_host_runtime_config_t *config,
     p.lane_frame_bytes[COG_CLI_LANE_DELEGATE - 1U] = resolved->max_tool_output_bytes;
     size_t tasks;
     if (!host_product(p.task_bytes, p.children, &tasks) ||
-        !cli_wire_add(&tasks, 1024U + 4U * p.children)) return COG_ERROR_LIMIT;
+        !cli_wire_add(&tasks, 1024U + (config->resolve_profile ? 72U : 4U) * p.children)) return COG_ERROR_LIMIT;
     if (tasks > p.lane_frame_bytes[COG_CLI_LANE_DELEGATE - 1U])
         p.lane_frame_bytes[COG_CLI_LANE_DELEGATE - 1U] = tasks;
     p.lane_frame_bytes[COG_CLI_LANE_MAILBOX - 1U] = 65536U + 512U;
@@ -101,15 +101,19 @@ cog_result_t cli_host_plan(const cog_cli_host_runtime_config_t *config,
     }
     if (!host_product(p.executors + p.workers, 90112U + 90624U + 90368U,
         &p.secret_bytes)) return COG_ERROR_LIMIT;
+    if (config->resolve_profile) p.instruction_bytes = CLI_HOST_INSTRUCTION_BYTES;
     if(config->runtime_config!=NULL && config->runtime_config->workers!=NULL) {
         const cog_runtime_workers_t *w=config->runtime_config->workers;
         if(w->frame_bytes>UINT32_MAX || w->frame_bytes<p.projection_bytes+512U ||
             w->instruction_bytes>SIZE_MAX-90624U || w->frame_bytes<w->instruction_bytes+90624U)
             return COG_ERROR_LIMIT;
         p.native_frame_bytes=w->frame_bytes;p.instruction_bytes=w->instruction_bytes;
-        if(w->instruction_bytes!=0U) {
-            size_t request=w->frame_bytes<197632U ? w->frame_bytes : 197632U;
-            size_t result=w->frame_bytes<w->instruction_bytes+512U ? w->frame_bytes : w->instruction_bytes+512U;
+    }
+    if (p.instruction_bytes) {
+        if (p.workers) {
+            size_t frame = p.native_frame_bytes ? p.native_frame_bytes : p.projection_bytes + 512U;
+            size_t request = frame < 197632U ? frame : 197632U;
+            size_t result = frame < p.instruction_bytes + 512U ? frame : p.instruction_bytes + 512U;
             size_t per=sizeof(cli_resource_exchange_t)+sizeof(cli_resource_owner_t),total;
             if(!cli_wire_add(&per,request) || !cli_wire_add(&per,request) ||
                 !cli_wire_add(&per,result) || !cli_wire_add(&per,result) ||
@@ -117,7 +121,7 @@ cog_result_t cli_host_plan(const cog_cli_host_runtime_config_t *config,
                 !host_product(per,p.executors,&total) || !cli_wire_add(&p.secret_bytes,total))return COG_ERROR_LIMIT;
         }
         size_t extra;
-        if(!host_product(w->instruction_bytes,p.executors+p.workers,&extra) ||
+        if(!host_product(p.instruction_bytes,p.executors+p.workers,&extra) ||
             !host_product(extra,3U,&extra) || !cli_wire_add(&p.secret_bytes,extra))return COG_ERROR_LIMIT;
     }
     *out = p;
@@ -145,10 +149,20 @@ static bool host_same_request(const cli_group_record_t *g, const cli_group_reque
         g->pinned_configuration != q->pinned_configuration ||
         g->deadline_ms != q->deadline_ms || g->submitted != q->count) return false;
     for (size_t i = 0U; i < q->count; ++i)
-        if (g->task_lengths[i] != q->task_lengths[i] ||
+        if (strcmp(g->members[i].profile_name, q->profiles && q->profiles[i] ? q->profiles[i] : "") ||
+            g->task_lengths[i] != q->task_lengths[i] ||
             memcmp(g->tasks.data + g->task_offsets[i], q->tasks[i], q->task_lengths[i]) != 0)
             return false;
     return true;
+}
+
+static void release_selections(cli_group_record_t *group)
+{
+    for (size_t i = 0; i < CLI_HOST_MAX_CHILDREN; ++i) {
+        cog_cli_configuration_free(group->members[i].selection);
+        group->members[i].selection = NULL;
+        group->members[i].profile_name[0] = 0;
+    }
 }
 
 /** Reserve the complete immutable group before any durable STARTED/effect. */
@@ -217,16 +231,49 @@ cog_result_t cli_runtime_reserve(cog_cli_host_runtime_t *r,
     if (payload >= r->bounds.result_bytes) payload = r->bounds.result_bytes - 1U;
     if (payload < 256U) return COG_ERROR_LIMIT;
     cli_group_record_t *g = free_group;
+    for (size_t i = 0; q->profiles && i < q->count; ++i) {
+        const char *name = q->profiles[i];
+        if (!name) continue;
+        cli_group_member_t *member = &g->members[i];
+        size_t length = strlen(name);
+        cog_result_t rc = COG_ERROR_UNSUPPORTED;
+        cog_runtime_t *owner = r->instruction_owner;
+        const cog_instruction_snapshot_t *inherited = NULL;
+        if (owner && owner->instructions) {
+            if (owner->child_node != q->parent_node || strcmp(owner->child_call, q->call_id) ||
+                !owner->child_snapshots[i]) {
+                release_selections(g);
+                return COG_ERROR_INVALID_STATE;
+            }
+            inherited = owner->child_snapshots[i];
+        }
+        cog_instruction_snapshot_t *instructions = NULL;
+        if (r->fixed.resolve_profile && length && length < sizeof(member->profile_name))
+            rc = r->fixed.resolve_profile(name, q->pinned_configuration, mirror,
+                &r->fixed.child_profile, inherited, &member->selection, &instructions,
+                member->ca_bundle, sizeof(member->ca_bundle));
+        if (rc == COG_OK && instructions)
+            rc = cli_host_attach_instructions(member->selection, instructions, r->bounds.instruction_bytes);
+        cog_instruction_snapshot_free(instructions);
+        if (rc != COG_OK) {
+            release_selections(g);
+            return rc;
+        }
+        memcpy(member->profile_name, name, length + 1U);
+    }
     if (q->background) {
         cog_runtime_t *owner = r->instruction_owner;
-        if (!owner || !owner->config.session.max_turn_events || q->parent_node > UINT64_MAX / 256U)
+        if (!owner || !owner->config.session.max_turn_events || q->parent_node > UINT64_MAX / 256U) {
+            release_selections(g);
             return COG_ERROR_UNSUPPORTED;
+        }
         for (size_t i = 0; i < q->count; ++i) {
             cog_result_t reserved = cog_session_reserve_child_result(owner->app->session,owner->app->turn_branch,
                 child_source(q->parent_node,q->ordinal,i),payload + 128U);
             if (reserved != COG_OK) {
                 while (i) cog_session_release_child_result(owner->app->session,owner->app->turn_branch,
                     child_source(q->parent_node,q->ordinal,--i));
+                release_selections(g);
                 return reserved == COG_ERROR_AGAIN ? COG_ERROR_LIMIT : reserved;
             }
         }
@@ -488,6 +535,11 @@ cog_result_t cli_runtime_start(cog_cli_host_runtime_t *r,
     uint64_t remaining = g->deadline_ms - r->now_ms;
     cog_session_config_t child_session = {0};
     if (r->fixed.runtime_config != NULL) child_session = r->fixed.runtime_config->session;
+    if (cli_configuration_instruction_capsule(g->members[member].selection) && !child_session.max_contexts) {
+        child_session.max_contexts = 16U;
+        child_session.max_context_bindings = 16U;
+        child_session.max_context_bytes = r->bounds.instruction_bytes * 16U;
+    }
     if (r->executors[0].app != NULL)
         child_session.working_directory = cog_session_working_directory(r->executors[0].app->session);
     cog_agent_config_t config = {
@@ -516,6 +568,8 @@ cog_result_t cli_runtime_start(cog_cli_host_runtime_t *r,
      * always distinguishes an actual identity from an absent member. */
     g->members[member].present = true; g->members[member].agent = id;
     g->members[member].attempt = config.execution_epoch;
+    slot->selection = g->members[member].selection;
+    slot->selected_ca = g->members[member].ca_bundle[0] ? g->members[member].ca_bundle : NULL;
     slot->agent = id; slot->attempt = config.execution_epoch;
     slot->owner_peer = config.owner_peer;
     slot->configuration_generation = g->pinned_configuration;
@@ -1074,6 +1128,7 @@ cog_result_t cog_cli_host_runtime_close(cog_cli_host_runtime_t **owner, cog_resu
         host_bytes_free(&r->commands[i].reply);
     }
     if (r->groups != NULL) for (size_t i = 0U; i < r->group_capacity; ++i) {
+        release_selections(&r->groups[i]);
         host_bytes_free(&r->groups[i].tasks); host_bytes_free(&r->groups[i].output);
     }
     if (r->lanes != NULL) for (size_t i = 0U; i < r->bounds.streams; ++i) {
@@ -1138,6 +1193,7 @@ static cog_result_t host_transport(cog_cli_host_runtime_t *r, cli_executor_slot_
     cog_result_t rc = cog_cli_observer_new(&slot->observer, r->net_template.max_connections);
     if (rc != COG_OK) return rc;
     cog_net_config_t config = r->net_template;
+    if (slot->selection) config.ca_bundle = slot->selected_ca;
     config.observer = cog_cli_observer_capture; config.observer_user = slot->observer;
     return cog_net_new(&slot->net, &config);
 }
@@ -1170,7 +1226,12 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
         if (flags < 0 || (flags & O_NONBLOCK) == 0) return COG_ERROR_INVALID_ARG;
     }
     cog_cli_configuration_t *resolved = NULL;
-    cog_result_t rc = config->runtime_config != NULL ?
+    cog_result_t rc;
+    if (config->prepared_root && *config->prepared_root && !config->runtime_config) {
+        resolved = *config->prepared_root;
+        *config->prepared_root = NULL;
+        rc = COG_OK;
+    } else rc = config->runtime_config != NULL ?
         cli_configuration_runtime_new(&resolved, config->runtime_config) :
         cog_cli_configuration_new(&resolved, config->root_options, 1U);
     if (rc != COG_OK) return rc;
@@ -1189,7 +1250,7 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
     cog_cli_host_runtime_t *r = calloc(1U, sizeof(*r));
     if (r == NULL) { cog_cli_configuration_free(resolved); return COG_ERROR_NOMEM; }
     r->workspace_directory_fd = -1; r->store_directory_fd = -1;
-    r->bounds = bounds; r->fixed = *config; r->fixed.root_options = NULL;
+    r->bounds = bounds; r->fixed = *config; r->fixed.root_options = NULL; r->fixed.prepared_root = NULL;
     r->fixed.children = bounds.children; r->fixed.ui_clients = bounds.clients;
     r->fixed.controller_reconnect_ms = config->controller_reconnect_ms == 0U ? 3000U : config->controller_reconnect_ms;
     r->fixed.client_receipt_ms = config->client_receipt_ms == 0U ? 30000U : config->client_receipt_ms;
@@ -1209,11 +1270,6 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
     rc = host_allocations(r, options); if (rc != COG_OK) goto fail;
     rc = host_incarnation(&r->runtime_incarnation); if (rc != COG_OK) goto fail;
     rc = host_clock(&r->now_ms); if (rc != COG_OK) goto fail;
-    if (config->runtime_config == NULL || config->runtime_config->store.backend == NULL ||
-        config->runtime_config->store.backend == &cog_store_file_backend) {
-        rc = host_directory(options->store_dir, true, &r->canonical_store, &r->store_directory_fd);
-        if (rc != COG_OK) goto fail;
-    }
     const char *workspace = options->workspace_root;
     if (config->runtime_config && config->root_options && !workspace)
         workspace = config->root_options->workspace_root;
@@ -1221,8 +1277,26 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
         rc = host_directory(workspace, false, &r->canonical_workspace, &r->workspace_directory_fd);
         if (rc != COG_OK) goto fail;
     }
+    if (config->runtime_config == NULL || config->runtime_config->store.backend == NULL ||
+        config->runtime_config->store.backend == &cog_store_file_backend) {
+        rc = host_directory(options->store_dir, true, &r->canonical_store, &r->store_directory_fd);
+        if (rc != COG_OK) goto fail;
+    }
+    size_t frame = host_frame_capacity(&bounds);
+    cog_ipc_endpoint_config_t ipc = {.max_frame_bytes = frame, .receive_frames = 2U,
+        .send_frames = 2U, .service_quantum = 4U, .max_routes = bounds.executors, .wipe_buffers = true};
+    if (!config->headless) {
+        rc = cog_ipc_endpoint_new_ex(&r->ui_alias, &ipc); if (rc != COG_OK) goto fail;
+        rc = cog_ipc_endpoint_listen(r->ui_alias, r->ui_path);
+        if (rc != COG_OK) {
+            if (config->resolve_profile)
+                fputs("cog-cli: cannot bind coordinator socket; check the path or use --socket for another launch\n",
+                    config->diagnostic ? (FILE *)config->diagnostic : stderr);
+            goto fail;
+        }
+    }
     cli_executor_slot_t *root = &r->executors[0];
-    if (options->backend == COG_CLI_BACKEND_REAL && (config->runtime_config == NULL || config->workers != 0U)) {
+    if (options->backend == COG_CLI_BACKEND_REAL && (config->runtime_config == NULL || config->workers != 0U || config->resolve_profile)) {
         if (config->net_config == NULL || config->net_config->observer != NULL ||
             config->net_config->observer_user != NULL || !config->net_config->host_runtime_initialized) {
             rc = COG_ERROR_INVALID_ARG; goto fail;
@@ -1283,16 +1357,9 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
     cog_session_config_t session = {.max_nodes = 1U, .max_payload_bytes = 1024U,
         .max_tool_calls_per_message = 1U};
     rc = cog_session_new(&r->control_session, &session); if (rc != COG_OK) goto fail;
-    size_t frame = host_frame_capacity(&bounds);
     size_t agent_bytes = bounds.task_bytes + 128U;
     if (agent_bytes < bounds.result_bytes) agent_bytes = bounds.result_bytes;
     if (agent_bytes < bounds.status_bytes) agent_bytes = bounds.status_bytes;
-    cog_ipc_endpoint_config_t ipc = {.max_frame_bytes = frame, .receive_frames = 2U,
-        .send_frames = 2U, .service_quantum = 4U, .max_routes = bounds.executors, .wipe_buffers = true};
-    if (!config->headless) {
-        rc = cog_ipc_endpoint_new_ex(&r->ui_alias, &ipc); if (rc != COG_OK) goto fail;
-        rc = cog_ipc_endpoint_listen(r->ui_alias, r->ui_path); if (rc != COG_OK) goto fail;
-    }
     cog_core_config_t core = {.session = r->control_session, .dispatch_table = host_dispatch,
         .dispatch_table_size = sizeof(host_dispatch)/sizeof(host_dispatch[0]), .user = r,
         .ipc_endpoint = r->ui_alias, .require_peer_credentials = true,
@@ -1546,18 +1613,18 @@ static cog_result_t host_local_admit(cog_cli_host_runtime_t *r, cli_executor_slo
     if (slot->app != NULL || slot->started || slot->owner_peer != 0U) return COG_ERROR_INVALID_STATE;
     bool resolved=r->fixed.runtime_config!=NULL;
     cog_result_t rc=COG_OK;
-    if(!resolved) {
+    if(!resolved || slot->selection) {
         rc=host_transport(r,slot);if(rc!=COG_OK)return rc;
         const cog_cli_configuration_t *mirror=r->future_mirror!=NULL &&
             slot->configuration_generation==r->published_configuration ? r->future_mirror : r->current_mirror;
-        rc=cog_cli_configuration_child_new(&slot->pending_profile,mirror,&r->fixed.child_profile,
+        rc=cli_configuration_selected_child_new(&slot->pending_profile,mirror,slot->selection,&r->fixed.child_profile,
             slot->configuration_generation,r->now_ms,slot->deadline_ms,slot->net,&slot->deadline_ms);
         if(rc!=COG_OK)return rc;
     }
     rc=cog_agent_session_borrow(r->control_core,slot->agent,&slot->borrowed_session);
     if(rc!=COG_OK)return rc;
     slot->borrow_live=true;
-    slot->mailbox.reply.capacity=resolved ? r->fixed.runtime_config->limits.max_tool_output_bytes :
+    slot->mailbox.reply.capacity=resolved && !slot->selection ? r->fixed.runtime_config->limits.max_tool_output_bytes :
         cog_cli_configuration_options(slot->pending_profile)->max_tool_output_bytes;
     char provenance[4096];
     size_t needed;
@@ -1576,7 +1643,11 @@ static cog_result_t host_local_admit(cog_cli_host_runtime_t *r, cli_executor_slo
         .configuration_generation = slot->configuration_generation,
         .absolute_deadline_ms = slot->deadline_ms, .observer = slot->observer};
     slot->pending_profile = NULL;
-    if(resolved) {
+    if (cli_configuration_instruction_capsule(slot->selection)) {
+        rc = cli_profile_execution(r->bounds.instruction_bytes, &slot->app, &admission);
+        if (rc != COG_OK) return rc;
+        if (r->instruction_owner) slot->app->runtime_owner->source_owner = r->instruction_owner;
+    } else if(resolved) {
         cog_cli_app_t *parent=r->executors[r->primary_slot].app;
         if(parent==NULL || parent->runtime_owner==NULL)return COG_ERROR_INVALID_STATE;
         cog_runtime_t *owner=parent->runtime_owner;
@@ -1793,8 +1864,10 @@ static cog_result_t host_profile_send(cog_cli_host_runtime_t *r, cli_worker_reco
                 &secret->probe.owner, &secret->probe.checkpoint);
             if (rc != COG_OK) return rc;
         }
+        cog_net_config_t transport = r->net_template;
+        if (purpose == 2U && slot->selection) transport.ca_bundle = slot->selected_ca;
         cog_result_t rc = cog_cli_configuration_bootstrap_encode(secret->source, &secret->probe,
-            &r->net_template, secret->body, secret->body_capacity, &secret->body_length);
+            &transport, secret->body, secret->body_capacity, &secret->body_length);
         if (rc != COG_OK) return rc;
         if (secret->body_length > secret->scratch_capacity - 5U) return COG_ERROR_LIMIT;
         cli_wire_writer_t payload = {secret->scratch, 0U, true};
@@ -2082,6 +2155,7 @@ static cog_result_t host_group_slice(cog_cli_host_runtime_t *r, cli_group_record
             return host_recycle_child(slot);
         }
         cli_host_bytes_t tasks = group->tasks, output = group->output;
+        release_selections(group);
         *group = (cli_group_record_t){.tasks = tasks, .output = output};
         return COG_OK;
     }
@@ -2516,10 +2590,10 @@ static cog_result_t host_remote_child_slice(cog_cli_host_runtime_t *r, cli_execu
         cog_result_t rc = host_transport(r, slot); if (rc != COG_OK) return rc;
         const cog_cli_configuration_t *mirror = r->future_mirror != NULL &&
             slot->configuration_generation == r->published_configuration ? r->future_mirror : r->current_mirror;
-        rc = cog_cli_configuration_child_new(&slot->pending_profile, mirror, &r->fixed.child_profile,
+        rc = cli_configuration_selected_child_new(&slot->pending_profile, mirror, slot->selection, &r->fixed.child_profile,
             slot->configuration_generation, r->now_ms, slot->deadline_ms, slot->net, &slot->deadline_ms);
         if (rc != COG_OK) return rc;
-        if(r->fixed.runtime_config!=NULL && r->fixed.runtime_config->instruction_mode!=COG_RUNTIME_INSTRUCTIONS_DISABLED) {
+        if(!slot->selection && r->fixed.runtime_config!=NULL && r->fixed.runtime_config->instruction_mode!=COG_RUNTIME_INSTRUCTIONS_DISABLED) {
             cog_cli_app_t *parent=r->executors[r->primary_slot].app;
             if(parent==NULL || parent->runtime_owner==NULL)return COG_ERROR_INVALID_STATE;
             cog_runtime_t *owner=parent->runtime_owner;
@@ -2853,6 +2927,22 @@ static cog_result_t host_remote_delegate(cog_cli_host_runtime_t *r, cli_executor
     const char *tasks[CLI_HOST_MAX_CHILDREN]; size_t lengths[CLI_HOST_MAX_CHILDREN];
     if (!reader.valid || request.count == 0U || request.count > CLI_HOST_MAX_CHILDREN) return COG_ERROR_PROTOCOL;
     for (size_t i = 0U; i < request.count; ++i) tasks[i] = cli_wire_read_string(&reader, &lengths[i]);
+    char names[CLI_HOST_MAX_CHILDREN][65];
+    const char *profiles[CLI_HOST_MAX_CHILDREN] = {0};
+    if (reader.valid && reader.used < reader.length) {
+        for (size_t i = 0; i < request.count; ++i) {
+            size_t n;
+            const char *name = cli_wire_read_string(&reader, &n);
+            if (!reader.valid || n >= sizeof(names[i]) || (n && memchr(name, 0, n)))
+                return COG_ERROR_PROTOCOL;
+            if (n) {
+                memcpy(names[i], name, n);
+                names[i][n] = 0;
+                profiles[i] = names[i];
+            }
+        }
+        request.profiles = profiles;
+    }
     request.tasks = tasks; request.task_lengths = lengths;
     if (!reader.valid || reader.used != reader.length || !host_owner_equal(request.owner, slot->owner))
         return COG_ERROR_PROTOCOL;

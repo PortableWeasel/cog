@@ -912,6 +912,14 @@ UPDATE receipt consumption precedes physical slot reuse. Transport-copy
 ownership, semantic request ownership and reply-delivery retention remain
 separate, with bounded resend eligibility and unchanged operation deadlines.
 
+The installed coordinator resolves each optional `delegate.tasks[].profile` at
+group reservation. Provider settings, credential, trust bundle and child prompt
+are pinned before STARTED. An omitted name inherits the active parent generation.
+Local and native children use the same configuration and restricted prompt.
+Workspace discovery, durable store defaults and Unix socket names belong to the
+installed CLI. The UI listener claims the configured address before creating the
+root session, so concurrent default launches cannot replace the running host.
+
 Child permissions/limits intersect the parent profile; inherited ASK on
 noninteractive children denies before effects. Children cannot recursively
 delegate. Worker failure freezes uncertainty and drains/reaps owned processes;

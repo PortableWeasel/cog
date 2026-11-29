@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "settings_command.h"
+#include "../../../libraries/cog-runtime/src/runtime_internal.h"
 #include <cog/settings.h>
 #include <errno.h>
 #include <stdio.h>
@@ -160,4 +161,30 @@ cog_result_t cog_cli_load_selection(const char *name, const char *agent,
     options->explicit_options |= COG_CLI_OPT_MODEL | COG_CLI_OPT_BASE_URL |
         COG_CLI_OPT_ENDPOINT | COG_CLI_OPT_CREDENTIAL;
     return COG_OK;
+}
+
+cog_result_t cog_cli_load_child_profile(const char *name, uint64_t generation,
+    const cog_cli_configuration_t *parent, const cog_cli_child_profile_t *ceiling,
+    const cog_instruction_snapshot_t *inherited, cog_cli_configuration_t **out,
+    cog_instruction_snapshot_t **instructions, char *ca, size_t capacity)
+{
+    cog_cli_options_t options = {0};
+    cog_cli_saved_selection_t saved = {0};
+    cog_result_t rc = cog_cli_load_selection(name, NULL, &options, &saved);
+    if (rc != COG_OK) {
+        fputs(rc == COG_ERROR_NOT_FOUND ? "cog-cli: unknown child profile or required reference\n" :
+            "cog-cli: could not resolve child profile\n", stderr);
+        return rc;
+    }
+    size_t bytes = strlen(saved.profile.ca_bundle) + 1U;
+    if (bytes > capacity) return COG_ERROR_LIMIT;
+    memcpy(ca, saved.profile.ca_bundle, bytes);
+    options.backend = COG_CLI_BACKEND_REAL;
+    options.store_mode = COG_CLI_STORE_DISABLED;
+    options.explicit_options |= COG_CLI_OPT_BACKEND | COG_CLI_OPT_STORE_MODE;
+    rc = cog_cli_configuration_new(out, &options, generation);
+    if (rc == COG_OK && (inherited || saved.profile.system_prompt_file[0]))
+        rc = cli_runtime_child_snapshot(instructions, inherited, saved.directory,
+            &saved.profile, cog_cli_configuration_options(*out), parent, ceiling);
+    return rc;
 }

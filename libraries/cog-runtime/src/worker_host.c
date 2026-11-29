@@ -264,7 +264,9 @@ static cog_result_t profile_construct(cog_cli_worker_host_t *worker,cli_executor
     char ca[4096];size_t required;cog_net_config_t net={0};
     cog_result_t rc=cog_cli_bootstrap_transport_decode(body,length,&net,ca,sizeof(ca),&required);
     if(rc!=COG_OK) return rc;
-    if(worker->startup_ready && !same_transport(&net,&worker->net_template)) return COG_ERROR_PROTOCOL;
+    cog_net_config_t expected = worker->net_template;
+    if (purpose == 2U && !slot->net) expected.ca_bundle = net.ca_bundle;
+    if(worker->startup_ready && !same_transport(&net,&expected)) return COG_ERROR_PROTOCOL;
     if(slot->net!=NULL && !same_transport(&net,&worker->net_template)) return COG_ERROR_PROTOCOL;
     bool made_net=slot->net==NULL;
     net.host_runtime_initialized=worker->fixed.net_config->host_runtime_initialized;
@@ -276,6 +278,8 @@ static cog_result_t profile_construct(cog_cli_worker_host_t *worker,cli_executor
             rc=cog_net_new(&slot->net,&net);
         }
     }
+    if (rc == COG_OK && purpose == 2U)
+        strcpy(slot->profile.child_ca, net.ca_bundle ? net.ca_bundle : "");
     if(rc==COG_OK) rc=cog_cli_configuration_bootstrap_new(out,body,length,slot->net,probe);
     if(rc==COG_OK) rc=profile_probe(*out,probe,purpose==1U || purpose==3U);
     if(rc==COG_OK) rc=worker_instruction_preflight(worker,*out);
@@ -284,7 +288,8 @@ static cog_result_t profile_construct(cog_cli_worker_host_t *worker,cli_executor
         const cog_cli_options_t *candidate=cog_cli_configuration_options(*out);
         const cog_cli_instruction_capsule_t *old_context=cli_configuration_instruction_capsule(worker->startup_configuration);
         const cog_cli_instruction_capsule_t *new_context=cli_configuration_instruction_capsule(*out);
-        if((old_context!=NULL && old_context->length!=0U)!=(new_context!=NULL && new_context->length!=0U))
+        if ((old_context && old_context->length && (!new_context || !new_context->length)) ||
+            (purpose != 2U && (!old_context || !old_context->length) && new_context && new_context->length))
             rc=COG_ERROR_UNSUPPORTED;
         if(strcmp(base->store_dir,candidate->store_dir)!=0 ||
            ((base->workspace_root==NULL)!=(candidate->workspace_root==NULL)) ||
@@ -461,8 +466,10 @@ static cog_result_t bootstrap_duplicate(cog_cli_worker_host_t *worker,cli_secret
 {
     if(!secret_matches(exchange,message) || exchange->source==NULL) return COG_ERROR_INVALID_STATE;
     size_t profile_length=0U,frame_length=0U;
+    cog_net_config_t transport = worker->net_template;
+    if (exchange->purpose == 2U) transport.ca_bundle = exchange->child_ca[0] ? exchange->child_ca : NULL;
     cog_result_t rc=cog_cli_configuration_bootstrap_encode(exchange->source,&exchange->probe,
-        &worker->net_template,exchange->scratch+5U,exchange->scratch_capacity-5U,&profile_length);
+        &transport,exchange->scratch+5U,exchange->scratch_capacity-5U,&profile_length);
     if(rc==COG_OK) {
         cli_wire_writer_t prefix={exchange->scratch,0U,true};
         cli_wire_put(&prefix,exchange->purpose,1U);cli_wire_put(&prefix,exchange->reload_attempts_used,4U);
@@ -629,7 +636,7 @@ static cog_result_t child_start(cog_cli_worker_host_t *worker,cli_executor_slot_
             admission.task=(const char *)slot->task.data;admission.provenance=provenance;
             admission.provenance_len=needed-1U;admission.configuration_generation=generation;
             admission.absolute_deadline_ms=deadline;admission.observer=slot->observer;
-            outcome=worker_instruction_execution(worker,&slot->app,&admission);
+            outcome=cli_profile_execution(worker->fixed.instruction_bytes,&slot->app,&admission);
             if(outcome!=COG_OK) slot->profile.source=NULL;
         }
         if(outcome==COG_OK) {
@@ -958,7 +965,7 @@ static cog_result_t handoff_receive(cog_cli_worker_host_t *worker,cli_executor_s
             admission.session_id=slot->session;admission.expected=request.expected;admission.next=request.next;
             admission.checkpoint=request.checkpoint;admission.configuration_generation=slot->configuration_generation;
             admission.reload_attempts_used=slot->profile.reload_attempts_used;admission.observer=slot->observer;
-            rc=worker_instruction_execution(worker,&slot->app,&admission);
+            rc=cli_profile_execution(worker->fixed.instruction_bytes,&slot->app,&admission);
             if(rc!=COG_OK) slot->profile.source=NULL;
             if(rc==COG_OK) {
                 cog_cli_delegation_context_t *bridge;
@@ -1628,7 +1635,15 @@ static void bridge_request(cli_delegation_handle_t *h,cog_cli_control_kind_t kin
     cli_wire_put(w,h->request.parent_node,8U);cli_wire_put(w,h->request.ordinal,2U);
     cli_wire_string(w,h->call_id,strlen(h->call_id));cli_wire_put(w,h->deadline_ms,8U);
     cli_wire_put(w,h->request.count,2U);
-    for(size_t i=0U;i<h->request.count;++i) cli_wire_string(w,h->tasks[i],h->task_lengths[i]);
+    bool named = false;
+    for(size_t i=0U;i<h->request.count;++i) {
+        cli_wire_string(w,h->tasks[i],h->task_lengths[i]);
+        if (h->profiles[i]) named = true;
+    }
+    if (named) for (size_t i = 0; i < h->request.count; ++i) {
+        const char *name = h->profiles[i] ? h->profiles[i] : "";
+        cli_wire_string(w, name, strlen(name));
+    }
 }
 /** One bounded send or retained response transition; never reads the socket. */
 cog_result_t cli_worker_delegation_step(cog_cli_worker_host_t *worker,cli_delegation_handle_t *h)

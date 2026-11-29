@@ -306,7 +306,15 @@ before new effects.
 ## Headless sessions and child workers
 
 `cog --headless` accepts the same committed `--profile` and `--agent`
-selection as standalone chat. Supply a durable store and a UI socket. A pinned
+selection as standalone chat. Headless launch defaults to the current directory,
+a durable store at `WORKSPACE/.cog-store`, a UI socket at `WORKSPACE/.cog.sock`,
+and a worker socket at `WORKSPACE/.cog-worker.sock` when workers are enabled.
+The workspace and store follow the ordinary launch precedence, highest first:
+command-line flags, environment, the file passed to `--config`, and defaults.
+The store default follows the effective workspace even when `--workspace`
+points elsewhere. Explicit socket paths take precedence independently. From
+the workspace use `cog --attach` or `cog --watch`; from elsewhere pass the
+UI path as their argument. A pinned
 headless session supports creation and compatible resume. Select the same agent
 when resuming. Its saved instruction text survives edits or removal of the
 original prompt and agent files. The coordinator owns the pinned root locally.
@@ -314,9 +322,18 @@ Pinned resume requires a compatible provider connection, model and prompt templa
 Start a new session to use an incompatible selection.
 The explicit legacy adoption command above runs in standalone mode.
 
-Use distinct UI and worker sockets when setting `--workers`. The parent resolves
-the credential once and transfers the selected adapter, model, transport and
-effective child instructions over authenticated worker IPC. A child can use
+A delegate task accepts an optional `profile` name. Omitting it copies the
+parent's effective connection, model and credential, including launch overrides.
+Naming it resolves the committed profile and credential at group admission.
+At parent launch, `--model` overrides the saved model and explicit limit flags
+override the saved limits. Select the endpoint, URL and credential reference
+together through the profile, or supply connection flags without `--profile`.
+Draft settings do not participate. A profile can select a different service,
+trust bundle, model, parallel tool setting, budget or system prompt. The child
+keeps the parent's workspace, restricted instructions and tool ceilings. Its
+budgets are capped by the parent, the selected profile and remaining time.
+An unknown profile refuses the whole group before any child starts. Native
+workers receive the resolved configuration over authenticated IPC. A child can use
 only tools admitted by its snapshot and the coordinator's child policy.
 A named parent agent that should delegate must grant `delegate` in its tool
 list. For a read-only child, include `read_file` in the parent's grants and

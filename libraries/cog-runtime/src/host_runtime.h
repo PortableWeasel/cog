@@ -21,6 +21,7 @@ extern "C" {
 #endif
 
 typedef struct cog_cli_host_runtime cog_cli_host_runtime_t;
+enum { CLI_HOST_INSTRUCTION_BYTES = 256U * 1024U };
 
 /** Fixed host reservations; zero selects the documented finite default. These
  * are startup/explicit host inputs, never model arguments or live reload keys.
@@ -34,6 +35,15 @@ typedef struct cog_cli_host_runtime cog_cli_host_runtime_t;
  * Child profiles and remote root handoff cannot carry the live handle.
  */
 typedef struct cog_cli_host_runtime_config {
+    /** Optional installed CLI startup configuration. Constructor takes ownership
+     * by clearing the caller's slot. Used only for instruction-free roots. */
+    cog_cli_configuration_t **prepared_root;
+    /** Optional installed host's resolver. Returns an owned provider configuration
+     * and trust path at reservation, before STARTED. Borrowed for host lifetime. */
+    cog_result_t (*resolve_profile)(const char *name, uint64_t generation,
+        const cog_cli_configuration_t *parent, const cog_cli_child_profile_t *ceiling,
+        const cog_instruction_snapshot_t *inherited, cog_cli_configuration_t **selected,
+        cog_instruction_snapshot_t **instructions, char *ca, size_t capacity);
     const cog_cli_options_t *root_options; /**< Borrowed until new returns;
        NEW/RESUME/FORK execution only, durable store required, socket_path=NULL.
        Resolve J precedence/credentials ONCE before constructing the root app.

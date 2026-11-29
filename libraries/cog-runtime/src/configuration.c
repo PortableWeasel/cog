@@ -439,9 +439,9 @@ static cog_result_t copy_option_strings(cog_cli_configuration_t *c)
 #undef OWN
     return COG_OK;
 }
-cog_result_t cog_cli_configuration_new(cog_cli_configuration_t **out,
+static cog_result_t configuration_new(cog_cli_configuration_t **out,
                                        const cog_cli_options_t *input,
-                                       uint64_t generation)
+                                       uint64_t generation, bool headless)
 {
     cog_cli_configuration_t *c;
     cog_result_t rc;
@@ -502,6 +502,20 @@ cog_result_t cog_cli_configuration_new(cog_cli_configuration_t **out,
     c->options.net = metadata_action(input->session_action) ? NULL : input->net;
     c->options.credential_read = input->credential_read;
     c->options.credential_arg = input->credential_arg;
+    char workspace[FIELD_BYTES], store[FIELD_BYTES];
+    if (headless) {
+        if (!c->options.workspace_root) {
+            if (!getcwd(workspace, sizeof(workspace))) { rc = COG_ERROR_IO; goto fail; }
+            c->options.workspace_root = workspace;
+        }
+        if (c->options.store_mode == COG_CLI_STORE_DEFAULT)
+            c->options.store_mode = COG_CLI_STORE_DURABLE;
+        if (!c->options.store_dir) {
+            int n = snprintf(store, sizeof(store), "%s/.cog-store", c->options.workspace_root);
+            if (n < 0 || (size_t)n >= sizeof(store)) { rc = COG_ERROR_LIMIT; goto fail; }
+            c->options.store_dir = store;
+        }
+    }
     rc = validate(c);
     if (rc != COG_OK)
         goto fail;
@@ -524,6 +538,16 @@ cog_result_t cog_cli_configuration_new(cog_cli_configuration_t **out,
 fail:
     cog_cli_configuration_free(c);
     return rc;
+}
+cog_result_t cog_cli_configuration_new(cog_cli_configuration_t **out,
+    const cog_cli_options_t *input, uint64_t generation)
+{
+    return configuration_new(out, input, generation, false);
+}
+cog_result_t cli_configuration_headless_new(cog_cli_configuration_t **out,
+    const cog_cli_options_t *input, uint64_t generation)
+{
+    return configuration_new(out, input, generation, true);
 }
 cog_result_t cog_cli_configuration_clone_new(cog_cli_configuration_t **out,
     const cog_cli_configuration_t *current, cog_net_ctx_t *net)
@@ -829,8 +853,8 @@ static void child_inputs(cog_cli_options_t *o)
 }
 static uint32_t min_u32(uint32_t a, uint32_t b) { return a < b ? a : b; }
 static size_t min_size(size_t a, size_t b) { return a < b ? a : b; }
-cog_result_t cog_cli_configuration_child_new(cog_cli_configuration_t **out,
-    const cog_cli_configuration_t *parent, const cog_cli_child_profile_t *profile,
+cog_result_t cli_configuration_selected_child_new(cog_cli_configuration_t **out,
+    const cog_cli_configuration_t *parent, const cog_cli_configuration_t *selection, const cog_cli_child_profile_t *profile,
     uint64_t generation, uint64_t now_ms, uint64_t parent_deadline_ms,
     cog_net_ctx_t *net, uint64_t *deadline_ms)
 {
@@ -852,6 +876,8 @@ cog_result_t cog_cli_configuration_child_new(cog_cli_configuration_t **out,
     if (profile->timeout_ms != 0U && remaining > profile->timeout_ms)
         remaining = profile->timeout_ms;
     if (remaining > parent->options.max_turn_ms) remaining = parent->options.max_turn_ms;
+    if (selection && remaining > selection->options.max_turn_ms)
+        remaining = selection->options.max_turn_ms;
     deadline = now_ms + remaining; /* bounded by the finite, checked parent deadline */
     c = calloc(1U, sizeof(*c));
     if (c == NULL) return COG_ERROR_NOMEM;
@@ -859,6 +885,21 @@ cog_result_t cog_cli_configuration_child_new(cog_cli_configuration_t **out,
     c->generation = generation; c->origin = ORIGIN_CHILD;
     c->endpoint_present = parent->endpoint_present;
     c->tool_mask = parent->tool_mask & profile->tools;
+    if (selection) {
+        const cog_cli_options_t *selected = &selection->options;
+        c->options.model_id = selected->model_id;
+        c->options.base_url = selected->base_url;
+        c->options.credential_ref = selected->credential_ref;
+        c->options.endpoint_name = selected->endpoint_name;
+        c->options.parallel_tool_calls = selected->parallel_tool_calls;
+        c->options.parallel_tool_calls_set = selected->parallel_tool_calls_set;
+#define CAP(member) c->options.member = min_u32(c->options.member, selected->member)
+        CAP(max_output_tokens); CAP(max_tool_rounds); CAP(max_retries);
+        CAP(max_tool_ms); CAP(max_retry_elapsed_ms);
+#undef CAP
+        c->options.max_context_bytes = min_size(c->options.max_context_bytes, selected->max_context_bytes);
+        c->options.max_tool_output_bytes = min_size(c->options.max_tool_output_bytes, selected->max_tool_output_bytes);
+    }
     child_inputs(&c->options); c->options.net = net;
     if (parent->options.tool_policy == COG_CLI_TOOL_POLICY_DENY ||
         profile->policy == COG_CLI_CHILD_POLICY_DENY) c->options.tool_policy = COG_CLI_TOOL_POLICY_DENY;
@@ -877,9 +918,22 @@ cog_result_t cog_cli_configuration_child_new(cog_cli_configuration_t **out,
     c->options.max_retry_elapsed_ms = min_u32(c->options.max_retry_elapsed_ms, c->options.max_turn_ms);
     rc = copy_option_strings(c);
     if (rc != COG_OK) { cog_cli_configuration_free(c); return rc; }
-    memcpy(c->secret, parent->secret, sizeof(c->secret));
+    if (selection && selection->instruction_attached) {
+        rc = cli_configuration_instruction_attach(c, &selection->instructions);
+        if (rc != COG_OK) { cog_cli_configuration_free(c); return rc; }
+    }
+    memcpy(c->secret, selection ? selection->secret : parent->secret, sizeof(c->secret));
     cache_labels(c); *deadline_ms = deadline; *out = c;
     return COG_OK;
+}
+
+cog_result_t cog_cli_configuration_child_new(cog_cli_configuration_t **out,
+    const cog_cli_configuration_t *parent, const cog_cli_child_profile_t *profile,
+    uint64_t generation, uint64_t now_ms, uint64_t parent_deadline_ms,
+    cog_net_ctx_t *net, uint64_t *deadline_ms)
+{
+    return cli_configuration_selected_child_new(out, parent, NULL, profile, generation,
+        now_ms, parent_deadline_ms, net, deadline_ms);
 }
 
 /* One borrowed view serves both wire directions. No decoder writes caller output
@@ -1305,6 +1359,9 @@ cog_result_t cli_configuration_runtime_new(cog_cli_configuration_t **out,const c
      o->parallel_tool_calls_set = adapter->parallel_tool_calls_set;
      o->parallel_tool_calls = adapter->parallel_tool_calls;
    } else o->net=((const cog_openrouter_config_t *)endpoint->implementation_config)->net;
+   c->endpoint_present=true;
+ }
+ {
    bool allow=false,ask=false;
    for(size_t i=0U;i<config->tools.binding_count;i++) {
      const cog_prompt_tool_binding_t *binding=&config->tools.bindings[i];
@@ -1313,11 +1370,10 @@ cog_result_t cli_configuration_runtime_new(cog_cli_configuration_t **out,const c
      for(size_t j=0U;j<cog_workspace_tools.count;j++)
        if(binding->descriptor==&cog_workspace_tools.tools[j])c->tool_mask|=(uint32_t)(1U<<j);
    }
-   if(config->instruction_mode==COG_RUNTIME_INSTRUCTIONS_DISABLED && allow && ask) {
+   if(config->workers && config->instruction_mode==COG_RUNTIME_INSTRUCTIONS_DISABLED && allow && ask) {
      cog_cli_configuration_free(c);return COG_ERROR_UNSUPPORTED;
    }
    o->tool_policy=allow?COG_CLI_TOOL_POLICY_ALLOW:ask?COG_CLI_TOOL_POLICY_ASK:COG_CLI_TOOL_POLICY_DENY;
-   c->endpoint_present=true;
  }
  o->max_output_tokens=config->limits.max_output_tokens;o->max_tool_rounds=config->limits.max_tool_rounds;
  o->max_turn_ms=config->limits.max_turn_ms;o->max_tool_ms=config->limits.max_tool_ms;

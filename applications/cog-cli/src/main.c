@@ -145,11 +145,34 @@ int main(int argc, char **argv)
     cog_cli_saved_selection_t selection = {0};
     if (host_options.profile || host_options.agent) {
         rc = cog_cli_load_selection(host_options.profile, host_options.agent, &options, &selection);
-        if (rc != COG_OK) { fputs("cog-cli: could not resolve saved profile or agent\n", stderr); goto done; }
+        if (rc != COG_OK) {
+            fputs(rc == COG_ERROR_NOT_FOUND ? "cog-cli: unknown saved profile, agent or required reference\n" :
+                "cog-cli: could not resolve saved profile or agent\n", stderr);
+            goto done;
+        }
     }
     bool pinned = host_options.agent || selection.profile.system_prompt_file[0];
     if (host_options.adopt_legacy && !pinned) { rc = COG_ERROR_INVALID_ARG; goto done; }
     host_options.application = options;
+    if (host_options.role == COG_CLI_HOST_HEADLESS) {
+        rc = cli_configuration_headless_new(&candidate, &options, 1U);
+        if (rc != COG_OK) goto done;
+        const cog_cli_options_t *effective = cog_cli_configuration_options(candidate);
+        if (effective->store_mode != COG_CLI_STORE_DURABLE) { rc = COG_ERROR_INVALID_ARG; goto done; }
+        const char *workspace = effective->workspace_root;
+        if (!host_options.runtime.ui_socket) {
+            int n = snprintf(host_options.default_ui, sizeof(host_options.default_ui), "%s/.cog.sock", workspace);
+            if (n < 0 || (size_t)n >= sizeof(host_options.default_ui)) { rc = COG_ERROR_LIMIT; goto done; }
+            host_options.runtime.ui_socket = host_options.default_ui;
+        }
+        if (host_options.runtime.workers && !host_options.runtime.worker_socket) {
+            int n = snprintf(host_options.default_worker, sizeof(host_options.default_worker), "%s/.cog-worker.sock", workspace);
+            if (n < 0 || (size_t)n >= sizeof(host_options.default_worker)) { rc = COG_ERROR_LIMIT; goto done; }
+            host_options.runtime.worker_socket = host_options.default_worker;
+        }
+        host_options.runtime.resolve_profile = cog_cli_load_child_profile;
+        if (!pinned) host_options.runtime.prepared_root = &candidate;
+    }
     bool pinned_host = pinned && host_options.role == COG_CLI_HOST_HEADLESS;
     if (host_options.role != COG_CLI_HOST_STANDALONE && !pinned_host) {
         (void)sigemptyset(&signals);
@@ -175,7 +198,7 @@ int main(int argc, char **argv)
     }
     /* Resolve backend before creating a real transport: explicit/configured
        MOCK remains usable on hosts without the audited resolver profile. */
-    rc = cog_cli_configuration_new(&candidate, &options, 1U);
+    if (!candidate) rc = cog_cli_configuration_new(&candidate, &options, 1U);
     if (rc != COG_OK) goto done;
     const cog_cli_options_t *effective = cog_cli_configuration_options(candidate);
     bool execution = effective->session_action != COG_CLI_SESSION_LIST &&

@@ -1,5 +1,6 @@
 #ifndef COG_RUNTIME_INTERNAL_H
 #define COG_RUNTIME_INTERNAL_H
+#include <cog/settings.h>
 #include "app_internal.h"
 #include "execution.h"
 #include "host_runtime.h"
@@ -152,4 +153,14 @@ cog_result_t cli_runtime_resolver_step(runtime_instruction_job_t *job, bool *don
 cog_result_t cli_runtime_resolver_take(runtime_instruction_job_t *job,
     cog_instruction_snapshot_t **candidate);
 cog_result_t cli_runtime_resolver_free(runtime_instruction_job_t **job);
+
+/** Build a child snapshot from the parent's restricted sources and selected settings. */
+cog_result_t cli_runtime_child_snapshot(cog_instruction_snapshot_t **out,
+    const cog_instruction_snapshot_t *inherited, const char *directory,
+    const cog_settings_profile_t *profile, const cog_cli_options_t *selected,
+    const cog_cli_configuration_t *parent, const cog_cli_child_profile_t *ceiling);
+/** Restore a local or native child capsule into its admitted session. */
+cog_result_t cli_profile_execution(size_t instruction_bytes, cog_cli_app_t **out,
+    cog_cli_execution_admission_t *admission);
+
 #endif
