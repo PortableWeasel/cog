@@ -524,7 +524,7 @@ cog_result_t cli_runtime_new_admitted(cog_runtime_t **out,
     for(size_t j=0U;j<cog_runtime_delegation_tools.count;j++)
       if(config->tools.bindings[i].descriptor==&cog_runtime_delegation_tools.tools[j])
         coordinated=true;
-  if (config->mutable_tool_availability && (coordinated || override != NULL || r->offline)) {
+  if (config->mutable_tool_availability && (config->workers != NULL || override != NULL || r->offline)) {
     rc = COG_ERROR_UNSUPPORTED;
     goto fail;
   }
@@ -909,7 +909,7 @@ cog_result_t cog_runtime_set_disabled_tools(cog_runtime_t *r,
     return COG_ERROR_NULL_PTR;
   if (r->offline || r->shutdown || r->foreground_done || r->app->recovery)
     return COG_ERROR_INVALID_STATE;
-  if (!r->config.mutable_tool_availability || r->host)
+  if (!r->config.mutable_tool_availability || r->config.workers != NULL)
     return COG_ERROR_UNSUPPORTED;
   cog_cli_app_t *app = r->app;
   if (r->in_call || r->future_provider || r->control_change || r->instruction_job)
@@ -1498,6 +1498,7 @@ cog_result_t cog_runtime_child_select(cog_runtime_t *r, uint64_t node_id,
   cog_prompt_bundle_t parent_prompt;
   rc=cog_instruction_prompt_view(r->instructions,&parent_prompt);
   if(rc!=COG_OK)return rc;
+  restrict_prompt_tools(r, &parent_prompt);
   bool enabled=false;
   for(size_t i=0U;i<parent_prompt.tool_count;i++)
     if(parent_prompt.tools[i].descriptor==&cog_runtime_delegation_tools.tools[0] &&

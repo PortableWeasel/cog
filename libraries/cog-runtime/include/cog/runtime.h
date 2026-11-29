@@ -383,7 +383,7 @@ cog_result_t cog_runtime_answer(cog_runtime_t *runtime, const cog_runtime_policy
  * active approval, unacknowledged view or pending configuration change.
  * @return OK; NULL_PTR; INVALID_ARG unknown/duplicate binding; AGAIN busy;
  * INVALID_STATE offline/stopped; UNSUPPORTED without an opt-in or on a
- * coordinated runtime; LIMIT if declarations cannot fit the reserved buffer.
+ * runtime with native workers; local children inherit the current restrictions. LIMIT if declarations cannot fit the reserved buffer.
  * Failure leaves the previous disabled set effective.
  */
 cog_result_t cog_runtime_set_disabled_tools(cog_runtime_t *runtime,

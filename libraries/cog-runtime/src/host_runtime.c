@@ -1516,6 +1516,7 @@ static cog_result_t host_local_admit(cog_cli_host_runtime_t *r, cli_executor_slo
         cog_runtime_t *owner=parent->runtime_owner;
         cog_runtime_config_t child_config=owner->config;
         child_config.mode=COG_RUNTIME_NEW;child_config.workers=NULL;child_config.sources=NULL;
+        child_config.mutable_tool_availability=false;
         child_config.session_id=cog_session_id(slot->borrowed_session);
         child_config.session.id=NULL;
         child_config.previous_processes_fenced=false;
@@ -1534,7 +1535,8 @@ static cog_result_t host_local_admit(cog_cli_host_runtime_t *r, cli_executor_slo
         if(child_bindings==NULL)return COG_ERROR_NOMEM;
         for(size_t i=0U;i<child_config.tools.binding_count;i++) {
             child_bindings[i]=child_config.tools.bindings[i];
-            if(cli_runtime_job_table(child_bindings[i].descriptor)!=NULL || child_bindings[i].policy==COG_PROMPT_TOOL_ASK ||
+            if(cli_runtime_tool_disabled(owner,child_bindings[i].descriptor) ||
+               cli_runtime_job_table(child_bindings[i].descriptor)!=NULL || child_bindings[i].policy==COG_PROMPT_TOOL_ASK ||
                child_bindings[i].descriptor==&cog_runtime_delegation_tools.tools[0])
                 child_bindings[i].policy=COG_PROMPT_TOOL_DENY;
             if(owner->config.workers!=NULL)for(size_t j=0U;j<cog_workspace_tools.count;j++)

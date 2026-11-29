@@ -401,6 +401,7 @@ static void local_delegation(bool pinned,bool control) {
   char directory[]="runtime-delegate-XXXXXX";assert(mkdtemp(directory)!=NULL);
   c.store.backend=&cog_store_file_backend;c.store.base_dir=directory;c.store.require_owner=true;
   cog_prompt_tool_binding_t binding={control ? &cog_runtime_activate_skill_tool : &cog_runtime_delegation_tools.tools[0],control ? COG_PROMPT_TOOL_ASK : COG_PROMPT_TOOL_ALLOW};
+  c.mutable_tool_availability=pinned && !control;
   c.tools.bindings=&binding;c.tools.binding_count=1U;
   cog_instruction_catalog_t *catalog=NULL;
   cog_instruction_snapshot_t *snapshot=NULL,*denied_snapshot=NULL;
@@ -432,6 +433,11 @@ static void local_delegation(bool pinned,bool control) {
     }
   }
   cog_runtime_t *r=NULL;assert(cog_runtime_new(&r,&c)==COG_OK);
+  if (pinned && !control) {
+    const cog_tool_t *tool = binding.descriptor;
+    assert(cog_runtime_set_disabled_tools(r, &tool, 1U)==COG_OK);
+    assert(cog_runtime_set_disabled_tools(r, NULL, 0U)==COG_OK);
+  }
   assert(cog_runtime_begin(r)==COG_OK);
   bool submitted=false,complete=false,stopping=false,child_result=false,answered=false,identity_checked=false;
   cog_runtime_step_t step={0};
