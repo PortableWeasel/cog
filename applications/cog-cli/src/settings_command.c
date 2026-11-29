@@ -2,6 +2,9 @@
 #include "settings_command.h"
 #include <cog/settings.h>
 #include <errno.h>
+#include <time.h>
+#include <curl/curl.h>
+#include <cog/model_catalog.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +18,7 @@ static void usage(FILE *stream)
           "  get PATH           Print a staged value\n"
           "  show [PATH]        Print staged fields and values\n"
           "  list [PATH]        List collections, instances, fields or reference targets\n"
+          "  models discover PROVIDER   Print exact service model IDs from the committed connection\n"
           "  changes            Show staged assignments and deletions\n"
           "  commit             Validate and save this editor's draft\n"
           "  revert             Discard this editor's draft\n", stream);
@@ -56,6 +60,89 @@ static cog_result_t settings_directory(const char *dir, char directory[4096])
     else return COG_ERROR_NOT_FOUND;
     return n > 0 && n < 4096 ? COG_OK : COG_ERROR_LIMIT;
 }
+#define CATALOG_BYTES (2U * 1024U * 1024U)
+#define PARSER_BYTES (8U * CATALOG_BYTES)
+
+static cog_result_t print_model(void *user, const char *name)
+{
+    (void)user;
+    return puts(name) < 0 ? COG_ERROR_IO : COG_OK;
+}
+
+static cog_result_t read_catalog(cog_net_ctx_t *net, cog_request_id_t id, char *body)
+{
+    size_t used = 0;
+    uint64_t start = 0;
+    for (;;) {
+        struct timespec ts;
+        if (clock_gettime(CLOCK_MONOTONIC, &ts)) return COG_ERROR_IO;
+        uint64_t now = (uint64_t)ts.tv_sec * 1000U + (uint64_t)ts.tv_nsec / 1000000U;
+        if (!start) start = now;
+        if (now - start >= 15000U) return COG_ERROR_TIMEOUT;
+        uint64_t deadline;
+        cog_result_t rc = cog_net_service(net, now, &deadline);
+        if (rc != COG_OK) return rc;
+        cog_net_response_t item;
+        rc = cog_net_peek_request(net, id, &item);
+        if (rc == COG_ERROR_AGAIN) {
+            const struct timespec delay = {0, 1000000};
+            nanosleep(&delay, NULL);
+            continue;
+        }
+        if (rc != COG_OK) return rc;
+        if (item.http_status == 401 || item.http_status == 403) return COG_ERROR_DENIED;
+        if (item.outcome != COG_OK) return item.outcome;
+        if (item.http_status && item.http_status != 200) return COG_ERROR_UNAVAILABLE;
+        if (item.chunk_len > CATALOG_BYTES - used) return COG_ERROR_LIMIT;
+        if (item.chunk_len) memcpy(body + used, item.chunk, item.chunk_len);
+        used += item.chunk_len;
+        rc = cog_net_ack(net, id, item.sequence);
+        if (rc != COG_OK) return rc;
+        if (item.is_complete) {
+            void *scratch = malloc(PARSER_BYTES);
+            if (!scratch) return COG_ERROR_NOMEM;
+            rc = cog_model_catalog_decode(body, used, scratch, PARSER_BYTES, print_model, NULL);
+            free(scratch);
+            return rc;
+        }
+    }
+}
+
+static cog_result_t discover(const char *directory, const char *name)
+{
+    cog_settings_profile_t connection;
+    cog_result_t rc = cog_settings_resolve_provider(directory, name, &connection);
+    if (rc != COG_OK) return rc;
+    if (!*connection.credential_ref) return COG_ERROR_DENIED;
+    if (strncmp(connection.credential_ref, "env:", 4)) return COG_ERROR_UNSUPPORTED;
+    const char *env_name = connection.credential_ref + 4;
+    const char *letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_";
+    if (!*env_name || !strchr(letters, *env_name) ||
+        env_name[strspn(env_name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")])
+        return COG_ERROR_INVALID_ARG;
+    const char *token = getenv(env_name);
+    if (!token || !*token) return COG_ERROR_DENIED;
+    if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return COG_ERROR_UNAVAILABLE;
+    cog_net_config_t config = {.max_connections = 1, .host_runtime_initialized = true,
+        .dependency_memory = COG_NET_DEPENDENCY_MEMORY_DYNAMIC,
+        .ca_bundle = *connection.ca_bundle ? connection.ca_bundle : NULL};
+    cog_net_ctx_t *net = NULL;
+    rc = cog_net_new(&net, &config);
+    cog_request_id_t id;
+    if (rc == COG_OK) rc = cog_model_catalog_request(net, connection.contract,
+        connection.base_url, token, &id);
+    if (rc == COG_OK) {
+        char *body = malloc(CATALOG_BYTES);
+        rc = body ? read_catalog(net, id, body) : COG_ERROR_NOMEM;
+        free(body);
+        cog_result_t released = cog_net_request_release(net, id);
+        if (rc == COG_OK) rc = released;
+    }
+    cog_net_free(net);
+    curl_global_cleanup();
+    return rc;
+}
+
 int cog_cli_settings_command(int argc, char **argv)
 {
     const char *dir = NULL, *editor = "default";
@@ -69,6 +156,21 @@ int cog_cli_settings_command(int argc, char **argv)
     if (!argc || (argc == 1 && (!strcmp(argv[0], "--help") || !strcmp(argv[0], "help")))) {
         usage(stdout);
         return 0;
+    }
+    if (!strcmp(argv[0], "models")) {
+        if (argc != 3 || strcmp(argv[1], "discover")) { usage(stderr); return 2; }
+        char directory[4096];
+        cog_result_t rc = settings_directory(dir, directory);
+        if (rc == COG_OK) rc = discover(directory, argv[2]);
+        if (rc == COG_OK && fflush(stdout)) rc = COG_ERROR_IO;
+        if (rc == COG_OK) return 0;
+        const char *reason = "catalog unavailable";
+        if (rc == COG_ERROR_DENIED) reason = "authentication failed";
+        if (rc == COG_ERROR_LIMIT) reason = "catalog exceeds capacity";
+        if (rc == COG_ERROR_PROTOCOL) reason = "invalid catalog response";
+        if (rc == COG_ERROR_UNSUPPORTED) reason = "unsupported provider or credential reference";
+        fprintf(stderr, "cog config models discover: %s (%d)\n", reason, (int)rc);
+        return 1;
     }
     const struct command *cmd = NULL;
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i)

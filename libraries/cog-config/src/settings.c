@@ -582,13 +582,11 @@ static cog_result_t resolve_profile_model(cog_config_txn_t *txn, const char *pro
     return COG_OK;
 }
 
-static cog_result_t resolve_profile(cog_config_txn_t *txn, const char *name,
-    const char *model_override, cog_settings_profile_t *profile)
+static cog_result_t resolve_connection(cog_config_txn_t *txn, const char *provider,
+    cog_settings_profile_t *profile)
 {
-    const char *provider, *api, *contract, *revision, *url, *model, *prompt, *file;
-    cog_result_t rc = name ? COG_OK : cog_config_get(txn, "profiles.selected", &name);
-    if (rc == COG_OK) rc = record_value(txn, "profiles", name, "provider", &provider);
-    if (rc == COG_OK) rc = record_value(txn, "providers", provider, "api", &api);
+    const char *api, *contract, *revision, *url;
+    cog_result_t rc = record_value(txn, "providers", provider, "api", &api);
     if (rc == COG_OK) rc = record_value(txn, "apis", api, "contract", &contract);
     if (rc == COG_OK) rc = record_value(txn, "apis", api, "revision", &revision);
     if (rc != COG_OK) return rc;
@@ -596,21 +594,47 @@ static cog_result_t resolve_profile(cog_config_txn_t *txn, const char *name,
     rc = record_value(txn, "providers", provider, "base-url", &url);
     if (rc != COG_OK) return rc;
     if (!cog_settings_contract_url_valid(contract, url)) return COG_ERROR_INVALID_ARG;
-    memcpy(profile->profile_name, name, strlen(name) + 1U);
     memcpy(profile->provider_name, provider, strlen(provider) + 1U);
     memcpy(profile->api_name, api, strlen(api) + 1U);
     memcpy(profile->contract, contract, strlen(contract) + 1U);
     memcpy(profile->base_url, url, strlen(url) + 1U);
+    rc = copy_optional(txn, "providers", provider, "credential-ref", profile->credential_ref);
+    if (rc == COG_OK) rc = copy_optional(txn, "providers", provider, "ca-bundle", profile->ca_bundle);
+    return rc;
+}
+
+static cog_result_t resolve_profile(cog_config_txn_t *txn, const char *name,
+    const char *model_override, cog_settings_profile_t *profile)
+{
+    const char *provider, *model, *prompt, *file;
+    cog_result_t rc = name ? COG_OK : cog_config_get(txn, "profiles.selected", &name);
+    if (rc == COG_OK) rc = record_value(txn, "profiles", name, "provider", &provider);
+    if (rc == COG_OK) rc = resolve_connection(txn, provider, profile);
+    if (rc != COG_OK) return rc;
+    memcpy(profile->profile_name, name, strlen(name) + 1U);
     rc = record_value(txn, "profiles", name, "model", &model);
     if (rc == COG_OK)
         rc = resolve_profile_model(txn, provider, model_override ? model_override : model, profile);
-    if (rc == COG_OK) rc = copy_optional(txn, "providers", provider, "credential-ref", profile->credential_ref);
-    if (rc == COG_OK) rc = copy_optional(txn, "providers", provider, "ca-bundle", profile->ca_bundle);
     if (rc != COG_OK) return rc;
     rc = record_value(txn, "profiles", name, "system-prompt", &prompt);
     if (rc == COG_ERROR_NOT_FOUND) return COG_OK;
     if (rc == COG_OK) rc = record_value(txn, "prompts", prompt, "file", &file);
     if (rc == COG_OK) memcpy(profile->system_prompt_file, file, strlen(file) + 1U);
+    return rc;
+}
+
+cog_result_t cog_settings_resolve_provider(const char *directory, const char *name,
+    cog_settings_profile_t *out)
+{
+    if (!directory || !name || !out) return COG_ERROR_NULL_PTR;
+    cog_settings_profile_t profile = {0};
+    cog_config_tree_t *tree = NULL;
+    cog_config_txn_t *txn = NULL;
+    cog_result_t rc = cog_settings_load_committed(directory, &tree);
+    if (rc == COG_OK) rc = cog_config_begin(tree, &txn);
+    if (rc == COG_OK) rc = resolve_connection(txn, name, &profile);
+    cog_config_tree_free(tree);
+    if (rc == COG_OK) *out = profile;
     return rc;
 }
 

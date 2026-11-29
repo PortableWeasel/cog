@@ -175,3 +175,16 @@ A standalone chat can resume the same instruction-free durable session using a
 different saved profile. Rebuild the wire request from complete core messages,
 including tool call IDs and results. Reject incompatible opaque history during
 preflight. Never replay an unfinished tool or change a stored message to switch.
+
+### Discovering models before selecting a profile
+
+1. The config command calls `cog_settings_resolve_provider` on committed
+   settings, even when the editor has staged a different URL.
+2. The host resolves the connection's environment credential and calls
+   `cog_model_catalog_request`. Unsupported contracts fail before submission.
+   Missing credentials and HTTP 401/403 produce an authentication error.
+3. A successful bounded GET is validated by `cog_model_catalog_decode`.
+   The CLI prints one service ID per line. A malformed entry, exhausted
+   response capacity or unreachable server yields an error and no IDs.
+4. The user stages a provider-local alias and selects it with the ordinary
+   profile commands. Offline listing and existing aliases work after failures.

@@ -290,3 +290,17 @@ Run `cog --recover ID --fenced` after fencing prior writers and helpers.
 `failed`, or `cancelled` outcome. Use `acknowledged` to close an unknown
 outcome while retaining that uncertainty. Recovery preserves an existing
 launch receipt.
+
+### Discover service model IDs
+
+Run `cog config models discover lab` to query the committed connection named
+`lab`. OpenAI-compatible and OpenRouter Chat Completions connections use
+GET on the base URL plus `/models`, with the bearer token resolved from the
+connection's `env:` credential reference. Each output line is an exact service
+model ID. The command reads up to 2 MiB and exits with an error on authentication,
+transport, capacity or response-format failures.
+
+To use an ID, run `cog config set providers.lab.models.coder.id SERVICE_ID`,
+select the alias with `cog config set profiles.dev.model coder` for a profile
+using lab, then run `cog config commit`. Discovery leaves drafts and committed
+aliases intact. Ordinary `config list` works offline.
