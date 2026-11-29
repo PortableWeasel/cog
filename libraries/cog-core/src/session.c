@@ -462,7 +462,9 @@ cog_result_t cog_session_context_view(const cog_session_t *s, uint64_t id, cog_s
 cog_result_t cog_session_context_publish(cog_session_t *s, const cog_session_context_binding_t *b)
 {
     if (s == NULL || b == NULL) return COG_ERROR_NULL_PTR;
-    if (s->inspection_only || pending_job(s) != NULL || unresolved(s) || !path_complete(s, s->active, false)) return COG_ERROR_INVALID_STATE;
+    const cog_tool_job_record_t *job = pending_job(s);
+    bool frozen_job = job && !(s->turn_event_count && job->state == COG_TOOL_JOB_ACCEPTED);
+    if (s->inspection_only || frozen_job || unresolved(s) || !path_complete(s, s->active, false)) return COG_ERROR_INVALID_STATE;
     if (s->context_binding_high_water == UINT64_MAX) return COG_ERROR_LIMIT;
     if (b->binding_id == 0U || b->binding_id <= s->context_binding_high_water ||
         b->previous_binding_id != s->selected_context_binding_id ||
@@ -601,7 +603,8 @@ cog_result_t cog_session_new(cog_session_t **out, const cog_session_config_t *co
             cog_session_free(s); return COG_ERROR_LIMIT;
         }
         s->turn_events = calloc(config->max_turn_events, sizeof(*s->turn_events));
-        if (!s->turn_events) { cog_session_free(s); return COG_ERROR_NOMEM; }
+        s->child_reservations = calloc(config->max_turn_events, sizeof(*s->child_reservations));
+        if (!s->turn_events || !s->child_reservations) { cog_session_free(s); return COG_ERROR_NOMEM; }
         s->max_turn_events = config->max_turn_events;
     }
     if (s->max_tool_jobs && s->max_turn_events) {
@@ -619,6 +622,7 @@ void cog_session_free(cog_session_t *s)
 {
     if (s == NULL) return;
     free(s->job_event_storage);
+    free(s->child_reservations);
     free(s->turn_events);
     free(s->working_directory);
     free(s->jobs); free(s->job_outputs); free(s->job_storage);
@@ -689,6 +693,53 @@ static bool same_turn_key(const cog_turn_admission_t *entry, uint64_t branch, co
         entry->event.source_id == e->source_id && entry->event.ordinal == e->ordinal;
 }
 
+static size_t child_reservation(const cog_session_t *s, uint64_t branch, uint64_t child)
+{
+    for (size_t i = 0; i < s->child_reservation_count; ++i) {
+        const cog_turn_admission_t *row = &s->child_reservations[i];
+        if (row->branch_id == branch && row->event.source_id == child) return i;
+    }
+    return s->child_reservation_count;
+}
+
+static size_t available_admissions(const cog_session_t *s)
+{
+    size_t used = s->turn_event_count + s->child_reservation_count;
+    if (pending_job(s) && s->job_event_storage && used < s->max_turn_events) ++used;
+    return s->max_turn_events - used;
+}
+
+cog_result_t cog_session_reserve_child_result(cog_session_t *s, uint64_t branch,
+    uint64_t child, size_t max_bytes)
+{
+    if (!s) return COG_ERROR_NULL_PTR;
+    if (!child || !max_bytes || max_bytes == SIZE_MAX) return COG_ERROR_INVALID_ARG;
+    if (s->inspection_only) return COG_ERROR_INVALID_STATE;
+    size_t index = child_reservation(s, branch, child);
+    if (index < s->child_reservation_count)
+        return s->child_reservations[index].event.text_bytes == max_bytes ? COG_OK : COG_ERROR_PROTOCOL;
+    for (size_t i = 0; i < s->turn_event_count; ++i) {
+        const cog_turn_admission_t *row = &s->turn_events[i];
+        if (row->branch_id == branch && row->event.kind == COG_TURN_CHILD_RESULT &&
+            row->event.source_id == child) return COG_ERROR_INVALID_STATE;
+    }
+    if (!available_admissions(s)) return COG_ERROR_AGAIN;
+    char *text = arena_alloc(s, max_bytes + 1U);
+    if (!text) return COG_ERROR_AGAIN;
+    s->child_reservations[s->child_reservation_count++] = (cog_turn_admission_t){.branch_id = branch,
+        .event = {COG_TURN_CHILD_RESULT, child, 1U, text, max_bytes}};
+    return COG_OK;
+}
+
+void cog_session_release_child_result(cog_session_t *s, uint64_t branch, uint64_t child)
+{
+    if (!s) return;
+    size_t index = child_reservation(s, branch, child);
+    if (index == s->child_reservation_count) return;
+    arena_free(s, (void *)s->child_reservations[index].event.text);
+    s->child_reservations[index] = s->child_reservations[--s->child_reservation_count];
+}
+
 cog_result_t cog_session_admit_turn_event(cog_session_t *s, uint64_t branch,
     const cog_turn_event_t *e, uint64_t *sequence)
 {
@@ -709,10 +760,20 @@ cog_result_t cog_session_admit_turn_event(cog_session_t *s, uint64_t branch,
     const cog_tool_job_record_t *pending = pending_job(s);
     if (pending && e->kind == COG_TURN_JOB_RESULT && e->source_id == pending->id)
         return COG_ERROR_INVALID_STATE;
-    size_t reserved = pending && s->job_event_storage ? 1U : 0U;
-    if (s->max_turn_events - s->turn_event_count <= reserved || e->text_bytes == SIZE_MAX) return COG_ERROR_AGAIN;
-    char *owned = arena_alloc(s, e->text_bytes + 1U);
-    if (!owned) return COG_ERROR_AGAIN;
+    size_t index = e->kind == COG_TURN_CHILD_RESULT ? child_reservation(s, branch, e->source_id) :
+        s->child_reservation_count;
+    char *owned;
+    if (index < s->child_reservation_count) {
+        cog_turn_event_t *reserved = &s->child_reservations[index].event;
+        if (e->ordinal != reserved->ordinal || e->text_bytes > reserved->text_bytes) return COG_ERROR_LIMIT;
+        owned = (char *)reserved->text;
+        shrink_launch_payload(s, owned, e->text_bytes + 1U);
+        s->child_reservations[index] = s->child_reservations[--s->child_reservation_count];
+    } else {
+        if (!available_admissions(s) || e->text_bytes == SIZE_MAX) return COG_ERROR_AGAIN;
+        owned = arena_alloc(s, e->text_bytes + 1U);
+        if (!owned) return COG_ERROR_AGAIN;
+    }
     memcpy(owned, e->text, e->text_bytes);
     owned[e->text_bytes] = 0;
     cog_turn_admission_t *row = &s->turn_events[s->turn_event_count++];
@@ -1058,7 +1119,7 @@ cog_result_t cog_session_tool_job_intent(cog_session_t *s, cog_session_node_t *n
         l->state != COG_TOOL_EXECUTION_PROPOSED || pending_job(s) != NULL) return COG_ERROR_INVALID_STATE;
     if (s->job_count >= s->max_tool_jobs || s->audit_high_water > UINT64_MAX - 3U) return COG_ERROR_LIMIT;
     if (s->job_event_storage) {
-        if (s->turn_event_count == s->max_turn_events) return COG_ERROR_LIMIT;
+        if (!available_admissions(s)) return COG_ERROR_LIMIT;
         for (size_t i = 0; i < s->turn_event_count; ++i)
             if (s->turn_events[i].event.kind == COG_TURN_JOB_RESULT &&
                 s->turn_events[i].event.source_id == s->audit_high_water + 1U)
@@ -1231,7 +1292,7 @@ cog_result_t cog_session_discard_node(cog_session_t *s, cog_session_node_t *n)
 cog_result_t cog_session_reset(cog_session_t *s)
 {
     if (s == NULL) return COG_ERROR_NULL_PTR;
-    if (s->turn_event_count != 0U || s->context_count != 0U || s->context_binding_count != 0U || s->attached || s->forked || s->ledger_count != 0U || s->inspection_only) return COG_ERROR_INVALID_STATE;
+    if (s->child_reservation_count != 0U || s->turn_event_count != 0U || s->context_count != 0U || s->context_binding_count != 0U || s->attached || s->forked || s->ledger_count != 0U || s->inspection_only) return COG_ERROR_INVALID_STATE;
     for (size_t i = 0U; i < s->max_nodes; ++i) {
         cog_session_node_t *n = &s->nodes[i];
         if (n->used && (n->committed || n->shared || n->data.message == NULL || n->message.role == COG_MESSAGE_ROLE_TOOL))
@@ -1733,7 +1794,8 @@ static cog_result_t snapshot_jobs(const cog_session_snapshot_t *s)
             (job->outcome != NULL && !valid_outcome(job->outcome))) return COG_ERROR_PROTOCOL;
         if (open_job(job) && (i + 1U != s->tool_job_count ||
             !snapshot_path(s, s->active_node_id, assistant->node_id) ||
-            s->selected_context_binding_id != assistant->context_binding_id)) return COG_ERROR_PROTOCOL;
+            ((!job->receipt_node_id || !s->turn_event_count) &&
+             s->selected_context_binding_id != assistant->context_binding_id))) return COG_ERROR_PROTOCOL;
         if (job->receipt_node_id != 0U) {
             const cog_node_data_t *node = snapshot_node(s, job->receipt_node_id);
             char receipt[128];

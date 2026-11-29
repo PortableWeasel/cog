@@ -85,7 +85,7 @@ extern const cog_tool_table_t cog_cli_delegation_tools;
 /** Explicit parsing constructor helper; validates complete immutable delegate
  * arguments and returns task count. Temporary bounded allocation is released
  * before return; no registry/effect/policy mutation. */
-cog_result_t cli_delegation_task_count(const char *arguments,size_t bytes,size_t *count);
+cog_result_t cli_delegation_arguments(const char *arguments,size_t bytes,size_t *count,bool *background);
 
 /** Execution invariants for the static tool table:
  * - new_ validates/copies strict args and reserves local output/state, no task

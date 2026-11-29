@@ -759,6 +759,13 @@ cog_result_t cog_session_start_turn_request(cog_session_t *session);
  * identity even when forking twice at the same node. Checkpoint before use. */
 cog_result_t cog_session_select_turn_fork(cog_session_t *session, cog_session_node_t *parent);
 
+/** Reserve one result descriptor and its maximum text size before launching
+ * a child. The reservation consumes no admission sequence. Matching admission
+ * consumes it. Cancelling an unstarted task releases it. Owner thread only. */
+cog_result_t cog_session_reserve_child_result(cog_session_t *session, uint64_t branch_id,
+    uint64_t child_id, size_t max_bytes);
+void cog_session_release_child_result(cog_session_t *session, uint64_t branch_id, uint64_t child_id);
+
 /** Copy an attributed event into the session inbox and return its sequence.
  * A producer retry with identical bytes returns its original sequence. A
  * conflicting retry returns PROTOCOL. Full reservations return AGAIN. The

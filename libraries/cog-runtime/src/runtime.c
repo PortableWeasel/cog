@@ -1335,6 +1335,25 @@ static cog_result_t preflight_provider(cog_runtime_t *r, const cog_runtime_provi
         else if(message->role==COG_MESSAGE_ROLE_TOOL && missing!=0U)missing--;
       }
     }
+    char (*names)[COG_TURN_EVENT_NAME_BYTES] = NULL;
+    if (rc == COG_OK && !missing && r->config.session.max_turn_events) {
+      cog_session_snapshot_t state;
+      rc = cog_session_snapshot_view(r->app->session, &state);
+      size_t ready = 0;
+      if (rc == COG_OK && !state.turn_request_node_id) {
+        for (size_t i = 0; i < state.turn_event_count; ++i) {
+          const cog_turn_admission_t *row = &state.turn_events[i];
+          if (row->branch_id == r->app->turn_branch && !row->node_id) ++ready;
+        }
+        if (ready > CLI_NODES - count) rc = COG_ERROR_LIMIT;
+        else if (ready && !(names = calloc(ready, sizeof(*names)))) rc = COG_ERROR_NOMEM;
+        for (size_t i = 0, at = 0; rc == COG_OK && i < state.turn_event_count; ++i) {
+          const cog_turn_admission_t *row = &state.turn_events[i];
+          if (row->branch_id != r->app->turn_branch || row->node_id) continue;
+          rc = cog_turn_event_message(&row->event, names[at++], &r->app->history[count++]);
+        }
+      }
+    }
     cog_provider_request_t request = {
         .model_id = provider->model_id,
         .messages = r->app->history,
@@ -1368,6 +1387,7 @@ static cog_result_t preflight_provider(cog_runtime_t *r, const cog_runtime_provi
     if (rc == COG_OK)
       rc = cog_provider_preflight(connected, &request,
                                   missing!=0U ? COG_PROVIDER_PREFLIGHT_PENDING_TOOLS : COG_PROVIDER_PREFLIGHT_COMPLETE);
+    free(names);
     return rc;
 }
 
@@ -1380,9 +1400,11 @@ prepare_provider(cog_runtime_t *r,
     return COG_ERROR_NULL_PTR;
   if (r->offline || r->shutdown || r->app->recovery)
     return COG_ERROR_INVALID_STATE;
-  if ((!allow_running_job && r->background_id!=0U) || r->future_provider != NULL)
+  bool replacing = allow_running_job && r->future_selection && r->future_provider;
+  if ((!allow_running_job && r->background_id!=0U) || (r->future_provider && !replacing))
     return COG_ERROR_AGAIN;
-  if (provider->endpoint->generation <= r->app->configuration_generation)
+  if (provider->endpoint->generation <= (replacing ? r->future.endpoint->generation :
+                                            r->app->configuration_generation))
     return COG_ERROR_INVALID_ARG;
   if (r->reload_attempts >= 64U)
     return COG_ERROR_LIMIT;
@@ -1467,6 +1489,13 @@ prepare_provider(cog_runtime_t *r,
     if (rc != COG_OK)
       return rc;
     r->snapshot_high_water = m.snapshot_id;
+  }
+  if (replacing) {
+    cog_result_t closed = cog_provider_disconnect(r->future_provider);
+    cog_cli_configuration_free(r->future_configuration);
+    cog_provider_prompt_compiler_free(r->future_compiler);
+    cog_runtime_instruction_change_free(&r->future_instructions);
+    if (closed != COG_OK) { r->app->recovery = true; r->primary = closed; }
   }
   r->future = *provider;
   r->future.model_id = cog_cli_configuration_options(configuration)->model_id;
@@ -1557,7 +1586,9 @@ static cog_result_t recheck_selection(cog_runtime_t *r) {
 static cog_result_t activate_provider(cog_runtime_t *r, bool continuation) {
   if (r->future_provider == NULL)
     return COG_OK;
-  if (r->background_id != 0U || (!continuation && r->app->active) || r->app->provider_active || r->app->execution != NULL ||
+  bool wait_job = r->background_id && !(r->future_selection && r->config.session.max_turn_events &&
+      r->background_execution);
+  if (wait_job || (!continuation && r->app->active) || r->app->provider_active || r->app->execution != NULL ||
       r->app->headless->publication_pending || r->app->recovery)
     return COG_ERROR_AGAIN;
   if (r->future_selection) {
@@ -1640,7 +1671,9 @@ static cog_result_t activate_provider(cog_runtime_t *r, bool continuation) {
 cog_result_t cli_runtime_activate(cog_runtime_t *r) { return activate_provider(r, false); }
 
 cog_result_t cli_runtime_select_for_continuation(cog_runtime_t *r) {
-  return r->future_selection && !r->background_id ? activate_provider(r, true) : COG_OK;
+  if (!r->future_selection || (r->background_id && (!r->config.session.max_turn_events || !r->background_execution)))
+    return COG_OK;
+  return activate_provider(r, true);
 }
 cog_result_t cog_runtime_child_select(cog_runtime_t *r, uint64_t node_id,
                                       const char *call_id, size_t ordinal,
@@ -1665,7 +1698,7 @@ cog_result_t cog_runtime_child_select(cog_runtime_t *r, uint64_t node_id,
     if(r->bindings[i].descriptor==&cog_runtime_delegation_tools.tools[0])original=true;
   if(!original)return COG_ERROR_INVALID_STATE;
   size_t task_count=0U;
-  cog_result_t rc=cli_delegation_task_count(call->arguments,call->arguments_len,&task_count);
+  cog_result_t rc=cli_delegation_arguments(call->arguments,call->arguments_len,&task_count,NULL);
   if(rc!=COG_OK)return rc;
   if(ordinal>=task_count)return COG_ERROR_INVALID_ARG;
   cog_tool_execution_state_t state;

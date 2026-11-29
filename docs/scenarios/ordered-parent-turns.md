@@ -1,7 +1,10 @@
 # Ordered parent turns
 
-Tix project `d3dea29`. This scenario specifies the SDK change. The executable
-baseline uses queued user inputs, synchronous delegation and polled job status.
+Tix project `d3dea29`. The live workbench enables the bounded session inbox.
+The coordinator reserves terminal-result capacity before accepting a background
+job or child. A delegated task can run in the background with
+`"background": true` and send progress with `send_message` to `"parent"`.
+The job and child keep their launch context while the parent selects its next model.
 
 ## First pass, follow the send
 

@@ -100,7 +100,8 @@ struct cog_session {
     char *working_directory;
     uint64_t turn_branch_id, turn_fork_node_id, turn_request_node_id;
     bool turn_request_started;
-    cog_turn_admission_t *turn_events;
+    cog_turn_admission_t *turn_events, *child_reservations;
+    size_t child_reservation_count;
     size_t turn_event_count, max_turn_events;
     size_t max_contexts, max_context_bindings, max_context_bytes, context_bytes;
     uint64_t context_high_water, context_binding_high_water, selected_context_binding_id;

@@ -3,6 +3,8 @@
 #include "runtime_internal.h"
 #include "app_internal.h"
 #include "codec_internal.h"
+#include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -86,50 +88,69 @@ static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *reque
     if(h->operation==CLI_RECEIVE_MESSAGES) {
         if(!json_token(&p,'}')) return COG_ERROR_INVALID_ARG;
     } else if(h->operation==CLI_DELEGATE) {
-        size_t n=0U;const char *key=json_string(&p,&n);
-        if(!key_is(key,n,"tasks") || !json_token(&p,':') || !json_token(&p,'[')) return COG_ERROR_INVALID_ARG;
-        for(;;) {
-            if(h->request.count==CLI_HOST_MAX_CHILDREN || !json_token(&p,'{')) return COG_ERROR_INVALID_ARG;
-            size_t i=h->request.count;
-            bool have_task=false,have_role=false,have_skills=false;
-            h->skill_offsets[i]=h->skill_used;
-            for(;;) {
-                key=json_string(&p,&n);
-                if(key==NULL || !json_token(&p,':'))return COG_ERROR_INVALID_ARG;
-                if(key_is(key,n,"task") && !have_task) {
-                    h->tasks[i]=json_string(&p,&h->task_lengths[i]);
-                    if(h->tasks[i]==NULL || h->task_lengths[i]==0U)return COG_ERROR_INVALID_ARG;
-                    have_task=true;
-                } else if(key_is(key,n,"agent") && !have_role) {
-                    h->roles[i]=json_string(&p,&n);
-                    if(h->roles[i]==NULL || n==0U)return COG_ERROR_INVALID_ARG;
-                    have_role=true;
-                } else if(key_is(key,n,"skills") && !have_skills) {
-                    if(!json_token(&p,'['))return COG_ERROR_INVALID_ARG;
-                    json_space(&p);
-                    while(p.at<p.length && p.input[p.at]!=']') {
-                        if(h->skill_used==h->skill_capacity)return COG_ERROR_LIMIT;
-                        const char *name=json_string(&p,&n);
-                        if(name==NULL || n==0U)return COG_ERROR_INVALID_ARG;
-                        for(size_t j=h->skill_offsets[i];j<h->skill_used;j++)
-                            if(strcmp(name,h->skills[j])==0)return COG_ERROR_INVALID_ARG;
-                        h->skills[h->skill_used++]=name;h->skill_counts[i]++;
+        bool have_tasks=false, have_background=false;
+        for (;;) {
+            size_t n=0U;
+            const char *key=json_string(&p,&n);
+            if (!key || !json_token(&p, ':')) return COG_ERROR_INVALID_ARG;
+            if (key_is(key,n,"background") && !have_background) {
+                json_space(&p);
+                const size_t remaining = p.length - p.at;
+                if (remaining >= 4 && !memcmp(p.input+p.at,"true",4)) { h->background=true; p.at+=4; }
+                else if (remaining >= 5 && !memcmp(p.input+p.at,"false",5)) p.at+=5;
+                else return COG_ERROR_INVALID_ARG;
+                have_background=true;
+            } else if (key_is(key,n,"tasks") && !have_tasks) {
+                have_tasks=true;
+                if (!json_token(&p,'[')) return COG_ERROR_INVALID_ARG;
+                for(;;) {
+                    if(h->request.count==CLI_HOST_MAX_CHILDREN || !json_token(&p,'{')) return COG_ERROR_INVALID_ARG;
+                    size_t i=h->request.count;
+                    bool have_task=false,have_role=false,have_skills=false;
+                    h->skill_offsets[i]=h->skill_used;
+                    for(;;) {
+                        key=json_string(&p,&n);
+                        if(key==NULL || !json_token(&p,':'))return COG_ERROR_INVALID_ARG;
+                        if(key_is(key,n,"task") && !have_task) {
+                            h->tasks[i]=json_string(&p,&h->task_lengths[i]);
+                            if(h->tasks[i]==NULL || h->task_lengths[i]==0U)return COG_ERROR_INVALID_ARG;
+                            have_task=true;
+                        } else if(key_is(key,n,"agent") && !have_role) {
+                            h->roles[i]=json_string(&p,&n);
+                            if(h->roles[i]==NULL || n==0U)return COG_ERROR_INVALID_ARG;
+                            have_role=true;
+                        } else if(key_is(key,n,"skills") && !have_skills) {
+                            if(!json_token(&p,'['))return COG_ERROR_INVALID_ARG;
+                            json_space(&p);
+                            while(p.at<p.length && p.input[p.at]!=']') {
+                                if(h->skill_used==h->skill_capacity)return COG_ERROR_LIMIT;
+                                const char *name=json_string(&p,&n);
+                                if(name==NULL || n==0U)return COG_ERROR_INVALID_ARG;
+                                for(size_t j=h->skill_offsets[i];j<h->skill_used;j++)
+                                    if(strcmp(name,h->skills[j])==0)return COG_ERROR_INVALID_ARG;
+                                h->skills[h->skill_used++]=name;h->skill_counts[i]++;
+                                json_space(&p);
+                                if(p.at<p.length && p.input[p.at]==']')break;
+                                if(!json_token(&p,','))return COG_ERROR_INVALID_ARG;
+                            }
+                            if(!json_token(&p,']'))return COG_ERROR_INVALID_ARG;
+                            have_skills=true;
+                        } else return COG_ERROR_INVALID_ARG;
                         json_space(&p);
-                        if(p.at<p.length && p.input[p.at]==']')break;
+                        if(p.at<p.length && p.input[p.at]=='}'){++p.at;break;}
                         if(!json_token(&p,','))return COG_ERROR_INVALID_ARG;
                     }
-                    if(!json_token(&p,']'))return COG_ERROR_INVALID_ARG;
-                    have_skills=true;
-                } else return COG_ERROR_INVALID_ARG;
-                json_space(&p);
-                if(p.at<p.length && p.input[p.at]=='}'){++p.at;break;}
-                if(!json_token(&p,','))return COG_ERROR_INVALID_ARG;
-            }
-            if(!have_task)return COG_ERROR_INVALID_ARG;
-            h->request.count++;
-            json_space(&p);if(p.at<p.length && p.input[p.at]==']') { ++p.at;break; }
-            if(!json_token(&p,',')) return COG_ERROR_INVALID_ARG;
+                    if(!have_task)return COG_ERROR_INVALID_ARG;
+                    h->request.count++;
+                    json_space(&p);if(p.at<p.length && p.input[p.at]==']') { ++p.at;break; }
+                    if(!json_token(&p,',')) return COG_ERROR_INVALID_ARG;
+                }
+            } else return COG_ERROR_INVALID_ARG;
+            json_space(&p);
+            if (p.at < p.length && p.input[p.at] == '}') break;
+            if (!json_token(&p, ',')) return COG_ERROR_INVALID_ARG;
         }
+        if (!have_tasks) return COG_ERROR_INVALID_ARG;
         if(!json_token(&p,'}')) return COG_ERROR_INVALID_ARG;
     } else {
         bool have_agent=false,have_message=false;
@@ -140,13 +161,16 @@ static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *reque
             if((!agent && !message) || (agent && have_agent) || (message && have_message)) return COG_ERROR_INVALID_ARG;
             const char *value=json_string(&p,&n);if(value==NULL) return COG_ERROR_INVALID_ARG;
             if(agent) {
-                if(n==0U || n>20U || value[0]=='0') return COG_ERROR_INVALID_ARG;
-                uint64_t id=0U;
-                for(size_t j=0U;j<n;++j) {
-                    if(value[j]<'0' || value[j]>'9' || id>(UINT64_MAX-(uint64_t)(value[j]-'0'))/10U) return COG_ERROR_INVALID_ARG;
-                    id=id*10U+(uint64_t)(value[j]-'0');
+                if (key_is(value,n,"parent")) { h->destination=0U; have_agent=true; }
+                else {
+                    if(n==0U || n>20U || value[0]=='0') return COG_ERROR_INVALID_ARG;
+                    uint64_t id=0U;
+                    for(size_t j=0U;j<n;++j) {
+                        if(value[j]<'0' || value[j]>'9' || id>(UINT64_MAX-(uint64_t)(value[j]-'0'))/10U) return COG_ERROR_INVALID_ARG;
+                        id=id*10U+(uint64_t)(value[j]-'0');
+                    }
+                    h->destination=id;have_agent=true;
                 }
-                h->destination=id;have_agent=true;
             } else { if(n>4095U) return COG_ERROR_LIMIT;h->message=value;h->message_length=n;have_message=true; }
             if(i==0U && !json_token(&p,',')) return COG_ERROR_INVALID_ARG;
         }
@@ -155,7 +179,7 @@ static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *reque
     json_space(&p);h->arguments.length=p.used;
     return p.valid && p.at==p.length?COG_OK:COG_ERROR_INVALID_ARG;
 }
-cog_result_t cli_delegation_task_count(const char *arguments,size_t bytes,size_t *count) {
+cog_result_t cli_delegation_arguments(const char *arguments,size_t bytes,size_t *count,bool *background) {
     if(arguments==NULL || count==NULL)return COG_ERROR_NULL_PTR;
     if(bytes==0U || bytes>CLI_ARGUMENT_BYTES)return COG_ERROR_LIMIT;
     cli_delegation_handle_t h={.operation=CLI_DELEGATE};
@@ -163,7 +187,7 @@ cog_result_t cli_delegation_task_count(const char *arguments,size_t bytes,size_t
     h.skill_capacity=bytes/2U+1U;h.skills=calloc(h.skill_capacity,sizeof(*h.skills));
     if(h.arguments.data==NULL || h.skills==NULL){free(h.arguments.data);free(h.skills);return COG_ERROR_NOMEM;}
     cog_result_t rc=arguments_parse(&h,arguments,bytes);
-    if(rc==COG_OK)*count=h.request.count;
+    if(rc==COG_OK){*count=h.request.count;if(background)*background=h.background;}
     free(h.arguments.data);free(h.skills);return rc;
 }
 static void handle_storage_free(cli_delegation_handle_t *h)
@@ -235,6 +259,10 @@ static cog_result_t tool_new(cog_core_t *core,const char *request,size_t length,
     if(h->skills==NULL){handle_storage_free(h);return COG_ERROR_NOMEM;}
     cog_result_t rc=arguments_parse(h,request,length);
     if(rc!=COG_OK) { handle_storage_free(h);return rc; }
+    if (h->background && (!context->coordinator || !app->runtime_owner ||
+        !app->runtime_config.session.max_turn_events)) {
+        handle_storage_free(h); return COG_ERROR_UNSUPPORTED;
+    }
     const char *session=cog_session_id(app->session),*call=app->call_views[app->tool_index].id;
     if(session==NULL || call==NULL || strlen(session)>127U || strlen(call)>255U ||
        app->now>UINT64_MAX-config->timeout_ms || app->started_at>UINT64_MAX-app->opts.max_turn_ms) {
@@ -247,6 +275,7 @@ static cog_result_t tool_new(cog_core_t *core,const char *request,size_t length,
     h->request.owner=app->headless->expected_owner;h->request.parent_session=h->parent_session;
     h->request.call_id=h->call_id;h->request.parent_node=cog_node_data(app->assistant)->node_id;
     h->request.ordinal=(uint16_t)app->tool_index;h->request.pinned_configuration=app->configuration_generation;
+    h->request.background=h->background;
     h->request.tasks=h->tasks;h->request.task_lengths=h->task_lengths;
     if(operation==CLI_DELEGATE && app->runtime_owner!=NULL && app->runtime_owner->instructions!=NULL) {
         for(size_t i=0U;i<h->request.count;i++) {
@@ -370,7 +399,23 @@ static cog_result_t tool_poll(void *opaque,uint64_t now,bool *done,uint64_t *dea
             if(g==NULL) rc=COG_ERROR_INVALID_STATE;
             else if(g->phase==CLI_GROUP_GRANTED || g->phase==CLI_GROUP_ADMITTING)
                 rc=cli_runtime_start(h->context->coordinator,h->reservation,g->started_checkpoint);
-            else if(g->phase==CLI_GROUP_RESULT || g->phase==CLI_GROUP_SAVED) {
+            else if (g->background && (g->phase == CLI_GROUP_RUNNING || (g->phase == CLI_GROUP_RESULT && g->aggregate == COG_OK))) {
+                bool pinned = true;
+                for (size_t i = 0; i < g->submitted; ++i) {
+                    cli_group_member_t *member = &g->members[i];
+                    cli_executor_slot_t *slot = &h->context->coordinator->executors[member->slot];
+                    if (member->present && !member->terminal && !slot->started) pinned = false;
+                }
+                if (pinned) {
+                    int n = snprintf((char *)h->output.data,h->output.capacity,
+                        "{\"group\":\"%" PRIu64 "\",\"state\":\"accepted\"}",g->id);
+                    if (n < 0 || (size_t)n >= h->output.capacity) return COG_ERROR_LIMIT;
+                    h->group = g->id;
+                    h->output.length = (size_t)n;
+                    h->result = (cog_tool_output_t){.status=COG_OK,.output=(const char *)h->output.data,.output_len=(size_t)n};
+                    h->output_cached = h->done = true;
+                }
+            } else if(g->phase==CLI_GROUP_RESULT || g->phase==CLI_GROUP_SAVED) {
                 if(g->output.length>=h->output.capacity) rc=COG_ERROR_LIMIT;
                 else {
                     memcpy(h->output.data,g->output.data,g->output.length);
@@ -445,6 +490,12 @@ cog_result_t cli_delegation_saved(cog_cli_delegation_context_t *context,uint64_t
     if(h->operation!=CLI_DELEGATE || h->reservation==0U) { h->result_saved=true;return COG_OK; }
     if(context->coordinator!=NULL) {
         cli_group_record_t *group=local_group(h);
+        if (group && group->background && h->result.status == COG_OK) {
+            group->launch_saved = true;
+            group->result_checkpoint = checkpoint;
+            h->result_saved = true;
+            return COG_OK;
+        }
         if(group==NULL || (group->phase!=CLI_GROUP_RESULT && group->phase!=CLI_GROUP_SAVED)) return COG_ERROR_INVALID_STATE;
         if(group->result_acknowledged && group->result_checkpoint.generation!=checkpoint.generation) return COG_ERROR_INVALID_STATE;
         if(h->codec.capacity<16U) return COG_ERROR_LIMIT;
@@ -464,8 +515,8 @@ static const cog_tool_async_vtable_t delegate_operations={delegate_new,tool_star
 static const cog_tool_async_vtable_t send_operations={send_new,tool_start,tool_poll,tool_cancel,tool_result,tool_destroy};
 static const cog_tool_async_vtable_t receive_operations={receive_new,tool_start,tool_poll,tool_cancel,tool_result,tool_destroy};
 static const cog_tool_t delegation_descriptors[]={
-    {"delegate","Run bounded child tasks", "{\"type\":\"object\",\"properties\":{\"tasks\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":16,\"items\":{\"type\":\"object\",\"properties\":{\"task\":{\"type\":\"string\",\"minLength\":1},\"agent\":{\"type\":\"string\",\"minLength\":1},\"skills\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1}}},\"required\":[\"task\"],\"additionalProperties\":false}}},\"required\":[\"tasks\"],\"additionalProperties\":false}",NULL,&delegate_operations,COG_TOOL_SIDE_EFFECTING},
-    {"send_message","Copy a message to an admitted sibling", "{\"type\":\"object\",\"properties\":{\"agent_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":20},\"message\":{\"type\":\"string\",\"maxLength\":4095}},\"required\":[\"agent_id\",\"message\"],\"additionalProperties\":false}",NULL,&send_operations,COG_TOOL_SIDE_EFFECTING},
+    {"delegate","Run child tasks. Set background to true to receive later parent messages and results.", "{\"type\":\"object\",\"properties\":{\"background\":{\"type\":\"boolean\"},\"tasks\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":16,\"items\":{\"type\":\"object\",\"properties\":{\"task\":{\"type\":\"string\",\"minLength\":1},\"agent\":{\"type\":\"string\",\"minLength\":1},\"skills\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1}}},\"required\":[\"task\"],\"additionalProperties\":false}}},\"required\":[\"tasks\"],\"additionalProperties\":false}",NULL,&delegate_operations,COG_TOOL_SIDE_EFFECTING},
+    {"send_message","Send to an admitted sibling ID or to parent for a background task", "{\"type\":\"object\",\"properties\":{\"agent_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":20},\"message\":{\"type\":\"string\",\"maxLength\":4095}},\"required\":[\"agent_id\",\"message\"],\"additionalProperties\":false}",NULL,&send_operations,COG_TOOL_SIDE_EFFECTING},
     {"receive_messages","Receive a bounded whole-message prefix", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}",NULL,&receive_operations,COG_TOOL_SIDE_EFFECTING}
 };
 const cog_tool_table_t cog_runtime_delegation_tools={delegation_descriptors,sizeof(delegation_descriptors)/sizeof(delegation_descriptors[0])};

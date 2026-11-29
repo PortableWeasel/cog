@@ -132,9 +132,16 @@ static cli_group_record_t *host_group(cog_cli_host_runtime_t *r, uint64_t reserv
     return NULL;
 }
 
+static uint64_t child_source(uint64_t parent_node, uint16_t ordinal, size_t member)
+{
+    /* Node identifies the immutable parent call group. The protocol admits at
+     * most sixteen calls per node and sixteen task members per call. */
+    return parent_node * 256U + ordinal * 16U + member;
+}
+
 static bool host_same_request(const cli_group_record_t *g, const cli_group_request_t *q)
 {
-    if (!host_owner_equal(g->parent_owner, q->owner) ||
+    if (g->background != q->background || !host_owner_equal(g->parent_owner, q->owner) ||
         g->pinned_configuration != q->pinned_configuration ||
         g->deadline_ms != q->deadline_ms || g->submitted != q->count) return false;
     for (size_t i = 0U; i < q->count; ++i)
@@ -209,8 +216,23 @@ cog_result_t cli_runtime_reserve(cog_cli_host_runtime_t *r,
     size_t payload = (options->max_tool_output_bytes - overhead) / (6U * q->count);
     if (payload >= r->bounds.result_bytes) payload = r->bounds.result_bytes - 1U;
     if (payload < 256U) return COG_ERROR_LIMIT;
-    /* No fallible operation follows the first mutation. */
     cli_group_record_t *g = free_group;
+    if (q->background) {
+        cog_runtime_t *owner = r->instruction_owner;
+        if (!owner || !owner->config.session.max_turn_events || q->parent_node > UINT64_MAX / 256U)
+            return COG_ERROR_UNSUPPORTED;
+        for (size_t i = 0; i < q->count; ++i) {
+            cog_result_t reserved = cog_session_reserve_child_result(owner->app->session,owner->app->turn_branch,
+                child_source(q->parent_node,q->ordinal,i),payload + 128U);
+            if (reserved != COG_OK) {
+                while (i) cog_session_release_child_result(owner->app->session,owner->app->turn_branch,
+                    child_source(q->parent_node,q->ordinal,--i));
+                return reserved == COG_ERROR_AGAIN ? COG_ERROR_LIMIT : reserved;
+            }
+        }
+        g->background = true;
+        g->parent_branch = owner->app->turn_branch;
+    }
     g->phase = CLI_GROUP_GRANTED;
     g->id = r->next_group++; g->reservation = r->next_reservation++;
     g->parent_owner = q->owner; g->parent_node = q->parent_node; g->ordinal = q->ordinal;
@@ -241,6 +263,10 @@ cog_result_t cli_runtime_release(cog_cli_host_runtime_t *r, uint64_t reservation
     if (!g->started && g->phase == CLI_GROUP_GRANTED) {
         for (size_t i = 0U; i < g->submitted; ++i)
             r->executors[g->members[i].slot].phase = CLI_SLOT_FREE;
+        if (g->background)
+            for (size_t i = 0; i < g->submitted; ++i)
+                cog_session_release_child_result(r->instruction_owner->app->session,g->parent_branch,
+                    child_source(g->parent_node,g->ordinal,i));
         r->request_credit_held -= g->credit;
         /* Keep the exact grant as a cancelled receipt until original call ends;
          * a duplicate reserve can never become a new execution. */
@@ -312,6 +338,22 @@ static void host_mailbox_result(cli_delegation_handle_t *h, size_t length)
 }
 
 /** Whole-item mailbox admission and immutable identified receive output. */
+static cli_group_record_t *host_slot_group(cog_cli_host_runtime_t *r, const cli_executor_slot_t *slot);
+
+static cog_result_t parent_event(cog_cli_host_runtime_t *r, cli_group_record_t *group,
+    size_t member, cog_turn_event_kind_t kind, uint64_t ordinal, const char *text, size_t bytes)
+{
+    cog_runtime_t *owner = r->instruction_owner;
+    if (!owner || !group->background || group->parent_node > UINT64_MAX / 256U ||
+        member >= group->submitted || strcmp(group->parent_session, cog_session_id(owner->app->session)))
+        return COG_ERROR_INVALID_STATE;
+    /* The parent history node, call index and task index survive host restart. */
+    uint64_t source = child_source(group->parent_node,group->ordinal,member);
+    cog_turn_event_t event = {kind, source, ordinal, text, bytes};
+    uint64_t sequence;
+    return cli_runtime_admit_event(owner,group->parent_branch,&event,&sequence);
+}
+
 cog_result_t cli_runtime_mailbox_step(cog_cli_host_runtime_t *r,
     cli_delegation_handle_t *h)
 {
@@ -323,6 +365,26 @@ cog_result_t cli_runtime_mailbox_step(cog_cli_host_runtime_t *r,
     if (source->group == 0U || source->group != h->context->group || source->cancel_latched ||
         source->phase != CLI_SLOT_STARTED) return COG_ERROR_INVALID_STATE;
     if (h->operation == CLI_SEND_MESSAGE) {
+        if (h->destination == 0U) {
+            cli_group_record_t *group = host_slot_group(r, source);
+            if (!group || !group->background) return COG_ERROR_DENIED;
+            if (!h->message || !h->message_length || h->message_length > 4095U || h->output.capacity < 14)
+                return COG_ERROR_INVALID_ARG;
+            for (size_t i = 0; i < group->submitted; ++i) {
+                if (group->members[i].agent != source->agent) continue;
+                if (!h->request_wire && (h->request.parent_node > UINT64_MAX / 16U ||
+                    h->request.ordinal >= 16U)) return COG_ERROR_LIMIT;
+                uint64_t ordinal = h->request_wire ? h->request_wire :
+                    h->request.parent_node * 16U + h->request.ordinal;
+                cog_result_t rc = parent_event(r,group,i,COG_TURN_CHILD_MESSAGE,ordinal,
+                    h->message,h->message_length);
+                if (rc != COG_OK) return rc;
+                memcpy(h->output.data,"{\"sent\":true}",14U);
+                host_mailbox_result(h,13U);
+                return COG_OK;
+            }
+            return COG_ERROR_INVALID_STATE;
+        }
         cli_executor_slot_t *target = host_agent(r, h->destination);
         if (target == NULL) return COG_ERROR_NOT_FOUND;
         if (target->group != source->group || strcmp(target->parent_session, source->parent_session) != 0 ||
@@ -1286,12 +1348,12 @@ cog_result_t cli_host_prepare_reload(cog_cli_host_runtime_t *r,
     const cog_cli_configuration_t *configuration,
     const cog_instruction_snapshot_t *snapshot,uint64_t generation) {
     if(r==NULL || configuration==NULL)return COG_ERROR_NULL_PTR;
-    if(r->future_mirror!=NULL)return COG_ERROR_AGAIN;
     cog_cli_configuration_t *candidate=NULL;
     cog_result_t rc=cog_cli_configuration_clone_new(&candidate,configuration,NULL);
     if(rc==COG_OK && snapshot!=NULL && r->bounds.workers!=0U)
         rc=cli_host_attach_instructions(candidate,snapshot,r->bounds.instruction_bytes);
     if(rc!=COG_OK){cog_cli_configuration_free(candidate);return rc;}
+    cog_cli_configuration_free(r->future_mirror);
     r->future_mirror=candidate;r->published_configuration=generation;
     return COG_OK;
 }
@@ -1519,6 +1581,7 @@ static cog_result_t host_local_admit(cog_cli_host_runtime_t *r, cli_executor_slo
         child_config.mutable_tool_availability=false;
         child_config.session_id=cog_session_id(slot->borrowed_session);
         child_config.session.id=NULL;
+        child_config.session.max_turn_events=0; /* ingress belongs to the parent */
         child_config.previous_processes_fenced=false;
         if(owner->instructions!=NULL) {
             size_t ordinal=group->submitted;
@@ -1584,6 +1647,26 @@ static cog_result_t host_local_update(cog_cli_host_runtime_t *r, cli_executor_sl
     if (rc == COG_OK && status != COG_AGENT_STATUS_RUNNING) slot->terminal_acked = true;
     return rc;
 }
+static cog_result_t host_publish_child_result(cog_cli_host_runtime_t *r,
+    cli_group_record_t *group, size_t i)
+{
+    cli_group_member_t *member = &group->members[i];
+    if (!group->background || member->result_published) return COG_OK;
+    cli_executor_slot_t *slot = &r->executors[member->slot];
+    size_t length = member->present ? slot->result.length : 0U;
+    int prefix = snprintf((char *)group->output.data, group->output.capacity,
+        "status=%d outcome=%d side_effects_possible=%u\n", (int)member->status,
+        (int)member->outcome,(unsigned)member->effects_uncertain);
+    if (prefix < 0 || (size_t)prefix >= group->output.capacity ||
+        length > group->output.capacity - (size_t)prefix) return COG_ERROR_LIMIT;
+    if (length) memcpy(group->output.data + prefix,slot->result.data,length);
+    cog_result_t rc = parent_event(r,group,i,COG_TURN_CHILD_RESULT,1U,
+        (const char *)group->output.data,(size_t)prefix + length);
+    if (rc != COG_OK) return rc;
+    member->result_published = true;
+    return COG_OK;
+}
+
 static cog_result_t host_local_terminal(cog_cli_host_runtime_t *r, cli_executor_slot_t *slot)
 {
     const char *text = "child did not execute";
@@ -1623,6 +1706,7 @@ static cog_result_t host_local_terminal(cog_cli_host_runtime_t *r, cli_executor_
     for (size_t i = 0U; i < group->submitted; ++i) if (group->members[i].agent == slot->agent) {
         group->members[i].terminal = true; group->members[i].status = status;
         group->members[i].outcome = outcome; group->members[i].effects_uncertain = slot->effects_uncertain;
+        return host_publish_child_result(r, group, i);
     }
     return COG_OK;
 }
@@ -1864,6 +1948,16 @@ static cog_result_t host_remote_update(cog_cli_host_runtime_t *r, cli_executor_s
             }
         }
     }
+    if (slot->terminal_copied) {
+        cli_group_record_t *group = host_slot_group(r, slot);
+        if (!group) return COG_ERROR_INVALID_STATE;
+        for (size_t i = 0; i < group->submitted; ++i) {
+            if (group->members[i].agent != slot->agent) continue;
+            rc = host_publish_child_result(r, group, i);
+            if (rc != COG_OK) return rc;
+            break;
+        }
+    }
     cog_cli_control_receipt_t receipt = {.parent_runtime_incarnation = r->runtime_incarnation,
         .agent_id = slot->agent, .execution_epoch = slot->attempt, .owner_peer = slot->owner_peer,
         .wire_id = m->wire_id, .parent_accepted_sequence = slot->accepted_sequence, .disposition = disposition,
@@ -1994,6 +2088,18 @@ static cog_result_t host_group_slice(cog_cli_host_runtime_t *r, cli_group_record
         *group = (cli_group_record_t){.tasks = tasks, .output = output};
         return COG_OK;
     }
+    if (group->background) {
+        for (size_t i = 0; i < group->submitted; ++i) {
+            cli_group_member_t *member = &group->members[i];
+            if ((!member->terminal && (member->present || group->phase != CLI_GROUP_RESULT)) || member->result_published) continue;
+            cog_result_t rc = host_publish_child_result(r, group, i);
+            if (rc != COG_OK) return rc;
+        }
+        if (group->phase == CLI_GROUP_RESULT && group->launch_saved) {
+            group->phase = CLI_GROUP_SAVED;
+            return COG_OK;
+        }
+    }
     if (group->phase == CLI_GROUP_RESULT) return COG_ERROR_AGAIN;
     bool failure = group->phase == CLI_GROUP_ROLLBACK || r->now_ms >= group->deadline_ms;
     for (size_t i = 0U; i < group->submitted; ++i)
@@ -2003,8 +2109,11 @@ static cog_result_t host_group_slice(cog_cli_host_runtime_t *r, cli_group_record
         for (size_t i = 0U; i < group->submitted; ++i) {
             cli_group_member_t *member = &group->members[i];
             if (!member->present) {
+                member->status = COG_AGENT_STATUS_FAILED;
                 if (member->outcome == COG_OK) member->outcome = r->now_ms >= group->deadline_ms ? COG_ERROR_TIMEOUT : COG_ERROR_ABORTED;
                 r->executors[member->slot].phase = CLI_SLOT_FREE;
+                cog_result_t rc = host_publish_child_result(r, group, i);
+                if (rc != COG_OK) return rc;
                 continue;
             }
             if (member->terminal) continue;
@@ -2510,10 +2619,10 @@ static cog_result_t host_remote_mailbox(cog_cli_host_runtime_t *r, cli_executor_
         cli_wire_reader_t reader = {m->payload, m->payload_len, 0U, true};
         cog_agent_id_t target = cli_wire_get(&reader, 8U);
         size_t n; const char *text = cli_wire_read_string(&reader, &n);
-        if (!reader.valid || reader.used != reader.length || target == 0U) return COG_ERROR_PROTOCOL;
+        if (!reader.valid || reader.used != reader.length) return COG_ERROR_PROTOCOL;
         cog_cli_delegation_context_t context = {.coordinator = r, .agent = slot->agent, .group = slot->group};
         cli_delegation_handle_t request = {.context = &context, .operation = CLI_SEND_MESSAGE,
-            .started = true, .destination = target, .message = text, .message_length = n,
+            .started = true, .request_wire = m->wire_id, .destination = target, .message = text, .message_length = n,
             .output = {.data = r->projection_scratch.data, .capacity = r->projection_scratch.capacity}};
         rc = cli_runtime_mailbox_step(r, &request);
         unsigned char body[5]; cli_wire_writer_t writer = {body, 0U, true};

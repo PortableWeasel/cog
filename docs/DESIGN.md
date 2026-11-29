@@ -946,5 +946,4 @@ node-scoped examination. The existing lifecycle observer remains payload-free.
 The [ordered turn scenario](scenarios/ordered-parent-turns.md) specifies
 admission, batching and branch recovery for project `d3dea29`. The
 [turn event contract](../libraries/cog-core/include/cog/turn_event.h) defines
-source identity and projection to provider history. Runtime delivery and
-checkpoint integration are tracked by `b8b13c4` and `bc18ad6`.
+source identity and projection to provider history. The owner checkpoints admitted inputs, seals one ready prefix, and records dispatch intent before provider I/O. The parent may change provider or model while its stream, background job or child is running. A validated replacement takes effect at the next compatible request boundary.

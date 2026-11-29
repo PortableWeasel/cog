@@ -615,8 +615,14 @@ static cog_result_t context_monotonic(const cog_session_snapshot_t *old,
         now->context_high_water != old->context_high_water ||
         now->context_binding_high_water != old->context_binding_high_water)) return COG_ERROR_INVALID_STATE;
     if (pending_jobs(old) != 0U) {
-        if (now->selected_context_binding_id != old->selected_context_binding_id ||
-            now->context_binding_count != old->context_binding_count) return COG_ERROR_INVALID_STATE;
+        const cog_tool_job_record_t *job = &old->tool_jobs[old->tool_job_count - 1U];
+        bool accepted = old->turn_event_count && job->state == COG_TOOL_JOB_ACCEPTED && !recovery;
+        if (!accepted && (now->selected_context_binding_id != old->selected_context_binding_id ||
+            now->context_binding_count != old->context_binding_count)) return COG_ERROR_INVALID_STATE;
+        if (accepted && now->selected_context_binding_id != old->selected_context_binding_id &&
+            (now->context_binding_count == old->context_binding_count ||
+             now->context_bindings[old->context_binding_count].previous_binding_id != old->selected_context_binding_id))
+            return COG_ERROR_INVALID_STATE;
         const cog_node_data_t *ancestor = node_find(now, now->active_node_id);
         while (ancestor != NULL && ancestor->node_id != old->active_node_id)
             ancestor = node_find(now, ancestor->parent_id);

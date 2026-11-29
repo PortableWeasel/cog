@@ -139,8 +139,13 @@ typedef struct cog_runtime_scope_binding {
  * "skills":[STRING,...]?},...]}, 1..16 tasks, exact catalog names, no duplicate
  * keys or skills and no other properties. Model choices pass the same validated
  * child_select constructor as host choices; conflicting choices fail closed.
+ * A local parent with session.max_turn_events configured may pass the optional
+ * boolean background flag. True returns a correlated launch receipt after all
+ * admitted children pin their configuration. Their messages and terminal
+ * outcomes enter the launching branch in owner-observed order.
  * Child-only send_message accepts {"agent_id":STRING,"message":STRING};
- * receive_messages accepts {}. Existing admitted group/identity checks apply.
+ * "parent" addresses the owning background task’s parent. A decimal agent ID
+ * addresses an admitted sibling. receive_messages accepts {}. Existing admitted group/identity checks apply.
  * Child descriptors never permit recursive delegation. Merely including a
  * descriptor grants no policy; original pointers and effective bindings match.
  */
@@ -420,9 +425,10 @@ cog_result_t cog_runtime_reload(cog_runtime_t *runtime,
  * list the selected model. A model or template change creates a fresh snapshot
  * from the saved source bytes. Uses the ownership, error and activation
  * contract of cog_runtime_reload. A running background job permits preparation;
- * activation waits for its terminal checkpoint. Selections are rechecked
+ * ordered sessions may activate after its launch receipt. A validated selection
+ * supersedes a pending selection. Selections are rechecked
  * after the in-flight response and all its required tool replies, using the
- * resulting instruction context and committed history. Queued inputs follow
+ * resulting instruction context, committed history and dispatchable inputs. Queued inputs follow
  * the selected generation. A deferred rejection is exposed in selection_error. */
 cog_result_t cog_runtime_select_provider(cog_runtime_t *runtime,
     const cog_runtime_provider_config_t *provider);
