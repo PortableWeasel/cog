@@ -30,8 +30,10 @@ The standalone terminal and a job-capable attach accept `/job-status TOKEN`
 and `/job-cancel TOKEN`. TOKEN is exactly `job-` and sixteen lowercase hex
 digits encoding a nonzero ID. Read the ID through the authorized launch
 receipt. Reject malformed IDs, trailing arguments and embedded controls
-before lookup. A status or cancel command is a host operation and consumes
-zero provider requests. Fresh status uses the current primary branch, binding
+before lookup. The model and frontend commands share the token parser. A
+status or cancel command is a host operation and consumes zero provider
+requests. The CLI app operations forward to the runtime query and cancellation
+APIs. Fresh status uses the current primary branch, binding
 and status visibility. Inaccessible and absent IDs return NOT_FOUND.
 
 Standalone stdin EOF or `/quit` drains the primary. Single-prompt mode returns

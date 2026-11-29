@@ -802,6 +802,10 @@ cog_result_t cog_cli_app_queue(cog_cli_app_t *app,
  */
 cog_result_t cog_cli_app_cancel(cog_cli_app_t *app);
 
+cog_result_t cog_cli_app_job(const cog_cli_app_t *app, cog_tool_job_id_t id,
+    cog_tool_job_record_t *job);
+cog_result_t cog_cli_app_job_cancel(cog_cli_app_t *app, cog_tool_job_id_t id);
+
 /**
  * @brief Request graceful shutdown.
  *

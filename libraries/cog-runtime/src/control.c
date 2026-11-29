@@ -33,6 +33,22 @@ static bool encode_disjoint(const void *view, size_t view_size, const void *text
         cli_wire_disjoint(payload, payload_size, required, sizeof(*required));
 }
 
+cog_result_t cli_job_token_parse(const char *token, cog_tool_job_id_t *id)
+{
+    if (token == NULL || id == NULL) return COG_ERROR_NULL_PTR;
+    if (strlen(token) != 20U || strncmp(token, "job-", 4U) != 0) return COG_ERROR_INVALID_ARG;
+    cog_tool_job_id_t value = 0U;
+    for (size_t i = 4U; i < 20U; ++i) {
+        unsigned char digit = (unsigned char)token[i];
+        if (digit >= '0' && digit <= '9') value = (value << 4U) | (unsigned)(digit - '0');
+        else if (digit >= 'a' && digit <= 'f') value = (value << 4U) | (unsigned)(digit - 'a' + 10);
+        else return COG_ERROR_INVALID_ARG;
+    }
+    if (value == 0U) return COG_ERROR_INVALID_ARG;
+    *id = value;
+    return COG_OK;
+}
+
 static bool job_request_valid(const cog_cli_job_request_t *request)
 {
     return request->opcode >= COG_CLI_JOB_QUERY &&

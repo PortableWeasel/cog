@@ -13,6 +13,7 @@
 #define COG_CLI_JOB_CONTROL_H
 
 #include <cog/result.h>
+#include <cog/tool_job.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -29,6 +30,16 @@ typedef enum cog_cli_job_opcode {
 
 #define COG_CLI_JOB_REQUEST_BYTES 25U
 #define COG_CLI_JOB_REPLY_PREFIX_BYTES 13U
+
+/** @brief Parse the complete job token. Preserve *id on malformed input. */
+cog_result_t cli_job_token_parse(const char *token, cog_tool_job_id_t *id);
+
+/** @brief Format one previously authorized committed job record as status JSON.
+ * Uses caller storage, including space for a trailing NUL. Short storage
+ * returns LIMIT. On success bytes excludes the NUL.
+ */
+cog_result_t cli_job_status_json(const cog_tool_job_record_t *job,
+    char *text, size_t capacity, size_t *bytes);
 
 /** @brief Fixed 25-byte command. Big-endian u8 opcode then u64 observed
  * generation, observed sequence and key. All three integers nonzero. CGL1

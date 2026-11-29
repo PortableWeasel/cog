@@ -19,6 +19,15 @@ static void command_bad(const void *p, size_t n)
 }
 static void job_control(void)
 {
+    cog_tool_job_id_t id = 0U;
+    OK(cli_job_token_parse("job-ffffffffffffffff", &id));
+    CHECK(id == UINT64_MAX);
+    const char *malformed_tokens[] = {"job-0000000000000000", "job-000000000000000A",
+        "job-0000000000000001 ", "job-0000000000000001\n", "job-000000000000001"};
+    for (size_t i = 0U; i < sizeof(malformed_tokens) / sizeof(malformed_tokens[0]); ++i) {
+        CHECK(cli_job_token_parse(malformed_tokens[i], &id) == COG_ERROR_INVALID_ARG);
+        CHECK(id == UINT64_MAX);
+    }
     unsigned char bytes[32];
     size_t required = 0U;
     const cog_cli_job_request_t request = {

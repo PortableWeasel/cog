@@ -726,9 +726,10 @@ static void background_job_round(bool cancel)
     } else if (unrelated && !released) {
       cog_tool_job_record_t job;
       assert(cog_runtime_job(runtime,1U,&job) == COG_OK && job.state == COG_TOOL_JOB_ACCEPTED);
+      assert(cog_cli_app_job(runtime->app,1U,&job) == COG_OK && job.state == COG_TOOL_JOB_ACCEPTED);
       if (cancel) {
         assert(cog_runtime_job_cancel(runtime,1U) == COG_OK);
-        assert(cog_runtime_job_cancel(runtime,1U) == COG_OK);
+        assert(cog_cli_app_job_cancel(runtime->app,1U) == COG_OK);
       } else {
         int root = open(directory,O_RDONLY|O_DIRECTORY);
         assert(root >= 0);

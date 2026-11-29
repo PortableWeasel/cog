@@ -1,5 +1,6 @@
 /** @file runtime_jobs.c @brief Owner-thread background execution and status queries. */
 #include "composition_internal.h"
+#include "job_control.h"
 #include "runtime_internal.h"
 #include <inttypes.h>
 #include <stdio.h>
@@ -23,16 +24,9 @@ static cog_result_t status_new(cog_core_t *core, const char *arguments, size_t b
     char storage[64];
     const char *token;
     cog_result_t rc = cli_runtime_json_field(arguments, bytes, "job_id", storage, sizeof(storage), &token);
-    if (rc != COG_OK || token == NULL || strlen(token) != 20U || strncmp(token, "job-", 4U) != 0)
+    cog_tool_job_id_t id;
+    if (rc != COG_OK || token == NULL || cli_job_token_parse(token, &id) != COG_OK || config->user == NULL)
         return COG_ERROR_INVALID_ARG;
-    uint64_t id = 0U;
-    for (size_t i = 4U; i < 20U; i++) {
-        const char *digit = strchr("0123456789abcdef", token[i]);
-        if (digit == NULL) return COG_ERROR_INVALID_ARG;
-        unsigned value = token[i] <= '9' ? (unsigned)(token[i]-'0') : (unsigned)(token[i]-'a')+10U;
-        id = (id << 4U) | value;
-    }
-    if (id == 0U || config->user == NULL) return COG_ERROR_INVALID_ARG;
     if (config->max_output_bytes >= SIZE_MAX-sizeof(status_query_t)) return COG_ERROR_LIMIT;
     status_query_t *q = calloc(1U, sizeof(*q)+config->max_output_bytes+1U);
     if (q == NULL) return COG_ERROR_NOMEM;
@@ -43,41 +37,44 @@ static cog_result_t status_new(cog_core_t *core, const char *arguments, size_t b
     return COG_OK;
 }
 
-static cog_result_t format_status(status_query_t *q, const cog_tool_job_record_t *job)
+cog_result_t cli_job_status_json(const cog_tool_job_record_t *job,
+    char *text, size_t capacity, size_t *bytes)
 {
+    if (job == NULL || text == NULL || bytes == NULL) return COG_ERROR_NULL_PTR;
+    if (job->id == 0U) return COG_ERROR_INVALID_ARG;
     const cog_tool_output_t *o = job->outcome;
     const char *state = job->state == COG_TOOL_JOB_ACKNOWLEDGED ? "unknown_outcome" :
         o == NULL ? "running" : o->status == COG_OK ? "completed" :
         o->status == COG_ERROR_ABORTED ? "cancelled" : "failed";
-    int n = snprintf(q->text,q->capacity,"{\"job_id\":\"job-%016" PRIx64 "\",\"state\":\"%s\"",q->id,state);
-    if (n < 0 || (size_t)n >= q->capacity) return COG_ERROR_LIMIT;
+    int n = snprintf(text,capacity,"{\"job_id\":\"job-%016" PRIx64 "\",\"state\":\"%s\"",job->id,state);
+    if (n < 0 || (size_t)n >= capacity) return COG_ERROR_LIMIT;
     size_t used=(size_t)n;
     if (o != NULL) {
         if (o->exit_status_known) {
-            n=snprintf(q->text+used,q->capacity-used,",\"exit_status\":%d",o->exit_status);
-            if (n<0 || (size_t)n>=q->capacity-used) return COG_ERROR_LIMIT;
+            n=snprintf(text+used,capacity-used,",\"exit_status\":%d",o->exit_status);
+            if (n<0 || (size_t)n>=capacity-used) return COG_ERROR_LIMIT;
             used+=(size_t)n;
         }
-        n=snprintf(q->text+used,q->capacity-used,",\"status\":%d,\"truncated\":%s,\"side_effects_possible\":%s,\"text\":\"",
+        n=snprintf(text+used,capacity-used,",\"status\":%d,\"truncated\":%s,\"side_effects_possible\":%s,\"text\":\"",
             (int)o->status,o->truncated?"true":"false",o->side_effects_possible?"true":"false");
-        if (n<0 || (size_t)n>=q->capacity-used) return COG_ERROR_LIMIT;
+        if (n<0 || (size_t)n>=capacity-used) return COG_ERROR_LIMIT;
         used+=(size_t)n;
         for (size_t i=0U;i<o->output_len;i++) {
             unsigned char c=(unsigned char)o->output[i];
-            if (q->capacity-used<7U) return COG_ERROR_LIMIT;
-            if (c<32U) { (void)snprintf(q->text+used,7U,"\\u%04x",(unsigned)c); used+=6U; }
+            if (capacity-used<7U) return COG_ERROR_LIMIT;
+            if (c<32U || c==127U) { (void)snprintf(text+used,7U,"\\u%04x",(unsigned)c); used+=6U; }
             else {
-                if (c=='"' || c=='\\') q->text[used++]='\\';
-                q->text[used++]=(char)c;
+                if (c=='"' || c=='\\') text[used++]='\\';
+                text[used++]=(char)c;
             }
         }
-        if (q->capacity-used<2U) return COG_ERROR_LIMIT;
-        q->text[used++]='"';
+        if (capacity-used<2U) return COG_ERROR_LIMIT;
+        text[used++]='"';
     }
-    if (q->capacity-used<2U) return COG_ERROR_LIMIT;
-    q->text[used++]='}';
-    q->text[used]='\0';
-    q->result.output_len=used;
+    if (capacity-used<2U) return COG_ERROR_LIMIT;
+    text[used++]='}';
+    text[used]='\0';
+    *bytes=used;
     return COG_OK;
 }
 
@@ -87,7 +84,8 @@ static cog_result_t status_start(void *handle, uint64_t now)
     status_query_t *q=handle;
     cog_tool_job_record_t record;
     q->result.status=cog_runtime_job(q->runtime,q->id,&record);
-    if (q->result.status==COG_OK) q->result.status=format_status(q,&record);
+    if (q->result.status==COG_OK)
+        q->result.status=cli_job_status_json(&record,q->text,q->capacity,&q->result.output_len);
     q->result.output=q->result.status==COG_OK?q->text:"";
     q->done=true;
     return COG_OK;
@@ -163,6 +161,31 @@ cog_result_t cog_runtime_job_cancel(cog_runtime_t *r,cog_tool_job_id_t id)
     rc=cog_cli_clock(&now);
     return rc==COG_OK?cog_toolkit_execution_cancel(r->background_execution,now):rc;
 }
+
+static cog_result_t job_app_check(const cog_cli_app_t *app, cog_tool_job_id_t id)
+{
+    if (app == NULL) return COG_ERROR_NULL_PTR;
+    if (id == 0U) return COG_ERROR_INVALID_ARG;
+    if (cog_cli_metadata(app) || app->shutdown) return COG_ERROR_INVALID_STATE;
+    if (app->runtime_owner == NULL || app->runtime_config.background_job_timeout_ms == 0U)
+        return COG_ERROR_UNSUPPORTED;
+    return COG_OK;
+}
+
+cog_result_t cog_cli_app_job(const cog_cli_app_t *app, cog_tool_job_id_t id,
+    cog_tool_job_record_t *job)
+{
+    if (job == NULL) return COG_ERROR_NULL_PTR;
+    cog_result_t rc = job_app_check(app, id);
+    return rc == COG_OK ? cog_runtime_job(app->runtime_owner, id, job) : rc;
+}
+
+cog_result_t cog_cli_app_job_cancel(cog_cli_app_t *app, cog_tool_job_id_t id)
+{
+    cog_result_t rc = job_app_check(app, id);
+    return rc == COG_OK ? cog_runtime_job_cancel(app->runtime_owner, id) : rc;
+}
+
 /* RECOVER can change a job while its previous view is still borrowed.
  * Reserve space once, including the largest future reconciliation for each job. */
 cog_result_t cli_runtime_job_view_reserve(cog_runtime_t *r)
