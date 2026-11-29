@@ -10,7 +10,8 @@
 enum host_flag {
     H_HEADLESS, H_ATTACH, H_WATCH, H_WORKER, H_WORKERS, H_WORKER_SOCKET,
     H_CHILDREN, H_REQUESTS, H_TOOLS, H_POLICY, H_RECONNECT, H_PROJECTION,
-    H_CONTROL_SOCKET, H_INCARNATION, H_NUMBER, H_PARENT, H_SLOTS, H_FRAME, H_INSTRUCTIONS, H_PROFILE, H_COUNT
+    H_CONTROL_SOCKET, H_INCARNATION, H_NUMBER, H_PARENT, H_SLOTS, H_FRAME, H_INSTRUCTIONS,
+    H_PROFILE, H_AGENT, H_ADOPT_LEGACY, H_COUNT
 };
 typedef struct host_flag_spec { const char *name; bool value; } host_flag_spec_t;
 static const host_flag_spec_t host_flags[H_COUNT] = {
@@ -19,7 +20,8 @@ static const host_flag_spec_t host_flags[H_COUNT] = {
     {"--child-requests", true}, {"--child-tools", true}, {"--child-policy", true},
     {"--reconnect-ms", true}, {"--projection-bytes", true}, {"--control-socket", true},
     {"--worker-incarnation", true}, {"--worker-number", true}, {"--parent-pid", true},
-    {"--executor-slots", true}, {"--frame-bytes", true}, {"--instruction-bytes", true}, {"--profile", true}
+    {"--executor-slots", true}, {"--frame-bytes", true}, {"--instruction-bytes", true},
+    {"--profile", true}, {"--agent", true}, {"--adopt-legacy", false}
 };
 static bool flag_match(const char *arg, const char *flag)
 {
@@ -89,6 +91,8 @@ static cog_result_t set_host(cog_cli_host_options_t *o, enum host_flag flag,
         if (flag == H_ATTACH || flag == H_WATCH) o->client.socket_path = value;
         return COG_OK;
     case H_PROFILE: o->profile = value; return COG_OK;
+    case H_AGENT: o->agent = value; return COG_OK;
+    case H_ADOPT_LEGACY: o->adopt_legacy = true; return COG_OK;
     case H_WORKER_SOCKET: o->runtime.worker_socket = value; return COG_OK;
     case H_CONTROL_SOCKET: o->worker.socket_path = value; return COG_OK;
     case H_TOOLS:
@@ -170,7 +174,8 @@ static cog_result_t host_finish(cog_cli_host_options_t *o, uint32_t seen,
         if ((seen | bit(H_INSTRUCTIONS)) != permitted || count > 1 ||
             o->worker.instruction_bytes>o->worker.frame_bytes) return host_bad(exit_code);
         return COG_OK;
-    } else if ((seen & ~bit(H_PROFILE)) != 0U) return host_bad(exit_code);
+    } else if ((seen & ~(bit(H_PROFILE) | bit(H_AGENT) | bit(H_ADOPT_LEGACY))) != 0U)
+        return host_bad(exit_code);
     rc = cog_cli_options_parse(&o->application, count, filtered, exit_code);
     if (rc == COG_ERROR_ABORTED) {
         int output_error = fflush(stdout);
@@ -181,6 +186,10 @@ static cog_result_t host_finish(cog_cli_host_options_t *o, uint32_t seen,
     if (rc != COG_OK) return rc;
     if (o->role == COG_CLI_HOST_STANDALONE) {
         if (o->application.socket_path != NULL) return host_bad(exit_code);
+        if (o->adopt_legacy && ((!o->agent && !o->profile) ||
+            o->application.session_action != COG_CLI_SESSION_RESUME)) return host_bad(exit_code);
+        if (o->agent && (o->application.session_action == COG_CLI_SESSION_LIST ||
+            o->application.session_action == COG_CLI_SESSION_RECOVER)) return host_bad(exit_code);
         return COG_OK;
     }
     if (interactive || sockets != 1U || o->application.socket_path == NULL ||

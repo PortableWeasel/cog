@@ -20,6 +20,9 @@ typedef struct cog_runtime_settings_sources {
     const char *agent_file;
     uint64_t catalog_generation;
     cog_instruction_source_limits_t reader_limits;
+    /** Optional reader for the initial workspace AGENTS.md chain. The
+     * selection supplies the workspace root identity and relative scope. */
+    const cog_instruction_source_config_t *workspace_reader;
 } cog_runtime_settings_sources_t;
 
 /** @brief Prepare an owned startup or replacement snapshot from saved sources.

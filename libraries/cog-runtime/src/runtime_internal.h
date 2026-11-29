@@ -1,6 +1,7 @@
 #ifndef COG_RUNTIME_INTERNAL_H
 #define COG_RUNTIME_INTERNAL_H
 #include "app_internal.h"
+#include "execution.h"
 #include "host_runtime.h"
 #include "instruction_transfer.h"
 #include <cog/instruction_codec.h>

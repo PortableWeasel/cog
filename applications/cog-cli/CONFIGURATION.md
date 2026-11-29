@@ -215,12 +215,35 @@ offering's parallel-tool-call override or shared default for Chat Completions
 requests with tools. `--model ID` on the same invocation selects another
 model on that connection. A catalog alias uses its own settings; an exact
 service ID passes through. Legacy raw model IDs work for connections without a catalog.
-Profile-owned system prompts require a pinned embedding configuration and
-currently report UNSUPPORTED in this standalone selector.
+A profile's optional `system-prompt` names a committed prompt record. The
+terminal reads that source from the settings directory on creation and pins
+its instructions to the durable session. Resume uses the recorded text and
+requires a compatible connection, model and template. To add an initial
+context to an existing instruction-free session, use
+`--resume ID --adopt-legacy --fenced` with a pinned profile.
 
-A different compatible profile may resume the same durable session. The CLI
+A different compatible profile may resume an instruction-free session. The CLI
 renders its existing messages and tool results for the new destination at the
 next turn. An incompatible required continuation fails preflight.
 For direct OpenAI usage, `--endpoint openai.chat-completions --model ID`
 defaults to `https://api.openai.com/v1` and `env:OPENAI_API_KEY`. Custom
 bearer-authenticated endpoints can supply `--base-url` and `--credential-ref`.
+
+## Launch a saved agent
+
+```sh
+cog --agent reviewer --workspace /path/to/project --tool-policy allow --session review --prompt "Review the changes"
+cog --agent reviewer --workspace /path/to/project --tool-policy allow --resume review --prompt "Continue the review"
+```
+
+`agents.reviewer.instructions` points to a `cog-agent: 1` definition relative
+to the settings directory. Its agent name and filename stem are `reviewer`.
+Set `agents.reviewer.preferred-profiles` to ordered, space-separated profile
+names. The first name supplies the profile unless the command selects one with
+`--profile`. A role without preferences uses `profiles.selected`.
+
+The definition's tool names restrict the workspace tools under the selected
+host policy. The CLI refuses a role whose required tools the host did not
+grant. The durable snapshot preserves the role, its instructions and effective
+grants. Compatible resume restores those values and rechecks workspace scopes
+before new effects.

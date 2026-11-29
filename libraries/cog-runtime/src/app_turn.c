@@ -117,7 +117,7 @@ cog_result_t cog_cli_finish_partial(cog_cli_app_t *app, cog_result_t reason)
     cog_result_t rc = append_turn(app, reason == COG_ERROR_ABORTED ? COG_MESSAGE_CANCELLED :
         COG_MESSAGE_INCOMPLETE, false);
     app->active = false; app->provider_active = false; app->continuation_required = true;
-    if (app->headless == NULL && app->frontend != NULL && app->frontend->text != NULL && app->frontend->text(app,"\n",1U) != COG_OK) return COG_ERROR_IO;
+    if (app->frontend != NULL && app->frontend->text != NULL && app->frontend->text(app,"\n",1U) != COG_OK) return COG_ERROR_IO;
     if (rc == COG_OK && app->headless != NULL) {
         if (app->headless->policy_pending) {
             app->headless->policy_pending = false; app->headless->policy_retirement_pending = true;
@@ -178,7 +178,7 @@ static cog_result_t process_finish(cog_cli_app_t *app, cog_state_t *next)
         *next = CLI_POLICY;
     } else {
         app->active = false; *next = CLI_IDLE;
-        if (app->headless == NULL && app->frontend != NULL && app->frontend->text != NULL && app->frontend->text(app,"\n",1U) != COG_OK) return COG_ERROR_IO;
+        if (app->frontend != NULL && app->frontend->text != NULL && app->frontend->text(app,"\n",1U) != COG_OK) return COG_ERROR_IO;
     }
     rc = cog_cli_observation_check(app, COG_OK);
     return rc == COG_OK ? cli_execution_barrier(app, CLI_AFTER_ASSISTANT_SAVE, *next, next) : rc;
@@ -227,7 +227,7 @@ static cog_result_t accept_delta(cog_cli_app_t *app, cog_state_t *next)
             app->stream_flush_at = app->now > UINT64_MAX - COG_RUNTIME_STREAM_FLUSH_MS ?
                 UINT64_MAX : app->now + COG_RUNTIME_STREAM_FLUSH_MS;
         app->display_sequence++;
-        if (app->headless == NULL && app->frontend != NULL && app->frontend->text != NULL &&
+        if (app->frontend != NULL && app->frontend->text != NULL &&
             app->frontend->text(app,d->data,d->data_len) != COG_OK) return COG_ERROR_IO;
         return cli_execution_barrier(app, CLI_AFTER_TEXT, CLI_MODEL, next);
     }
@@ -667,11 +667,13 @@ cog_result_t cog_cli_service(void *arg, uint64_t now, uint64_t *deadline)
         size_t pending = 0U;
         rc = cog_core_pending_count(app->core, cog_session_id(app->session), &pending);
         if (rc != COG_OK) return rc;
-        bool headless_primary = app->headless != NULL &&
+        bool headless_primary = app->frontend == NULL && app->headless != NULL &&
             app->headless->kind != COG_CLI_EXECUTION_LOCAL_CHILD && app->headless->kind != COG_CLI_EXECUTION_REMOTE_CHILD;
         if (!headless_primary && ((!outstanding && pending == 0U && !app->reload_notice_pending && (!app->opts.interactive || app->stdin_eof)) ||
-            (app->continuation_required && !authorized && !app->reload_notice_pending && (!app->opts.interactive || app->stdin_eof))))
+            (app->continuation_required && !authorized && !app->reload_notice_pending && (!app->opts.interactive || app->stdin_eof)))) {
+            if (app->frontend != NULL && app->runtime_owner != NULL) app->shutdown = true;
             cog_core_stop(app->core);
+        }
     }
     if (app->shutdown && !app->active) cog_core_stop(app->core);
     return COG_OK;

@@ -154,6 +154,15 @@ paired reload before sending a request. Missing or unsafe sources fail during
 preparation. Compatible pinned resume restores the checkpoint without using
 that source reader.
 
+At the installed terminal, `--agent reviewer` selects the committed role and
+its preferred profile. An explicit `--profile` can select another connection.
+The constructor admits the new snapshot before the first input. Tool
+declarations and admission use the same snapshot, with workspace scope checks
+before a permitted file effect. The terminal drives the runtime and
+acknowledges its local views. An unsolicited call outside the role's grant
+produces a denied tool result. `--resume` restores the saved text, tools and
+agent identity. `--adopt-legacy` explicitly requests initial context adoption.
+
 A standalone chat can resume the same instruction-free durable session using a
 different saved profile. Rebuild the wire request from complete core messages,
 including tool call IDs and results. Reject incompatible opaque history during

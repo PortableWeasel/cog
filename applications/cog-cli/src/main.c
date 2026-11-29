@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "app_internal.h"
 #include "settings_command.h"
+#include "terminal_runtime.h"
 #include <string.h>
 #include "host_output.h"
 #include "host_options.h"
@@ -140,11 +141,13 @@ int main(int argc, char **argv)
     if (rc == COG_ERROR_ABORTED) { rc = COG_OK; goto done; }
     if (rc != COG_OK) { status = 2; goto done; }
     options = host_options.application;
-    cog_settings_profile_t profile = {0};
-    if (host_options.profile) {
-        rc = cog_cli_load_profile(host_options.profile, &options, &profile);
+    cog_cli_saved_selection_t selection = {0};
+    if (host_options.profile || host_options.agent) {
+        rc = cog_cli_load_selection(host_options.profile, host_options.agent, &options, &selection);
         if (rc != COG_OK) goto done;
     }
+    bool pinned = host_options.agent || selection.profile.system_prompt_file[0];
+    if (host_options.adopt_legacy && !pinned) { rc = COG_ERROR_INVALID_ARG; goto done; }
     if (host_options.role != COG_CLI_HOST_STANDALONE) {
         (void)sigemptyset(&signals);
         (void)sigaddset(&signals, SIGINT); (void)sigaddset(&signals, SIGTERM);
@@ -175,7 +178,9 @@ int main(int argc, char **argv)
         effective->session_action != COG_CLI_SESSION_RECOVER;
     bool real = effective->backend == COG_CLI_BACKEND_REAL && execution;
     size_t context = cog_cli_configuration_options(candidate)->max_context_bytes;
-    cog_cli_configuration_free(candidate); candidate = NULL;
+    if (pinned && (!real || effective->store_mode != COG_CLI_STORE_DURABLE)) {
+        rc = COG_ERROR_UNSUPPORTED; goto done;
+    }
     if (execution) {
         rc = cog_cli_observer_new(&observer, 4U);
         if (rc != COG_OK) goto done;
@@ -188,7 +193,7 @@ int main(int argc, char **argv)
             .dependency_memory = COG_NET_DEPENDENCY_MEMORY_DYNAMIC,
             .max_request_bytes = context * 8U, .max_connections = 4U,
             .observer = cog_cli_observer_capture, .observer_user = observer,
-            .ca_bundle = profile.ca_bundle[0] ? profile.ca_bundle : NULL};
+            .ca_bundle = selection.profile.ca_bundle[0] ? selection.profile.ca_bundle : NULL};
         rc = cog_net_new(&net, &config);
         if (rc != COG_OK) goto done;
         options.net = net;
@@ -199,6 +204,12 @@ int main(int argc, char **argv)
     masked = true;
     signal_fd = signalfd(-1, &signals, SFD_CLOEXEC | SFD_NONBLOCK);
     if (signal_fd < 0) { rc = COG_ERROR_IO; goto done; }
+    if (pinned) {
+        rc = cog_cli_terminal_run_saved(candidate, &selection, host_options.agent,
+            host_options.adopt_legacy, net, observer, signal_fd);
+        goto done;
+    }
+    cog_cli_configuration_free(candidate); candidate = NULL;
     rc = cog_cli_app_new(&app, &options);
     if (rc != COG_OK) goto done;
     if (observer != NULL) {

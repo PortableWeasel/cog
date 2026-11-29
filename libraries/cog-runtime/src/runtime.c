@@ -211,8 +211,8 @@ cog_result_t cli_runtime_cache_publish(cog_runtime_t *r,
   *snapshot = NULL;
   return rc;
 }
-static cog_result_t validate_config(const cog_runtime_config_t *c) {
-  if (c == NULL || c->session_id == NULL)
+static cog_result_t validate_config(const cog_runtime_config_t *c, bool host_generated_id) {
+  if (c == NULL || (c->session_id == NULL && (!host_generated_id || c->mode != COG_RUNTIME_NEW)))
     return COG_ERROR_NULL_PTR;
   if (c->mode < COG_RUNTIME_NEW || c->mode > COG_RUNTIME_INSPECT ||
       c->instruction_mode < COG_RUNTIME_INSTRUCTIONS_DISABLED ||
@@ -376,7 +376,7 @@ cog_result_t cli_runtime_new_admitted(cog_runtime_t **out,
   cog_cli_configuration_t *supplied=override==NULL ? NULL : override->configuration;
   if (out == NULL) { cog_cli_configuration_free(supplied); return COG_ERROR_NULL_PTR; }
   *out = NULL;
-  cog_result_t rc = validate_config(config);
+  cog_result_t rc = validate_config(config, supplied != NULL);
   if (rc != COG_OK) { cog_cli_configuration_free(supplied); return rc; }
   cog_runtime_t *r = calloc(1U, sizeof(*r));
   if (r == NULL) { cog_cli_configuration_free(supplied); return COG_ERROR_NOMEM; }

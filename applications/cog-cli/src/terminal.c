@@ -3,6 +3,8 @@
 #include <cog_cli/cli.h>
 #include "app_internal.h"
 #include "execution_internal.h"
+#include "terminal_runtime.h"
+#include "../../../libraries/cog-runtime/src/runtime_internal.h"
 #include <stdio.h>
 #include <errno.h>
 #include <inttypes.h>
@@ -12,7 +14,20 @@
 #include <sys/signalfd.h>
 #include <unistd.h>
 extern cog_result_t cli_read_signal(cog_cli_app_t *app);
-static cog_result_t line(cog_cli_app_t *app)
+static cog_result_t terminal_decision(cog_cli_app_t *app,
+    const cog_runtime_policy_t *policy, bool allow)
+{
+    if (!app->runtime_owner) {
+        app->policy_decision = allow ? COG_TOOLKIT_POLICY_ALLOW : COG_TOOLKIT_POLICY_DENY;
+        return COG_OK;
+    }
+    cog_result_t rc = cog_runtime_answer(app->runtime_owner, policy, allow);
+    if (rc == COG_ERROR_INVALID_STATE || rc == COG_ERROR_DENIED)
+        return fprintf(stderr, "cog-cli: approval expired or unavailable\n") < 0 ? COG_ERROR_IO : COG_OK;
+    return rc;
+}
+
+static cog_result_t line(cog_cli_app_t *app, const cog_runtime_policy_t *policy)
 {
     while (app->line_length != 0U && app->line[app->line_length - 1U] == '\r') app->line_length--;
     app->line[app->line_length] = '\0';
@@ -24,8 +39,8 @@ static cog_result_t line(cog_cli_app_t *app)
     rc = cog_cli_reload_command(app, app->line, &reload_handled);
     if (reload_handled || rc != COG_OK) { app->line_length = 0U; return rc; }
     if (app->policy_prompt) {
-        if (strcmp(app->line, "allow") == 0) app->policy_decision = COG_TOOLKIT_POLICY_ALLOW;
-        else if (strcmp(app->line, "deny") == 0) app->policy_decision = COG_TOOLKIT_POLICY_DENY;
+        if (strcmp(app->line, "allow") == 0) rc = terminal_decision(app, policy, true);
+        else if (strcmp(app->line, "deny") == 0) rc = terminal_decision(app, policy, false);
         else if (fprintf(stderr, "Type allow or deny: ") < 0 || fflush(stderr) != 0)
             rc = COG_ERROR_IO;
     } else if (strcmp(app->line, "/quit") == 0 || strcmp(app->line, "/exit") == 0)
@@ -43,9 +58,9 @@ static cog_result_t line(cog_cli_app_t *app)
     app->line_length = 0U;
     return rc;
 }
-static cog_result_t terminal_idle(void *arg, uint32_t max_wait_ms)
+static cog_result_t terminal_input(cog_cli_app_t *app, uint32_t max_wait_ms,
+    const cog_runtime_policy_t *policy)
 {
-    cog_cli_app_t *app = arg;
     struct pollfd fds[2];
     nfds_t count = 0U;
     if (app->opts.interactive && !app->stdin_eof) fds[count++] = (struct pollfd){STDIN_FILENO, POLLIN, 0};
@@ -59,15 +74,17 @@ static cog_result_t terminal_idle(void *arg, uint32_t max_wait_ms)
         ssize_t n = read(STDIN_FILENO, &byte, 1U);
         if (n == 0) {
             app->stdin_eof = true;
-            if (app->policy_prompt) app->policy_decision = COG_TOOLKIT_POLICY_DENY;
-            else if (app->line_length != 0U) return line(app);
+            if (app->policy_prompt) return terminal_decision(app, policy, false);
+            if (app->line_length != 0U) return line(app, policy);
         } else if (n < 0) return errno == EINTR || errno == EAGAIN ? COG_OK : COG_ERROR_IO;
-        else if (byte == '\n') return line(app);
+        else if (byte == '\n') return line(app, policy);
         else if (app->line_length + 1U >= sizeof(app->line)) return COG_ERROR_LIMIT;
         else app->line[app->line_length++] = byte;
     }
     return COG_OK;
 }
+static cog_result_t terminal_idle(void *arg, uint32_t max_wait_ms)
+{ return terminal_input(arg, max_wait_ms, NULL); }
 
 static cog_result_t list_sessions(cog_cli_app_t *app)
 {
@@ -129,10 +146,11 @@ cog_result_t cog_cli_usage(cog_cli_app_t *app, const cog_session_node_t *node,
         return COG_ERROR_IO;
     return fputc('\n', stream) != EOF && fflush(stream) == 0 ? COG_OK : COG_ERROR_IO;
 }
-static cog_result_t escaped_id(FILE *stream, const char *text)
+static cog_result_t escaped_bytes(FILE *stream, const char *text, size_t bytes)
 {
     if (fputc('"', stream) == EOF) return COG_ERROR_IO;
-    for (const unsigned char *p = (const unsigned char *)text; *p != 0U; p++) {
+    const unsigned char *p = (const unsigned char *)text;
+    for (size_t i = 0U; i < bytes; ++i, ++p) {
         if (*p == '"' || *p == '\\') {
             if (fputc('\\', stream) == EOF || fputc(*p, stream) == EOF) return COG_ERROR_IO;
         } else if (*p == '\n') {
@@ -147,6 +165,8 @@ static cog_result_t escaped_id(FILE *stream, const char *text)
     }
     return fputc('"', stream) == EOF ? COG_ERROR_IO : COG_OK;
 }
+static cog_result_t escaped_id(FILE *stream, const char *text)
+{ return escaped_bytes(stream, text, strlen(text)); }
 static cog_result_t tools(cog_cli_app_t *app)
 {
     cog_session_snapshot_t snapshot;
@@ -361,11 +381,83 @@ static cog_result_t terminal_usage(cog_cli_app_t *app,const cog_session_node_t *
 static cog_result_t terminal_ask(cog_cli_app_t *app,const cog_message_tool_call_t *call)
 {
  (void)app;
- return fprintf(stderr,"\nAllow tool %s %.*s? Type allow or deny: ",call->name,(int)call->arguments_len,call->arguments)>=0 && fflush(stderr)==0 ? COG_OK : COG_ERROR_IO;
+ if (fprintf(stderr, "\nAllow tool %s ", call->name) < 0) return COG_ERROR_IO;
+ cog_result_t rc = escaped_bytes(stderr, call->arguments, call->arguments_len);
+ if (rc != COG_OK) return rc;
+ return fputs("? Type allow or deny: ", stderr) >= 0 && fflush(stderr) == 0 ? COG_OK : COG_ERROR_IO;
 }
 static void terminal_error(cog_cli_app_t *app,const char *label,cog_result_t error)
 { (void)app; (void)fprintf(stderr,"cog-cli: %s: %s\n",label,cog_cli_result_name(error)); }
 static const cli_frontend_t terminal = { terminal_open,terminal_close,terminal_log,terminal_text,terminal_usage,terminal_ask,terminal_error,terminal_idle,cog_cli_metadata_run };
+
+typedef struct terminal_policy {
+    cog_runtime_policy_t selected;
+    char call_id[CLI_ID_BYTES], tool_name[CLI_ID_BYTES], arguments[CLI_ARGUMENT_BYTES];
+} terminal_policy_t;
+
+static cog_result_t terminal_publish(cog_runtime_t *runtime, terminal_policy_t *policy)
+{
+    cog_runtime_view_t view;
+    cog_result_t rc = cog_runtime_view(runtime, &view);
+    if (rc == COG_ERROR_AGAIN) return COG_OK;
+    if (rc != COG_OK) return rc;
+    cog_cli_app_t *app = runtime->app;
+    if (view.policy == NULL) policy->selected.serial = 0U;
+    else if (policy->selected.serial != view.policy->serial) {
+        policy->selected = *view.policy;
+        strcpy(policy->call_id, view.policy->call_id);
+        strcpy(policy->tool_name, view.policy->tool_name);
+        memcpy(policy->arguments, view.policy->arguments, view.policy->argument_bytes);
+        policy->selected.call_id = policy->call_id;
+        policy->selected.tool_name = policy->tool_name;
+        policy->selected.arguments = policy->arguments;
+        if (app->opts.interactive && !app->stdin_eof) {
+            const cog_message_tool_call_t call = {.name = policy->tool_name, .arguments = policy->arguments,
+                .arguments_len = policy->selected.argument_bytes};
+            rc = terminal_ask(app, &call);
+            if (rc != COG_OK) return rc;
+        }
+    }
+    rc = cog_runtime_ack(runtime, view.serial);
+    if (rc == COG_OK && view.policy && (!app->opts.interactive || app->stdin_eof))
+        rc = terminal_decision(app, &policy->selected, false);
+    return rc;
+}
+
+cog_result_t cog_cli_terminal_drive(cog_runtime_t *runtime, bool interactive,
+    bool usage, int signal_fd)
+{
+    cog_cli_app_t *app = runtime->app;
+    app->frontend = &terminal;
+    app->opts.interactive = interactive;
+    app->opts.show_usage = usage;
+    app->signal_fd = signal_fd;
+    cog_result_t primary = terminal_open(app);
+    if (primary == COG_OK && interactive &&
+        (fprintf(stderr, "Session: %s\n", cog_session_id(app->session)) < 0 || fflush(stderr) != 0))
+        primary = COG_ERROR_IO;
+    if (primary != COG_OK) return primary;
+    primary = cog_runtime_begin(runtime);
+    if (primary != COG_OK && !runtime->begun) return primary;
+    if (primary != COG_OK) cog_cli_app_stop(app);
+    terminal_policy_t policy = {0};
+    cog_runtime_step_t step = {0};
+    while (!step.done) {
+        cog_result_t rc = cog_runtime_step(runtime, &step);
+        if (rc == COG_ERROR_AGAIN) rc = COG_OK;
+        if (rc == COG_OK) rc = step.outcome;
+        if (rc == COG_OK && primary == COG_OK && !step.done) rc = terminal_publish(runtime, &policy);
+        if (rc == COG_OK && primary == COG_OK && !step.done)
+            rc = terminal_input(app, step.max_wait_ms, &policy.selected);
+        if (rc != COG_OK && primary == COG_OK) {
+            primary = rc;
+            app->shutdown = true;
+            cog_cli_app_stop(app);
+        }
+    }
+    return primary;
+}
+
 cog_result_t cog_cli_app_new(cog_cli_app_t **out,const cog_cli_options_t *options)
 { return cli_app_new_frontend(out,options,&terminal); }
 

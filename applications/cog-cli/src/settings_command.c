@@ -114,19 +114,26 @@ int cog_cli_settings_command(int argc, char **argv)
     return 1;
 }
 
-cog_result_t cog_cli_load_profile(const char *name, cog_cli_options_t *options,
-    cog_settings_profile_t *profile)
+cog_result_t cog_cli_load_selection(const char *name, const char *agent,
+    cog_cli_options_t *options, cog_cli_saved_selection_t *selection)
 {
     if (options->explicit_options & (COG_CLI_OPT_BASE_URL | COG_CLI_OPT_ENDPOINT | COG_CLI_OPT_CREDENTIAL))
         return COG_ERROR_INVALID_ARG;
-    char directory[4096];
-    cog_result_t rc = settings_directory(NULL, directory);
-    if (rc == COG_OK) {
-        const char *model = (options->explicit_options & COG_CLI_OPT_MODEL) ? options->model_id : NULL;
-        rc = cog_settings_resolve_profile(directory, name, model, profile);
+    cog_result_t rc = settings_directory(NULL, selection->directory);
+    if (rc != COG_OK) return rc;
+    const char *model = (options->explicit_options & COG_CLI_OPT_MODEL) ? options->model_id : NULL;
+    cog_settings_profile_t *profile = &selection->profile;
+    if (agent) {
+        cog_settings_agent_t resolved;
+        rc = cog_settings_resolve_agent(selection->directory, agent, name, model, &resolved);
+        if (rc == COG_OK) {
+            *profile = resolved.profile;
+            memcpy(selection->agent_file, resolved.instructions_file, strlen(resolved.instructions_file) + 1U);
+        }
+    } else {
+        rc = cog_settings_resolve_profile(selection->directory, name, model, profile);
     }
     if (rc != COG_OK) return rc;
-    if (profile->system_prompt_file[0]) return COG_ERROR_UNSUPPORTED;
     if (!profile->credential_ref[0]) return COG_ERROR_NOT_FOUND;
     options->endpoint_name = !strcmp(profile->contract, "openrouter.chat-completions")
         ? "openrouter" : profile->contract;

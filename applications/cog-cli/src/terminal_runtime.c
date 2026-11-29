@@ -1,0 +1,177 @@
+/** @file terminal_runtime.c @brief Compose a saved standalone session. */
+#include "terminal_runtime.h"
+#include "../../../libraries/cog-runtime/src/runtime_internal.h"
+#include <cog/chat_completions.h>
+#include <cog/openrouter.h>
+#include <cog/runtime_instructions.h>
+#include <cog/workspace.h>
+#include <string.h>
+
+enum { INSTRUCTION_BYTES = 256U * 1024U, CONTEXT_SLOTS = 16U };
+
+static const char *workspace_scope(const char *root, const char *directory)
+{
+    size_t length = strlen(root);
+    if (strcmp(root, directory) == 0) return "";
+    if (length == 1U && directory[0] == '/') return directory + 1U;
+    if (strncmp(root, directory, length) == 0 && directory[length] == '/')
+        return directory + length + 1U;
+    return NULL;
+}
+
+static cog_result_t saved_directory(const cog_runtime_config_t *config, char *path, size_t capacity)
+{
+    cog_store_t *store = NULL;
+    cog_session_t *session = NULL;
+    cog_store_load_report_t report;
+    cog_result_t rc = cog_store_new(&store, &config->store);
+    if (rc == COG_OK)
+        rc = cog_store_load_ex(store, config->session_id, COG_STORE_LOAD_INSPECT, &session, &report);
+    if (rc == COG_OK) {
+        const char *directory = cog_session_working_directory(session);
+        if (directory == NULL) directory = ".";
+        size_t bytes = strlen(directory) + 1U;
+        if (bytes > capacity) rc = COG_ERROR_LIMIT;
+        else memcpy(path, directory, bytes);
+    }
+    cog_session_free(session);
+    cog_store_free(store);
+    return rc;
+}
+
+cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
+    const cog_cli_saved_selection_t *saved, const char *agent, bool adopt_legacy,
+    cog_net_ctx_t *net, cog_cli_observer_t *observer, int signal_fd)
+{
+    const cog_cli_options_t *options = cog_cli_configuration_options(startup);
+    const size_t context = options->max_context_bytes;
+    if (context > (SIZE_MAX - INSTRUCTION_BYTES) / 32U) return COG_ERROR_LIMIT;
+    if (adopt_legacy && !options->previous_processes_fenced) return COG_ERROR_DENIED;
+
+    cog_cli_configuration_t *configuration = NULL;
+    cog_instruction_snapshot_t *snapshot = NULL;
+    cog_runtime_t *runtime = NULL;
+    cog_endpoint_t endpoint = {0};
+    const cog_provider_limits_t provider_limits = {
+        .request_bytes = context * 4U, .parser_bytes = context * 16U,
+        .writer_bytes = context * 8U, .max_json_depth = 64U, .max_frame_bytes = context,
+        .retained_delta_bytes = context + 65536U, .retained_delta_count = 16U,
+        .max_text_bytes = context, .max_tool_calls = CLI_CALLS, .max_tool_id_bytes = CLI_ID_BYTES,
+        .max_tool_name_bytes = CLI_ID_BYTES, .max_tool_arguments_bytes = CLI_ARGUMENT_BYTES,
+        .max_opaque_bytes = context};
+    const bool fresh = options->session_action == COG_CLI_SESSION_NEW;
+    cog_runtime_config_t config = {
+        .mode = fresh ? COG_RUNTIME_NEW : COG_RUNTIME_RESUME,
+        .instruction_mode = adopt_legacy ? COG_RUNTIME_INSTRUCTIONS_ADOPT_LEGACY :
+            COG_RUNTIME_INSTRUCTIONS_PINNED,
+        .session_id = fresh ? options->session_id : options->source_session_id,
+        .previous_processes_fenced = options->previous_processes_fenced,
+        .session = {.max_payload_bytes = context * 4U, .max_contexts = CONTEXT_SLOTS,
+            .max_context_bindings = 2U * CONTEXT_SLOTS, .max_context_bytes = CONTEXT_SLOTS * INSTRUCTION_BYTES,
+            .working_directory = options->working_directory},
+        .store = {.base_dir = options->store_dir, .require_owner = true,
+            .required_capabilities = COG_STORE_CAP_CONTEXT_V3,
+            .max_record_bytes = context * 16U + CONTEXT_SLOTS * INSTRUCTION_BYTES},
+        .limits = {.max_input_bytes = context, .max_queued_inputs = CLI_INPUTS,
+            .max_view_bytes = context * 16U, .max_context_bytes = context,
+            .max_tool_output_bytes = options->max_tool_output_bytes, .max_instruction_bytes = INSTRUCTION_BYTES,
+            .max_events = 64U, .max_dispatch_per_step = 1U,
+            .max_output_tokens = options->max_output_tokens, .max_tool_rounds = options->max_tool_rounds,
+            .max_turn_ms = options->max_turn_ms, .max_tool_ms = options->max_tool_ms,
+            .max_retries = options->max_retries, .max_retry_elapsed_ms = options->max_retry_elapsed_ms},
+        .instruction_limits = {64U, 32U, 4096U, 65536U, 8192U, 131072U, 128U, 16U, 16U, 16U},
+        .provider = {.endpoint = &endpoint, .model_id = options->model_id,
+            .compiler_limits = {CLI_NODES + 1U, 128U, 16U, 64U, context,
+                context * 8U + INSTRUCTION_BYTES, context + INSTRUCTION_BYTES}},
+        .workspace_root_id = "workspace"
+    };
+    const cog_instruction_source_limits_t reader_limits = {1U, 4096U, 65536U, 131072U, 64U, 32U, 64U, 8192U};
+    char root[4096], directory[4096], owner_directory[4096];
+    const cog_instruction_source_root_t workspace = {config.workspace_root_id, root};
+    const cog_instruction_source_config_t reader = {&workspace, 1U, reader_limits};
+    cog_prompt_tool_binding_t bindings[4];
+    cog_runtime_scope_binding_t scopes[4];
+    cog_result_t rc = COG_OK;
+    if (options->workspace_root) {
+        rc = cog_workspace_resolve_directory(options->workspace_root, ".", root, sizeof(root));
+        if (rc != COG_OK) goto done;
+        const char *selected = options->working_directory ? options->working_directory : ".";
+        if (adopt_legacy) {
+            rc = saved_directory(&config, owner_directory, sizeof(owner_directory));
+            if (rc != COG_OK) goto done;
+            selected = owner_directory;
+        }
+        rc = cog_workspace_resolve_directory(root, selected, directory, sizeof(directory));
+        if (rc != COG_OK) goto done;
+        config.tool_scope_base = workspace_scope(root, directory);
+        if (!config.tool_scope_base) { rc = COG_ERROR_DENIED; goto done; }
+        if (fresh) config.session.working_directory = directory;
+        config.sources = &reader;
+        config.tools.table = &cog_workspace_tools;
+        config.tools.bindings = bindings;
+        config.tools.binding_count = sizeof(bindings) / sizeof(bindings[0]);
+        config.scopes = scopes;
+        config.scope_count = config.tools.binding_count;
+        const cog_prompt_tool_policy_t policy = options->tool_policy == COG_CLI_TOOL_POLICY_ALLOW ?
+            COG_PROMPT_TOOL_ALLOW : options->tool_policy == COG_CLI_TOOL_POLICY_ASK ?
+            COG_PROMPT_TOOL_ASK : COG_PROMPT_TOOL_DENY;
+        for (size_t i = 0; i < config.tools.binding_count; ++i) {
+            const cog_tool_t *tool = &cog_workspace_tools.tools[i];
+            const bool file = i == 0U || i == 2U;
+            bindings[i] = (cog_prompt_tool_binding_t){tool, policy};
+            scopes[i] = (cog_runtime_scope_binding_t){tool, i == 3U ? "cwd" : "path", file ? NULL : "", file};
+        }
+    }
+    rc = cog_cli_configuration_clone_new(&configuration, startup, net);
+    if (rc == COG_OK)
+        rc = cog_cli_configuration_bind(configuration, &cog_openrouter_provider_vtable, NULL, NULL, &provider_limits);
+    if (rc != COG_OK) goto done;
+    endpoint = *cog_cli_configuration_endpoint(configuration);
+    endpoint.name = saved->profile.provider_name;
+    config.provider.prompt_template = endpoint.vtable == &cog_chat_completions_provider_vtable ?
+        &cog_chat_completions_prompt_template : &cog_openrouter_prompt_template;
+    if (fresh || adopt_legacy) {
+        const cog_runtime_settings_sources_t sources = {.directory = saved->directory,
+            .system_prompt_file = saved->profile.system_prompt_file[0] ? saved->profile.system_prompt_file : NULL,
+            .agent_file = agent ? saved->agent_file : NULL, .catalog_generation = 1U,
+            .reader_limits = reader_limits, .workspace_reader = config.sources};
+        const cog_instruction_selection_t selection = {.snapshot_id = 1U,
+            .workspace_root_id = config.workspace_root_id,
+            .scope = config.tool_scope_base ? config.tool_scope_base : "", .agent_name = agent,
+            .provider_connection = endpoint.name, .model_id = options->model_id,
+            .template_id = config.provider.prompt_template->id,
+            .template_revision = config.provider.prompt_template->revision,
+            .max_context_bytes = context, .max_output_tokens = options->max_output_tokens,
+            .max_tool_rounds = options->max_tool_rounds,
+            .bindings = config.tools.bindings, .binding_count = config.tools.binding_count};
+        rc = cog_runtime_settings_snapshot_new(&snapshot, &sources, &config.instruction_limits, &selection);
+        if (rc != COG_OK) goto done;
+        config.instructions = snapshot;
+    }
+    const cog_cli_execution_admission_t admission = {
+        .kind = COG_CLI_EXECUTION_ROOT, .configuration = configuration, .observer = observer};
+    rc = cli_runtime_new_admitted(&runtime, &config, &admission);
+    configuration = NULL; /* The admitted app owns this configuration. */
+    if (rc == COG_OK && !fresh && !adopt_legacy) {
+        cog_instruction_manifest_t manifest;
+        rc = cog_instruction_snapshot_view(runtime->instructions, &manifest);
+        if (rc == COG_OK && ((agent == NULL) != (manifest.agent_name == NULL) ||
+            (agent && strcmp(agent, manifest.agent_name) != 0))) rc = COG_ERROR_UNSUPPORTED;
+        if (rc == COG_OK && options->workspace_root) {
+            const char *working = cog_session_working_directory(runtime->app->session);
+            rc = cog_workspace_resolve_directory(root, working ? working : ".", directory, sizeof(directory));
+            if (rc == COG_OK) {
+                const char *scope = workspace_scope(root, directory);
+                if (scope == NULL) rc = COG_ERROR_DENIED;
+                else runtime->config.tool_scope_base = scope;
+            }
+        }
+    }
+    if (rc == COG_OK)
+        rc = cog_cli_terminal_drive(runtime, options->interactive, options->show_usage, signal_fd);
+done:
+    rc = cog_runtime_close(&runtime, rc);
+    cog_instruction_snapshot_free(snapshot);
+    cog_cli_configuration_free(configuration);
+    return rc;
+}

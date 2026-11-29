@@ -1,4 +1,4 @@
-"""Replay a durable tool exchange across two wire adapters and model IDs."""
+"""Exercise installed chat profile selection and pinned agent tool grants."""
 import http.server
 import json
 import os
@@ -9,9 +9,13 @@ import sys
 import tempfile
 import threading
 
-cli = Path(sys.argv[1]).resolve()
-with tempfile.TemporaryDirectory() as tmp:
+build = Path(sys.argv[1]).resolve()
+with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
     root = Path(tmp)
+    prefix = root / "install"
+    subprocess.run(["cmake", "--install", build, "--prefix", prefix],
+                   check=True, stdout=subprocess.DEVNULL)
+    cli = prefix / "bin" / "cog"
     cert, key = root / "cert.pem", root / "key.pem"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
                     "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost",
@@ -31,6 +35,15 @@ with tempfile.TemporaryDirectory() as tmp:
                 finish = "tool_calls"
             if len(requests) == 3:
                 delta["reasoning"] = "private fixture continuation"
+            if req["messages"][-1].get("content") == "Review the team fixture":
+                delta = {"tool_calls": [
+                    {"index": 0, "id": "allowed_read", "type": "function",
+                     "function": {"name": "read_file", "arguments": '{"path":"sample.txt"}'}},
+                    {"index": 1, "id": "unsolicited_edit", "type": "function",
+                     "function": {"name": "edit_file", "arguments": json.dumps({
+                         "path": "sample.txt", "old": "team fixture", "new": "unexpected edit"})}},
+                ]}
+                finish = "tool_calls"
             body = ("data: " + json.dumps({"choices": [{"index": 0, "delta": delta,
                     "finish_reason": finish}]}) + "\n\ndata: [DONE]\n\n").encode()
             self.send_response(200)
@@ -108,6 +121,68 @@ with tempfile.TemporaryDirectory() as tmp:
         assert requests[-1][0]["model"] == "another/model"
         assert "parallel_tool_calls" not in requests[-1][0]
         assert all(m.get("content") != "Switch back" for m in requests[-1][0]["messages"])
+
+        run("config", "revert")
+        settings = root / "config" / "cog"
+        (settings / "agents").mkdir()
+        role = settings / "agents" / "reviewer.md"
+        role.write_text("---\ncog-agent: 1\nname: reviewer\ndescription: Review\n"
+                        "tools: read_file\n---\nReview findings carefully.\n")
+        system = settings / "rules.md"
+        system.write_text("The pinned host rule.\n")
+        for path, value in {
+            "profiles.pinned.provider": "local", "profiles.pinned.model": "coder",
+            "profiles.pinned.system-prompt": "house", "prompts.house.file": "rules.md",
+            "agents.reviewer.preferred-profiles": "pinned local",
+            "agents.reviewer.instructions": "agents/reviewer.md",
+        }.items():
+            run("config", "set", path, value)
+        run("config", "commit")
+        team = root / "team"
+        team.mkdir()
+        (team / "AGENTS.md").write_text("The team instruction.\n")
+        sample = team / "sample.txt"
+        sample.write_text("team fixture")
+        before = len(requests)
+        assert run("--agent", "reviewer", *common, "--working-directory", "team",
+                   "--session", "review", "--prompt", "Review the team fixture") == "complete\n"
+        assert len(requests) == before + 2
+        initial, continuation = (row[0] for row in requests[before:])
+        assert [tool["function"]["name"] for tool in initial["tools"]] == ["read_file"]
+        assert "The pinned host rule." in initial["messages"][0]["content"]
+        assert "The team instruction." in initial["messages"][0]["content"]
+        assert "Review findings carefully." in initial["messages"][0]["content"]
+        replies = {m["tool_call_id"]: m["content"] for m in continuation["messages"] if m["role"] == "tool"}
+        assert "team fixture" in replies["allowed_read"]
+        assert "policy denied" in replies["unsolicited_edit"]
+        assert sample.read_text() == "team fixture"
+
+        assert run("--profile", "pinned", *common, "--session", "prompt-only",
+                   "--prompt", "Use the host rule") == "complete\n"
+        run("--profile", "local", *common, "--session", "legacy", "--prompt", "Start without instructions")
+        before = len(requests)
+        run("--profile", "pinned", *common, "--resume", "legacy", "--prompt", "Implicit adoption", ok=False)
+        run("--profile", "pinned", *common, "--resume", "legacy", "--adopt-legacy",
+            "--prompt", "Unfenced adoption", ok=False)
+        assert len(requests) == before
+        run("--profile", "pinned", *common, "--resume", "legacy", "--adopt-legacy", "--fenced",
+            "--prompt", "Apply the saved rule")
+        assert len(requests) == before + 1
+        assert "The pinned host rule." in requests[-1][0]["messages"][0]["content"]
+        system.unlink()
+        role.unlink()
+        run("--agent", "reviewer", *common, "--resume", "review", "--prompt", "Review again")
+        resumed = requests[-1][0]
+        assert resumed["messages"][0] == initial["messages"][0]
+        assert resumed["tools"] == initial["tools"]
+        run("--profile", "pinned", *common, "--resume", "prompt-only", "--prompt", "Use the rule again")
+        assert "The pinned host rule." in requests[-1][0]["messages"][0]["content"]
+        before = len(requests)
+        run("--agent", "reviewer", "--model", "different", *common, "--resume", "review",
+            "--prompt", "Incompatible resume", ok=False)
+        run("--profile", "pinned", *common, "--resume", "review", "--prompt", "Wrong role", ok=False)
+        run("--agent", "reviewer", *common, "--session", "missing-sources", "--prompt", "Missing rule", ok=False)
+        assert len(requests) == before
     finally:
         for server in servers:
             server.shutdown()
