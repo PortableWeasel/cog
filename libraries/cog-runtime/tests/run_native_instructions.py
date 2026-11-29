@@ -23,10 +23,18 @@ def main():
         workspace = authority / 'project'
         (workspace / 'skills/check').mkdir(parents=True)
         (workspace / 'skills/check/data.txt').write_text('PRIVATE_RESOURCE\n')
-        (workspace / 'skills/check/SKILL.md').write_text('MUTATED_MUST_NOT_APPEAR\n')
-        (workspace / 'AGENTS.md').write_text('PRIVATE_SCOPE\n')
-        (authority / 'file.txt').write_text('WRONG_DIRECTORY\n')
-        (workspace / 'file.txt').write_text('READ_SUCCESS\n')
+        (workspace / 'agents').mkdir()
+        (workspace / 'agents/reader.md').write_text(
+            '---\ncog-agent: 1\nname: reader\ndescription: Read with skills\n'
+            'tools: read_file activate_skill read_skill_resource\n---\nNAMED_CHILD_ROLE\n')
+        skill_file = workspace / 'skills/check/SKILL.md'
+        skill_file.write_text('---\nname: check\ndescription: Check resource\n---\nPRIVATE_SKILL_BODY\n')
+        (workspace / 'AGENTS.md').write_text('PROJECT_STARTUP\n')
+        (workspace / 'nested').mkdir()
+        (authority / 'nested').mkdir()
+        (workspace / 'nested/AGENTS.md').write_text('PRIVATE_SCOPE\n')
+        (authority / 'nested/file.txt').write_text('WRONG_DIRECTORY\n')
+        (workspace / 'nested/file.txt').write_text('READ_SUCCESS\n')
         cert, key = root / 'cert.pem', root / 'key.pem'
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
                         '-keyout', str(key), '-out', str(cert), '-days', '1',
@@ -48,6 +56,8 @@ def main():
                     assert 'HOST_ROOT' in system
                     assert 'MUTATED_MUST_NOT_APPEAR' not in system
                     if 'delegate' in names:
+                        assert 'PROJECT_STARTUP' in system
+                        skill_file.write_text('MUTATED_MUST_NOT_APPEAR\n')
                         assert all(text not in system for text in ['NAMED_CHILD_ROLE', 'PRIVATE_SKILL_BODY', 'PRIVATE_RESOURCE', 'PRIVATE_SCOPE'])
                         if messages[-1]['role'] == 'tool':
                             assert 'CHILD_DONE_local' in messages[-1]['content'], messages[-1]['content']
@@ -72,11 +82,11 @@ def main():
                         elif number == 2:
                             assert 'PRIVATE_RESOURCE' in system, (kind, messages[-1])
                             assert 'status=ok' in messages[-1]['content']
-                            delta, finish = self.call('read_file', {'path': 'file.txt'}, 'scope-' + kind), 'tool_calls'
+                            delta, finish = self.call('read_file', {'path': 'nested/file.txt'}, 'scope-' + kind), 'tool_calls'
                         elif number == 3:
                             assert 'PRIVATE_SCOPE' in system
                             assert 'instruction context changed' in messages[-1]['content']
-                            delta, finish = self.call('read_file', {'path': 'file.txt'}, 'read-' + kind), 'tool_calls'
+                            delta, finish = self.call('read_file', {'path': 'nested/file.txt'}, 'read-' + kind), 'tool_calls'
                         elif number == 4:
                             assert 'PRIVATE_SCOPE' in system and 'PRIVATE_RESOURCE' in system
                             assert 'status=ok' in messages[-1]['content'] and 'READ_SUCCESS' in messages[-1]['content']

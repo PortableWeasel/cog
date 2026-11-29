@@ -2,7 +2,7 @@
 include(GNUInstallDirs)
 add_library(cog-instructions STATIC
     src/util.c src/metadata.c src/catalog.c src/snapshot.c src/restore.c
-    src/source.c src/codec.c)
+    src/source.c src/workspace.c src/codec.c)
 add_library(cog::instructions ALIAS cog-instructions)
 set_target_properties(cog-instructions PROPERTIES EXPORT_NAME instructions)
 target_compile_features(cog-instructions PUBLIC c_std_11)
