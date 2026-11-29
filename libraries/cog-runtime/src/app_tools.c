@@ -327,6 +327,8 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
             app->active = false; *next = CLI_IDLE; return COG_OK;
         }
         cog_result_t rc = COG_OK;
+        if (app->runtime_owner) rc = cli_runtime_select_for_continuation(app->runtime_owner);
+        if (rc != COG_OK) return rc;
         if (app->runtime_owner != NULL && !app->runtime_owner->future_selection) {
             size_t appended;
             rc = cli_append_ready_inputs(app, NULL, &appended);

@@ -288,6 +288,7 @@ typedef struct cog_runtime_view_info {
     const cog_tool_job_record_t *offline_jobs;
     size_t offline_job_count;
     const char *working_directory; /**< Borrowed session identity; NULL for older sessions. */
+    cog_result_t selection_error; /**< Last deferred provider selection failure; cleared on next accepted choice. */
 } cog_runtime_view_t;
 
 /** @brief Construct quiescent owner, without model/tool work.
@@ -419,7 +420,10 @@ cog_result_t cog_runtime_reload(cog_runtime_t *runtime,
  * list the selected model. A model or template change creates a fresh snapshot
  * from the saved source bytes. Uses the ownership, error and activation
  * contract of cog_runtime_reload. A running background job permits preparation;
- * activation waits for its terminal checkpoint. */
+ * activation waits for its terminal checkpoint. Selections are rechecked
+ * after the in-flight response and all its required tool replies, using the
+ * resulting instruction context and committed history. Queued inputs follow
+ * the selected generation. A deferred rejection is exposed in selection_error. */
 cog_result_t cog_runtime_select_provider(cog_runtime_t *runtime,
     const cog_runtime_provider_config_t *provider);
 

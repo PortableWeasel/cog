@@ -811,6 +811,7 @@ cog_result_t cog_runtime_view(const cog_runtime_t *owner,
                                   : r->future.endpoint->generation,
       .instruction_catalog_generation = manifest.catalog_generation,
       .instruction_snapshot_id = manifest.snapshot_id,
+      .selection_error = r->selection_error,
       .session_id = old.session_id,
       .working_directory = r->config.session.working_directory,
       .items = r->items,
@@ -1251,6 +1252,60 @@ cog_runtime_instruction_change_free(cog_runtime_instruction_change_t **owner) {
   *owner = NULL;
   return COG_OK;
 }
+static cog_result_t preflight_provider(cog_runtime_t *r, const cog_runtime_provider_config_t *provider,
+    cog_provider_t *connected, cog_provider_prompt_compiler_t *compiler, const cog_instruction_snapshot_t *source) {
+    cog_result_t rc = COG_OK;
+    size_t count = 0U;
+    cog_session_node_t *selected=r->app->fork_parent!=NULL ? r->app->fork_parent : cog_session_active(r->app->session);
+    for(cog_session_node_t *node=selected;node!=NULL;node=cog_node_parent(node))
+      if(++count>CLI_NODES){rc=COG_ERROR_LIMIT;break;}
+    size_t missing=0U;
+    if(rc==COG_OK) {
+      size_t at=count;
+      for(cog_session_node_t *node=selected;node!=NULL;node=cog_node_parent(node))
+        r->app->history[--at]=*cog_node_data(node)->message;
+      for(size_t i=0U;i<count;i++) {
+        const cog_message_t *message=&r->app->history[i];
+        if(message->role==COG_MESSAGE_ROLE_ASSISTANT)missing=message->tool_call_count;
+        else if(message->role==COG_MESSAGE_ROLE_TOOL && missing!=0U)missing--;
+      }
+    }
+    cog_provider_request_t request = {
+        .model_id = provider->model_id,
+        .messages = r->app->history,
+        .message_count = count,
+        .stream = true,
+        .max_tokens = r->config.limits.max_output_tokens,
+        .configuration_generation = provider->endpoint->generation};
+    if (rc == COG_OK && compiler != NULL) {
+      cog_provider_prompt_input_t input = {0};
+      input.request = request;
+      if (source != NULL)
+        rc = cog_instruction_prompt_view(source, &input.prompt);
+      else
+        input.prompt = (cog_prompt_bundle_t){
+            .catalog_generation=1U,.snapshot_id=1U,
+            .model_id = provider->model_id,
+            .template_id = provider->prompt_template->id,
+            .template_revision = provider->prompt_template->revision,
+            .max_context_bytes = r->config.limits.max_context_bytes,
+            .max_output_tokens = r->config.limits.max_output_tokens,
+            .max_tool_rounds = r->config.limits.max_tool_rounds,
+            .tools = r->bindings,
+            .tool_count = r->config.tools.binding_count};
+      if(rc==COG_OK && input.request.max_tokens>input.prompt.max_output_tokens)
+        input.request.max_tokens=input.prompt.max_output_tokens;
+      if (rc == COG_OK) restrict_prompt_tools(r, &input.prompt);
+      if (rc == COG_OK)
+        rc = cog_provider_prompt_compile(compiler, provider->endpoint->vtable,
+                                         &input, &request);
+    }
+    if (rc == COG_OK)
+      rc = cog_provider_preflight(connected, &request,
+                                  missing!=0U ? COG_PROVIDER_PREFLIGHT_PENDING_TOOLS : COG_PROVIDER_PREFLIGHT_COMPLETE);
+    return rc;
+}
+
 static cog_result_t
 prepare_provider(cog_runtime_t *r,
                    const cog_runtime_provider_config_t *provider,
@@ -1324,58 +1379,8 @@ prepare_provider(cog_runtime_t *r,
                                           &provider->compiler_limits);
   if (rc == COG_OK)
     rc = cog_provider_connect(provider->endpoint, &connected);
-  if (rc == COG_OK) {
-    size_t count = 0U;
-    cog_session_node_t *selected=r->app->fork_parent!=NULL ? r->app->fork_parent : cog_session_active(r->app->session);
-    for(cog_session_node_t *node=selected;node!=NULL;node=cog_node_parent(node))
-      if(++count>CLI_NODES){rc=COG_ERROR_LIMIT;break;}
-    size_t missing=0U;
-    if(rc==COG_OK) {
-      size_t at=count;
-      for(cog_session_node_t *node=selected;node!=NULL;node=cog_node_parent(node))
-        r->app->history[--at]=*cog_node_data(node)->message;
-      for(size_t i=0U;i<count;i++) {
-        const cog_message_t *message=&r->app->history[i];
-        if(message->role==COG_MESSAGE_ROLE_ASSISTANT)missing=message->tool_call_count;
-        else if(message->role==COG_MESSAGE_ROLE_TOOL && missing!=0U)missing--;
-      }
-    }
-    cog_provider_request_t request = {
-        .model_id = provider->model_id,
-        .messages = r->app->history,
-        .message_count = count,
-        .stream = true,
-        .max_tokens = r->config.limits.max_output_tokens,
-        .configuration_generation = provider->endpoint->generation};
-    if (rc == COG_OK && compiler != NULL) {
-      cog_provider_prompt_input_t input = {0};
-      input.request = request;
-      const cog_instruction_snapshot_t *source =
-          change != NULL ? change->snapshot : snapshot;
-      if (source != NULL)
-        rc = cog_instruction_prompt_view(source, &input.prompt);
-      else
-        input.prompt = (cog_prompt_bundle_t){
-            .catalog_generation=1U,.snapshot_id=1U,
-            .model_id = provider->model_id,
-            .template_id = provider->prompt_template->id,
-            .template_revision = provider->prompt_template->revision,
-            .max_context_bytes = r->config.limits.max_context_bytes,
-            .max_output_tokens = r->config.limits.max_output_tokens,
-            .max_tool_rounds = r->config.limits.max_tool_rounds,
-            .tools = r->bindings,
-            .tool_count = r->config.tools.binding_count};
-      if(rc==COG_OK && input.request.max_tokens>input.prompt.max_output_tokens)
-        input.request.max_tokens=input.prompt.max_output_tokens;
-      if (rc == COG_OK) restrict_prompt_tools(r, &input.prompt);
-      if (rc == COG_OK)
-        rc = cog_provider_prompt_compile(compiler, provider->endpoint->vtable,
-                                         &input, &request);
-    }
-    if (rc == COG_OK)
-      rc = cog_provider_preflight(connected, &request,
-                                  missing!=0U ? COG_PROVIDER_PREFLIGHT_PENDING_TOOLS : COG_PROVIDER_PREFLIGHT_COMPLETE);
-  }
+  if (rc == COG_OK)
+    rc = preflight_provider(r, provider, connected, compiler, change ? change->snapshot : snapshot);
   if(rc==COG_OK && r->host!=NULL)
     rc=cli_host_prepare_reload(r->host,configuration,
         change!=NULL ? change->snapshot : snapshot,provider->endpoint->generation);
@@ -1401,7 +1406,9 @@ prepare_provider(cog_runtime_t *r,
   r->future = *provider;
   r->future.model_id = cog_cli_configuration_options(configuration)->model_id;
   r->future_provider = connected;
+  r->selection_error = COG_OK;
   r->future_selection = allow_running_job;
+  r->selection_base = r->instructions;
   r->future_configuration = configuration;
   r->future_compiler = compiler;
   r->future_instructions = change;
@@ -1412,6 +1419,28 @@ cog_result_t cog_runtime_reload(cog_runtime_t *r,
   return prepare_provider(r, provider, instructions, false);
 }
 
+static cog_result_t selection_snapshot(cog_runtime_t *r, const cog_runtime_provider_config_t *provider,
+    cog_instruction_snapshot_t **updated) {
+  *updated = NULL;
+  if (r->instructions == NULL) return COG_OK;
+  const cog_provider_prompt_template_t *templ = provider->prompt_template;
+  if (!templ || !templ->id || !provider->endpoint->name) return COG_ERROR_UNSUPPORTED;
+  cog_instruction_manifest_t m;
+  cog_result_t rc = cog_instruction_snapshot_view(r->instructions, &m);
+  if (rc != COG_OK) return rc;
+  if (m.provider_connection && !strcmp(m.provider_connection, provider->endpoint->name) &&
+      !strcmp(m.model_id, provider->model_id) && !strcmp(m.template_id, templ->id) &&
+      m.template_revision == templ->revision) return COG_OK;
+  if (r->snapshot_high_water == UINT64_MAX) return COG_ERROR_LIMIT;
+  m.provider_connection = provider->endpoint->name;
+  m.model_id = provider->model_id;
+  m.template_id = templ->id;
+  m.template_revision = templ->revision;
+  m.snapshot_id = r->snapshot_high_water + 1U;
+  return cog_instruction_snapshot_restore(updated, &r->config.instruction_limits, &m,
+      COG_INSTRUCTION_EXECUTE, r->bindings, r->config.tools.binding_count, NULL);
+}
+
 cog_result_t cog_runtime_select_provider(cog_runtime_t *r,
     const cog_runtime_provider_config_t *provider) {
   if (r == NULL || provider == NULL || provider->endpoint == NULL || provider->model_id == NULL)
@@ -1419,38 +1448,76 @@ cog_result_t cog_runtime_select_provider(cog_runtime_t *r,
   const cog_model_t *model = NULL;
   cog_result_t rc = cog_endpoint_model_lookup(provider->endpoint, provider->model_id, &model);
   if (rc != COG_OK) return rc;
-  if (r->instructions == NULL) return prepare_provider(r, provider, NULL, true);
-
-  const cog_provider_prompt_template_t *templ = provider->prompt_template;
-  if (templ == NULL || templ->id == NULL) return COG_ERROR_UNSUPPORTED;
-  cog_instruction_manifest_t manifest;
-  rc = cog_instruction_snapshot_view(r->instructions, &manifest);
-  if (rc != COG_OK) return rc;
-  if (manifest.provider_connection != NULL && provider->endpoint->name != NULL &&
-      strcmp(manifest.provider_connection, provider->endpoint->name) == 0 &&
-      strcmp(manifest.model_id, model->id) == 0 && strcmp(manifest.template_id, templ->id) == 0 &&
-      manifest.template_revision == templ->revision) return prepare_provider(r, provider, NULL, true);
-  if (r->snapshot_high_water == UINT64_MAX) return COG_ERROR_LIMIT;
-  if (provider->endpoint->name == NULL) return COG_ERROR_INVALID_ARG;
-  manifest.provider_connection = provider->endpoint->name;
-  manifest.model_id = model->id;
-  manifest.template_id = templ->id;
-  manifest.template_revision = templ->revision;
-  manifest.snapshot_id = r->snapshot_high_water + 1U;
   cog_instruction_snapshot_t *updated = NULL;
-  rc = cog_instruction_snapshot_restore(&updated, &r->config.instruction_limits, &manifest,
-      COG_INSTRUCTION_EXECUTE, r->bindings, r->config.tools.binding_count, NULL);
+  rc = selection_snapshot(r, provider, &updated);
   if (rc == COG_OK) rc = prepare_provider(r, provider, updated, true);
   cog_instruction_snapshot_free(updated);
   return rc;
 }
+static cog_result_t recheck_selection(cog_runtime_t *r) {
+  cog_runtime_instruction_change_t *change = r->future_instructions;
+  if (r->instructions != r->selection_base) {
+    cog_instruction_snapshot_t *snapshot = NULL;
+    cog_result_t rc = selection_snapshot(r, &r->future, &snapshot);
+    if (rc != COG_OK) return rc;
+    cog_runtime_instruction_change_free(&r->future_instructions);
+    change = NULL;
+    if (snapshot) {
+      change = calloc(1U, sizeof(*change));
+      if (!change) { cog_instruction_snapshot_free(snapshot); return COG_ERROR_NOMEM; }
+      change->snapshot = snapshot;
+      change->runtime = r;
+      r->future_instructions = change;
+      rc = encode_owned(snapshot,r->config.limits.max_instruction_bytes,&change->encoded,&change->encoded_bytes);
+      if (rc != COG_OK) return rc;
+      ++r->snapshot_high_water;
+    }
+    if (r->host && r->host->bounds.workers) {
+      rc = cli_host_attach_instructions(r->host->future_mirror, snapshot ? snapshot : r->instructions,
+          r->host->bounds.instruction_bytes);
+      if (rc != COG_OK) return rc;
+    }
+    r->selection_base = r->instructions;
+  }
+  if (change) {
+    cog_session_snapshot_t state;
+    cog_result_t rc = cog_session_snapshot_view(r->app->session,&state);
+    if (rc == COG_OK) rc = context_capacity(r,&state,change->encoded_bytes);
+    if (rc != COG_OK) return rc;
+  }
+  return preflight_provider(r,&r->future,r->future_provider,r->future_compiler,
+      change ? change->snapshot : r->instructions);
+}
 
-cog_result_t cli_runtime_activate(cog_runtime_t *r) {
+static cog_result_t activate_provider(cog_runtime_t *r, bool continuation) {
   if (r->future_provider == NULL)
     return COG_OK;
-  if (r->background_id != 0U || r->app->active || r->app->provider_active || r->app->execution != NULL ||
+  if (r->background_id != 0U || (!continuation && r->app->active) || r->app->provider_active || r->app->execution != NULL ||
       r->app->headless->publication_pending || r->app->recovery)
     return COG_ERROR_AGAIN;
+  if (r->future_selection) {
+    cog_result_t rc = recheck_selection(r);
+    if (rc != COG_OK) {
+      cog_result_t closed = cog_provider_disconnect(r->future_provider);
+      r->future_provider = NULL;
+      r->future_selection = false;
+      cog_cli_configuration_free(r->future_configuration);
+      r->future_configuration = NULL;
+      cog_provider_prompt_compiler_free(r->future_compiler);
+      r->future_compiler = NULL;
+      cog_runtime_instruction_change_free(&r->future_instructions);
+      if (r->host) {
+        cog_cli_configuration_free(r->host->future_mirror);
+        r->host->future_mirror = NULL;
+        r->host->published_configuration = r->host->active_configuration;
+      }
+      r->selection_error = rc;
+      if (closed != COG_OK) { r->app->recovery = true; return closed; }
+      if (continuation) return COG_OK;
+      cog_state_t next;
+      return cli_execution_barrier(r->app, CLI_AFTER_CONTROL, CLI_IDLE, &next);
+    }
+  }
   if (r->future_instructions != NULL) {
     cog_result_t rc = install_encoded(r, r->future_instructions->encoded,
                                       r->future_instructions->encoded_bytes);
@@ -1496,8 +1563,14 @@ cog_result_t cli_runtime_activate(cog_runtime_t *r) {
     r->primary = rc;
     return rc;
   }
+  if (continuation) return COG_OK;
   cog_state_t next;
   return cli_execution_barrier(r->app, CLI_AFTER_CONTROL, CLI_IDLE, &next);
+}
+cog_result_t cli_runtime_activate(cog_runtime_t *r) { return activate_provider(r, false); }
+
+cog_result_t cli_runtime_select_for_continuation(cog_runtime_t *r) {
+  return r->future_selection && !r->background_id ? activate_provider(r, true) : COG_OK;
 }
 cog_result_t cog_runtime_child_select(cog_runtime_t *r, uint64_t node_id,
                                       const char *call_id, size_t ordinal,
