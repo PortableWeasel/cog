@@ -21,7 +21,7 @@ target_include_directories(cog-cli-config PUBLIC
  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(cog-cli-config PUBLIC cog::runtime)
 target_enable_warnings(cog-cli-config)
-add_library(cog-cli-lib STATIC src/terminal.c src/host_client.c src/host_options.c)
+add_library(cog-cli-lib STATIC src/settings_command.c src/terminal.c src/host_client.c src/host_options.c)
 add_library(cog::cli ALIAS cog-cli-lib)
 set_target_properties(cog-cli-lib PROPERTIES EXPORT_NAME cli)
 target_compile_features(cog-cli-lib PUBLIC c_std_11)
@@ -33,6 +33,10 @@ target_link_libraries(cog-cli-lib PUBLIC cog::runtime cog::core cog::provider co
 target_enable_warnings(cog-cli-lib)
 
 add_executable(cog-cli src/main.c src/host_output.c)
+# Both invocation names use the same executable and relocation policy.
+add_custom_command(TARGET cog-cli POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E create_symlink $<TARGET_FILE_NAME:cog-cli> $<TARGET_FILE_DIR:cog-cli>/cog
+    VERBATIM)
 target_link_libraries(cog-cli PRIVATE cog::cli)
 target_enable_warnings(cog-cli)
 
@@ -59,6 +63,9 @@ endif()
 # -----------------------------------------------------------------------
 install(TARGETS cog-cli
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT cog-cli-runtime)
+
+install(PROGRAMS "$<TARGET_FILE_DIR:cog-cli>/cog"
+    DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT cog-cli-runtime)
 
 install(TARGETS cog-cli-lib cog-cli-config
     EXPORT cog-cli-targets

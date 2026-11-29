@@ -814,6 +814,17 @@ and the current explicit CLI/environment precedence working. Reject missing
 references, unsupported adapters, and scalar values that cannot round-trip
 through the file grammar. Editing or listing settings resolves no credentials.
 
+The installed `cog config` editor exposes `list` for schema inspection.
+A collection selects a record type and a user-chosen name identifies the
+instance. Filling a declared field creates the staged record. Unknown fields
+fail at edit time; commit checks required fields and named references.
+The editor also supports provider-local model aliases (`id` and an optional
+`defaults` reference), a `parallel-tool-calls` model default or per-offering
+override, and agent instruction sources and ordered, space-separated profile
+names. Runtime consumption of these records is a separate integration step.
+The noninteractive commands are documented in the
+[CLI configuration reference](../applications/cog-cli/CONFIGURATION.md#offline-settings-commands).
+
 The file-backed interface supports UCI-style `get`, `show`, `set`, `delete`,
 `changes`, `commit` and `revert`. An editor's candidate persists between
 invocations and is scoped to that editor or named edit session. A commit

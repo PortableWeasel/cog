@@ -200,6 +200,7 @@ void cog_cli_print_usage(FILE *stream)
     if (stream == NULL)
         return;
     fputs("Usage: cog-cli [options]\n"
+          "       cog config [--dir PATH] [--editor NAME] COMMAND (see cog config --help)\n"
           "REAL OpenRouter is the default. Supply --model ID or COG_MODEL.\n"
           "Credentials default to env:OPENROUTER_API_KEY; keys are never arguments.\n"
           "  -p, --prompt TEXT       Run one prompt\n"

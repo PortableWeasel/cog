@@ -113,3 +113,12 @@ contracts. The tree, instruction reader, and runtime lifecycle use existing APIs
 | A runtime applies a settings revision with a missing prompt file or credential, or an incompatible model/template. | Preparation fails before a provider send. The previous active generation and instruction binding remain usable. |
 | A valid revision changes model and prompt during a streaming turn. | The turn finishes on the old pair. `cog_runtime_reload` publishes the matching provider and snapshot together at safe idle. A future turn uses the new pair. Resume restores the durable instruction binding even if the prompt file has changed. |
 | A resumed session's committed profile now selects a different model/template, or a legacy session is opened with instructions enabled. | A mismatched pinned resume fails before send. A compatible profile restores the recorded context. Legacy history gains an initial context only through explicit adoption and its existing safety checks. |
+
+### Noninteractive settings editor
+
+Invoke `cog config set providers.lab.base-url https://lab.example/v1` before
+configuring a model. In a fresh process, `list providers` includes lab and
+`list providers.lab` includes unset fields. A misspelled field fails without
+creating an instance. Commit checks required fields and cross-record references.
+Repair the same draft, commit, and read the result as a different editor. A
+concurrent draft based on the previous revision can still be inspected or reverted.

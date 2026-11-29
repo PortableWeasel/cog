@@ -1,6 +1,8 @@
 /** @file main.c @brief Linux CLI host: explicit transport and signal lifecycle. */
 #define _GNU_SOURCE
 #include "app_internal.h"
+#include "settings_command.h"
+#include <string.h>
 #include "host_output.h"
 #include "host_options.h"
 #include <errno.h>
@@ -116,6 +118,7 @@ static const host_role_run_fn host_roles[] = {
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && strcmp(argv[1], "config") == 0) return cog_cli_settings_command(argc - 2, argv + 2);
     cog_cli_options_t options;
     cog_cli_host_options_t host_options = {0};
     int status = 0, signal_fd = -1;

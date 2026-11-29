@@ -158,3 +158,42 @@ or net borrow/bind in metadata modes, durable defaults/disabled rejection,
 malformed present metadata settings, location failures and unchanged normal REAL
 credential requirements. No new test target, live request, public header, app
 source or CMake change is needed for these assertions.
+
+## Offline settings commands
+
+Run `cog config` for help. The installed `cog` and `cog-cli` entry points
+accept the same arguments. The following commands can run before credentials,
+a model or a conversation exist.
+
+```sh
+cog config set providers.lab.base-url https://inference.example/v1
+cog config list providers
+cog config list providers.lab
+cog config set apis.chat.contract openrouter.chat-completions
+cog config set apis.chat.revision 1
+cog config list providers.lab.api
+cog config set providers.lab.api chat
+cog config changes
+cog config commit
+cog config get providers.lab.base-url
+```
+
+`get` reads one candidate value. `show [PATH]` prints candidate leaves.
+`list [PATH]` enumerates schema fields or staged instance names, and a
+reference field such as `providers.lab.api` lists its target names.
+`delete PATH` stages removal of a leaf or subtree. `revert` drops the
+editor's draft. Unknown fields fail at set time. Commit reports the field
+that failed a required-field, reference, or supported-value check.
+
+The default directory is `$XDG_CONFIG_HOME/cog`, falling back to
+`$HOME/.config/cog`. Use `cog config --dir PATH --editor NAME COMMAND`
+to choose a directory and an independent draft. Invocations share editor
+`default` unless named. The committed file is `settings.conf`; its revision
+header and dotted assignments are written together. The settings editor and
+the legacy runtime `--config` input have distinct file schemas. Saving a
+revision is an offline operation; runtime profile selection is tracked separately.
+
+For a provider with a model catalog, `profiles.<name>.model` selects a local
+alias from `providers.<provider>.models`; each alias stores its exact service
+ID in `id`. Profiles on connections without a catalog retain the exact model-ID
+form. `list profiles.<name>.model` enumerates the selected provider's aliases.

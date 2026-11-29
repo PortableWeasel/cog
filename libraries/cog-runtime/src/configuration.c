@@ -5,7 +5,7 @@
 #include <cog/workspace.h>
 #include <limits.h>
 #include "options_internal.h"
-#include <arpa/inet.h>
+#include <cog/settings.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <fcntl.h>
@@ -187,83 +187,6 @@ static bool token(const char *s)
             return false;
     return true;
 }
-static bool hostname_valid(const char *host, const char *end)
-{
-    const char *p = host;
-    if (p == end)
-        return false;
-    while (p < end) {
-        const char *label = p;
-        while (p < end && *p != '.') {
-            if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-                  (*p >= '0' && *p <= '9') || *p == '-'))
-                return false;
-            ++p;
-        }
-        if (p == label || *label == '-' || p[-1] == '-')
-            return false;
-        if (p < end)
-            ++p; /* A trailing dot is a valid absolute hostname. */
-    }
-    return true;
-}
-static bool port_valid(const char *port, const char *end)
-{
-    uint32_t n = 0U;
-    if (port == end)
-        return false;
-    while (port < end) {
-        uint32_t digit;
-        if (*port < '0' || *port > '9')
-            return false;
-        digit = (uint32_t)(*port - '0');
-        if (n > (65535U - digit) / 10U)
-            return false;
-        n = n * 10U + digit;
-        ++port;
-    }
-    return n != 0U;
-}
-static bool https_url(const char *s)
-{
-    const char *host, *end, *port = NULL;
-    if (s == NULL || strncmp(s, "https://", 8U) != 0 || !token(s))
-        return false;
-    host = s + 8;
-    end = strchr(host, '/');
-    if (end == NULL)
-        end = host + strlen(host);
-    if (host == end || strchr(host, '?') != NULL || strchr(host, '#') != NULL ||
-        strchr(host, '\\') != NULL)
-        return false;
-    if (*host == '[') {
-        const char *close = memchr(host, ']', (size_t)(end - host));
-        char literal[INET6_ADDRSTRLEN];
-        unsigned char address[16];
-        size_t length;
-        if (close == NULL)
-            return false;
-        length = (size_t)(close - host) - 1U;
-        if (length == 0U || length >= sizeof(literal))
-            return false;
-        memcpy(literal, host + 1, length);
-        literal[length] = '\0';
-        if (inet_pton(AF_INET6, literal, address) != 1)
-            return false;
-        if (close + 1 != end) {
-            if (close[1] != ':')
-                return false;
-            port = close + 2;
-        }
-    } else {
-        const char *colon = memchr(host, ':', (size_t)(end - host));
-        if (!hostname_valid(host, colon != NULL ? colon : end))
-            return false;
-        if (colon != NULL)
-            port = colon + 1;
-    }
-    return port == NULL || port_valid(port, end);
-}
 static bool metadata_action(cog_cli_session_action_t action)
 {
     return action == COG_CLI_SESSION_LIST || action == COG_CLI_SESSION_RECOVER;
@@ -334,7 +257,7 @@ static cog_result_t validate(cog_cli_configuration_t *c)
         if (o->endpoint_name != NULL &&
             (!token(o->endpoint_name) || !cog_cli_utf8_valid(o->endpoint_name)))
             return COG_ERROR_INVALID_ARG;
-        if (o->base_url != NULL && !https_url(o->base_url))
+        if (o->base_url != NULL && !cog_settings_base_url_valid(o->base_url))
             return COG_ERROR_INVALID_ARG;
         if (o->credential_ref != NULL && strncmp(o->credential_ref, "env:", 4U) == 0 &&
             !environment_name_valid(o->credential_ref + 4))
@@ -352,7 +275,7 @@ static cog_result_t validate(cog_cli_configuration_t *c)
                 return COG_ERROR_NOT_FOUND;
             if (strcmp(o->endpoint_name, "openrouter") != 0)
                 return COG_ERROR_NOT_FOUND;
-            if (!https_url(o->base_url))
+            if (!cog_settings_base_url_valid(o->base_url))
                 return COG_ERROR_INVALID_ARG;
         }
         if (!token(o->model_id) || !cog_cli_utf8_valid(o->model_id) ||
@@ -643,7 +566,7 @@ cog_result_t cog_cli_configuration_reload_new(
         goto fail;
     if (!token(c->options.model_id) || !cog_cli_utf8_valid(c->options.model_id) ||
         (c->options.backend == COG_CLI_BACKEND_REAL &&
-         !https_url(c->options.base_url)) ||
+         !cog_settings_base_url_valid(c->options.base_url)) ||
         (replacement->credential_ref != NULL && *c->options.credential_ref == '\0')) {
         rc = COG_ERROR_INVALID_ARG;
         goto fail;
@@ -973,7 +896,7 @@ static cog_result_t bootstrap_valid(const bootstrap_view_t *v)
         if (!cog_cli_utf8_valid(text)) return COG_ERROR_PROTOCOL;
         if ((i == B_MODEL || i == B_ENDPOINT) && !token(text)) return COG_ERROR_PROTOCOL;
         if (i == B_ENDPOINT && strcmp(text, "openrouter") != 0) unsupported_endpoint = true;
-        if (i == B_URL && !https_url(text)) return COG_ERROR_PROTOCOL;
+        if (i == B_URL && !cog_settings_base_url_valid(text)) return COG_ERROR_PROTOCOL;
         if (i == B_REFERENCE && strncmp(text, "env:", 4U) == 0 &&
             !environment_name_valid(text + 4)) return COG_ERROR_PROTOCOL;
         if ((i == B_WORKSPACE && len != 0U) || i == B_STORE)
