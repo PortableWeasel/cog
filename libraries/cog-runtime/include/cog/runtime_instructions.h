@@ -5,10 +5,39 @@
  */
 #ifndef COG_RUNTIME_INSTRUCTIONS_H
 #define COG_RUNTIME_INSTRUCTIONS_H
+#include <cog/instructions.h>
 #include <cog/tool.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
+/** @brief Explicit instruction sources selected from committed settings.
+ * Files are relative to the same absolute settings directory. A selected
+ * agent file must declare the name in cog_instruction_selection_t.agent_name.
+ */
+typedef struct cog_runtime_settings_sources {
+    const char *directory;
+    const char *system_prompt_file;
+    const char *agent_file;
+    uint64_t catalog_generation;
+    cog_instruction_source_limits_t reader_limits;
+} cog_runtime_settings_sources_t;
+
+/** @brief Prepare an owned startup or replacement snapshot from saved sources.
+ * @param[out] out NULL on failure. Free a successful result with
+ * cog_instruction_snapshot_free after the runtime has copied it.
+ * @param sources Explicit settings directory, paths, identity and read bounds.
+ * @param limits Catalog and snapshot bounds.
+ * @param selection Host-selected model, template, snapshot ID and tool policy.
+ * The prompt becomes a HOST fragment and the agent uses the named-role
+ * catalog rules. Paths are opened under the bounded no-follow reader.
+ * Inputs are borrowed for the call, except for retained static tool descriptors.
+ * This preparation reads no credentials and changes no running session.
+ * For a pinned resume, let the runtime restore the checkpoint instead.
+ */
+cog_result_t cog_runtime_settings_snapshot_new(cog_instruction_snapshot_t **out,
+    const cog_runtime_settings_sources_t *sources,
+    const cog_instruction_limits_t *limits, const cog_instruction_selection_t *selection);
+
 /** @brief activate_skill, exact literal schema:
  * {"type":"object","properties":{"name":{"type":"string"}},
  * "required":["name"],"additionalProperties":false}

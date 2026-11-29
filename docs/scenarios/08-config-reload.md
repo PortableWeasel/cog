@@ -141,8 +141,12 @@ the same header. It selects the agent's source and provider profile in one
 read. An explicit profile takes precedence over the first preferred profile,
 and a role with no preferences uses `profiles.selected`. Resolution succeeds
 without reading the instruction or granting a tool. Runtime construction must
-then parse the agent, intersect its tool names with host policy, and bind the
-resulting snapshot before sending a request.
+then call [`cog_runtime_settings_snapshot_new`](../../libraries/cog-runtime/include/cog/runtime_instructions.h)
+to load the selected sources, parse the agent, and restrict its tools under host
+policy. The frontend passes that snapshot to new-session construction or
+paired reload before sending a request. Missing or unsafe sources fail during
+preparation. Compatible pinned resume restores the checkpoint without using
+that source reader.
 
 A standalone chat can resume the same instruction-free durable session using a
 different saved profile. Rebuild the wire request from complete core messages,

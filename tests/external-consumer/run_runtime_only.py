@@ -52,6 +52,14 @@ with tempfile.TemporaryDirectory(prefix="runtime-installed-", dir=build) as temp
     run(["cmake", "--build", consumer, "--parallel", "2"], root, env)
     settings = root / "settings"
     settings.mkdir()
+    (settings / "prompts").mkdir()
+    (settings / "prompts" / "operator.md").write_text("Operator policy.\n")
+    (settings / "prompts" / "link.md").symlink_to("operator.md")
+    (settings / "agents").mkdir()
+    (settings / "agents" / "reviewer.md").write_text(
+        "---\ncog-agent: 1\nname: reviewer\ndescription: Review\n"
+        "tools: read_file\n---\nReview the input.\n"
+    )
     (settings / "settings.conf").write_text(
         "# revision 5\n"
         "apis.local.contract = openai.chat-completions\n"

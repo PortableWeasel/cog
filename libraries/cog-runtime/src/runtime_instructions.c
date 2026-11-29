@@ -8,6 +8,82 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static cog_result_t read_settings_source(cog_instruction_source_reader_t *reader,
+    cog_instruction_kind_t kind, const char *path, cog_instruction_source_t *source)
+{
+  const cog_instruction_source_request_t request = {
+      COG_INSTRUCTION_SOURCE_READ, "settings", path, false};
+  cog_result_t rc = cog_instruction_source_begin(reader, &request);
+  bool done = false;
+  while (rc == COG_OK && !done)
+    rc = cog_instruction_source_poll(reader, &done);
+  const cog_instruction_source_item_t *items = NULL;
+  size_t count = 0U;
+  if (rc == COG_OK) rc = cog_instruction_source_view(reader, &items, &count);
+  if (rc != COG_OK) return rc;
+  if (count != 1U || !items[0].content_loaded) return COG_ERROR_PROTOCOL;
+  *source = (cog_instruction_source_t){.kind = kind, .root_id = request.root_id,
+      .path = path, .scope = "", .text = items[0].text, .text_bytes = items[0].text_bytes};
+  return COG_OK;
+}
+
+cog_result_t cog_runtime_settings_snapshot_new(cog_instruction_snapshot_t **out,
+    const cog_runtime_settings_sources_t *sources,
+    const cog_instruction_limits_t *limits, const cog_instruction_selection_t *selection)
+{
+  if (!out) return COG_ERROR_NULL_PTR;
+  *out = NULL;
+  if (!sources || !limits || !selection || !sources->directory) return COG_ERROR_NULL_PTR;
+  if ((!sources->system_prompt_file && !sources->agent_file) ||
+      ((sources->agent_file == NULL) != (selection->agent_name == NULL)) ||
+      sources->catalog_generation == 0U)
+    return COG_ERROR_INVALID_ARG;
+
+  const cog_instruction_source_root_t root = {"settings", sources->directory};
+  cog_instruction_source_config_t config = {&root, 1U, sources->reader_limits};
+  if (config.limits.max_file_bytes > limits->max_source_bytes)
+    config.limits.max_file_bytes = limits->max_source_bytes;
+  if (config.limits.max_total_bytes > limits->max_total_bytes)
+    config.limits.max_total_bytes = limits->max_total_bytes;
+  cog_instruction_source_reader_t *reader = NULL;
+  cog_instruction_source_t inputs[2];
+  size_t count = 0U;
+  char *prompt = NULL;
+  cog_result_t rc = cog_instruction_source_reader_new(&reader, &config, NULL);
+  if (rc == COG_OK && sources->system_prompt_file)
+    rc = read_settings_source(reader, COG_INSTRUCTION_HOST, sources->system_prompt_file,
+        &inputs[count++]);
+  if (rc == COG_OK && sources->agent_file) {
+    if (count) {
+      size_t size = inputs[0].text_bytes + 1U;
+      prompt = malloc(size);
+      if (!prompt) rc = COG_ERROR_NOMEM;
+      else {
+        memcpy(prompt, inputs[0].text, size);
+        inputs[0].text = prompt;
+      }
+    }
+    if (rc == COG_OK)
+      rc = read_settings_source(reader, COG_INSTRUCTION_AGENT, sources->agent_file,
+          &inputs[count++]);
+  }
+  cog_instruction_catalog_t *catalog = NULL;
+  if (rc == COG_OK)
+    rc = cog_instruction_catalog_new(&catalog, limits, sources->catalog_generation, inputs, count, NULL);
+  if (rc == COG_OK)
+    rc = cog_instruction_snapshot_new(out, catalog, limits, selection, NULL, 0U, NULL);
+  cog_instruction_catalog_free(catalog);
+  free(prompt);
+  cog_result_t closed = cog_instruction_source_reader_free(reader);
+  if (rc == COG_OK && closed != COG_OK) {
+    cog_instruction_snapshot_free(*out);
+    *out = NULL;
+    rc = closed;
+  }
+  return rc;
+}
+
 /* Children borrow the coordinator's already-open roots; only the lease holder
  * may access reader state or its borrowed completed view. */
 static cog_runtime_t *source_owner(cog_runtime_t *r) {

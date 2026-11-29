@@ -1,7 +1,9 @@
 /* Installed runtime-only consumer: no CLI or private Cog headers. */
 #include <cog/runtime.h>
+#include <cog/runtime_instructions.h>
 #include <cog/provider_vtable.h>
 #include <cog/settings.h>
+#include <cog/workspace.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -120,6 +122,41 @@ static cog_result_t external_error(const cog_provider_t *base, cog_provider_erro
 static const cog_provider_vtable_t provider_ops = {external_connect, external_disconnect,
     external_send, external_receive, external_poll, external_cancel, external_next, external_error, external_preflight};
 
+static void check_settings_snapshot(const char *directory, const cog_settings_agent_t *agent)
+{
+    cog_runtime_settings_sources_t sources = {.directory = directory,
+        .system_prompt_file = agent->profile.system_prompt_file,
+        .agent_file = agent->instructions_file, .catalog_generation = 5U,
+        .reader_limits = {1U, 256U, 4096U, 8192U, 1U, 8U, 16U, 1024U}};
+    const cog_instruction_limits_t limits = {4U, 4U, 256U, 4096U, 1024U,
+        32768U, 8U, 8U, 4U, 4U};
+    cog_prompt_tool_binding_t tools[] = {
+        {.descriptor = &cog_workspace_tools.tools[0], .policy = COG_PROMPT_TOOL_ALLOW},
+        {.descriptor = &cog_workspace_tools.tools[2], .policy = COG_PROMPT_TOOL_ALLOW}
+    };
+    const cog_instruction_selection_t selection = {.snapshot_id = 1U,
+        .workspace_root_id = "workspace", .scope = "", .agent_name = "reviewer",
+        .model_id = agent->profile.model, .template_id = "chat", .template_revision = 1U,
+        .max_context_bytes = 8192U, .max_output_tokens = 100U, .max_tool_rounds = 4U,
+        .bindings = tools, .binding_count = sizeof(tools) / sizeof(tools[0])};
+    cog_instruction_snapshot_t *snapshot = NULL;
+    CHECK(cog_runtime_settings_snapshot_new(&snapshot, &sources, &limits, &selection) == COG_OK);
+    cog_instruction_manifest_t manifest;
+    CHECK(cog_instruction_snapshot_view(snapshot, &manifest) == COG_OK);
+    CHECK(manifest.catalog_generation == 5U && strcmp(manifest.agent_name, "reviewer") == 0);
+    CHECK(manifest.source_count == 2U && manifest.fragment_count == 3U);
+    CHECK(strcmp(manifest.fragments[0].text, "Operator policy.\n") == 0);
+    CHECK(strcmp(manifest.fragments[1].text, "Review the input.\n") == 0);
+    CHECK(manifest.tool_count == 1U && strcmp(manifest.tools[0].name, "read_file") == 0);
+    cog_instruction_snapshot_free(snapshot);
+    tools[0].policy = COG_PROMPT_TOOL_DENY;
+    CHECK(cog_runtime_settings_snapshot_new(&snapshot, &sources, &limits, &selection) == COG_ERROR_DENIED);
+    CHECK(snapshot == NULL);
+    sources.system_prompt_file = "prompts/link.md";
+    CHECK(cog_runtime_settings_snapshot_new(&snapshot, &sources, &limits, &selection) == COG_ERROR_DENIED);
+    CHECK(snapshot == NULL);
+}
+
 static void check_settings(const char *directory)
 {
     cog_settings_profile_t profile = {0};
@@ -141,6 +178,7 @@ static void check_settings(const char *directory)
     CHECK(cog_settings_resolve_agent(directory, "reviewer", "future", NULL, &agent) == COG_ERROR_UNSUPPORTED);
     CHECK(strcmp(agent.profile.model, "operator/v1") == 0);
     CHECK(cog_settings_resolve_agent(directory, "missing", NULL, NULL, &agent) == COG_ERROR_NOT_FOUND);
+    check_settings_snapshot(directory, &agent);
 }
 
 int main(int argc, char **argv) {

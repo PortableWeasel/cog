@@ -835,9 +835,10 @@ override, and agent instruction sources and ordered, space-separated profile
 names. The installed settings API resolves a committed profile or an agent and
 its profile from a single file read. The selection carries the adapter ID,
 connection, model and offering overrides along with any relative instruction
-paths. The CLI uses the same profile resolver. Runtime startup loads the
-selected instruction sources separately, against the host's bounds and tool
-policy.
+paths. The CLI uses the same profile resolver. A runtime host can prepare a
+snapshot with the bounded settings source reader. The reader loads the prompt
+as host instructions and parses the selected agent under the host's model,
+tool policy and limits. Compatible pinned resume restores the saved snapshot.
 The noninteractive commands are documented in the
 [CLI configuration reference](../applications/cog-cli/CONFIGURATION.md#offline-settings-commands).
 
