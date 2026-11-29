@@ -359,6 +359,25 @@ termination. The same-session terminal can accept more prompts while the
 job runs. Single-prompt exit, interactive EOF, and `/quit` drain the
 owned job before releasing the session.
 
+To control jobs in a headless session, give the server the same job settings
+and attach with `--job-control`.
+
+```sh
+cog --headless --socket /path/to/cog.sock --store /path/to/store \
+    --workspace /path/to/project --model MODEL --job-timeout-ms 30000
+cog --attach --socket /path/to/cog.sock --job-control
+```
+
+The attached controller uses the same `/job-status` and `/job-cancel`
+commands. For an ASK launch, run `/job-approval NONCE` to read the exact
+arguments, then use `/allow NONCE` or `/deny NONCE`. The argument display
+does not grant approval. A disconnected controller can reconnect during its
+lease grace period. If the lease is retired, the client reports uncertainty
+for pending changes and accepts fresh commands after rediscovery.
+Attached EOF and `/quit` detach the client while the headless server continues
+supervising the job. Use `/shutdown` to drain the server. Ordinary attach and
+watch connections use the shared conversation view.
+
 Run `cog --recover ID --fenced` after fencing prior writers and helpers.
 `/jobs` lists the durable job records. Use
 `/job-reconcile TOKEN OUTCOME EVIDENCE` to record a verified `succeeded`,

@@ -530,6 +530,12 @@ add_test(NAME cli-headless-native-handoff COMMAND ${Python3_EXECUTABLE}
     $<TARGET_FILE:test_headless_native> $<TARGET_FILE:cog-cli> ${CMAKE_BINARY_DIR} handoff)
 set_tests_properties(cli-headless-native-handoff PROPERTIES TIMEOUT 145)
 
+add_test(NAME scenario-R11-native-handoff COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/run_headless_native.py
+    $<TARGET_FILE:test_headless_native> $<TARGET_FILE:cog-cli> ${CMAKE_BINARY_DIR} handoff-jobs)
+set_tests_properties(scenario-R11-native-handoff PROPERTIES TIMEOUT 90 LABELS "scenario;native"
+    RESOURCE_LOCK cog-native-scenarios)
+
 add_test(NAME cli-headless-native-cancel COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/run_headless_native.py
     $<TARGET_FILE:test_headless_native> $<TARGET_FILE:cog-cli> ${CMAKE_BINARY_DIR} cancel)
@@ -630,6 +636,10 @@ add_test(NAME cli-chat-completions-history COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/run_chat_completions.py ${PROJECT_BINARY_DIR})
 set_tests_properties(cli-chat-completions-history PROPERTIES TIMEOUT 90 LABELS "scenario"
     RESOURCE_LOCK cog-native-scenarios)
+
+add_test(NAME scenario-R11-detached-jobs COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/run_job_controller.py ${PROJECT_BINARY_DIR})
+set_tests_properties(scenario-R11-detached-jobs PROPERTIES TIMEOUT 90 LABELS "scenario;installed")
 
 if(TARGET test_job_recovery)
     add_test(NAME cli-installed-job-recovery COMMAND ${Python3_EXECUTABLE}

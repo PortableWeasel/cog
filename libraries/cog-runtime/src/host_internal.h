@@ -112,6 +112,7 @@ typedef struct cli_secret_exchange {
  */
 typedef struct cli_host_reservations {
     size_t executors, clients, children, workers, command_records;
+    size_t ordinary_command_records, job_reply_bytes;
     size_t display_items, display_bytes, projection_bytes;
     size_t lane_frame_bytes[CLI_HOST_LANES];
     size_t streams, nonsecret_bytes, secret_bytes;
@@ -133,15 +134,22 @@ typedef struct cli_client_hello_record {
     uint64_t ack_wire, ack_result_wire, retired_through;
     cli_host_bytes_t original, reply, ack_reply;
 } cli_client_hello_record_t;
+/** Exact proposal underlying one authorized approval-detail reply. */
+typedef struct cli_job_proposal {
+    uint64_t nonce, serial, assistant, generation, deadline, binding;
+    uint16_t ordinal;
+    cog_store_owner_t owner;
+} cli_job_proposal_t;
 /** UI identity stays separate from actual link proof; no pointer into a core
  * event survives its handler. A reconnect binds only an existing unexpired lease.
  */
 typedef struct cli_client_record {
-    bool used, connected, controller, awaiting_resync;
+    bool used, connected, controller, awaiting_resync, job_control, job_lease_retired;
     cog_peer_id_t peer;
     cog_ipc_peer_info_t proof;
     uint64_t logical_lease, controller_until_ms, receipts_until_ms;
     cli_client_hello_record_t hello; /**< Independent discovery/reconnect receipt. */
+    cli_job_proposal_t acknowledged_job_detail;
     uint64_t rendered_generation, rendered_sequence, queued_sequence, gap_last;
     cli_host_bytes_t send, resync;
 } cli_client_record_t;
@@ -156,6 +164,11 @@ typedef struct cli_command_record {
     uint64_t observed_generation, observed_sequence, nonce;
     cog_store_owner_t owner;
     cog_result_t result;
+    cog_cli_job_request_t job; /**< Opcode zero identifies an ordinary command. */
+    cli_job_proposal_t job_proposal;
+    uint64_t job_binding, job_receipt_node;
+    cog_peer_id_t reply_peer; /**< Last authorized link that copied the immutable reply. */
+    bool job_reply_pending;
     cli_host_bytes_t original, decoded_storage, reply;
 } cli_command_record_t;
 /** Independent COMMAND/CANCEL operation, never aliases client receipt bytes.

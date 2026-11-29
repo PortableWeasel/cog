@@ -1,5 +1,5 @@
 /** @file job_control.h
- * @brief Draft private CGL1 extension for the primary root controller.
+ * @brief Private CGL1 extension for the primary root controller.
  *
  * HELLO v2 requests the job profile using the existing 18-byte body with
  * version=2 and role=controller. On a job-capable primary, the ordinary
@@ -30,6 +30,17 @@ typedef enum cog_cli_job_opcode {
 
 #define COG_CLI_JOB_REQUEST_BYTES 25U
 #define COG_CLI_JOB_REPLY_PREFIX_BYTES 13U
+#define COG_CLI_JOB_MAX_OUTPUT_BYTES 65536U
+#define COG_CLI_JOB_STATUS_OVERHEAD 256U
+#define COG_CLI_JOB_ESCAPE_BYTES 6U
+#define COG_CLI_UI_HELLO_LEGACY 1U
+#define COG_CLI_UI_HELLO_JOBS 2U
+
+/** A correlated 21-byte result with this state, DENIED, and zero lease and
+ * agent fields retires a v2 lease without a receipt ACK. The reply names the
+ * rejected HELLO, request, or ACK wire. Discard the old lease and any pending
+ * input; a fresh HELLO may admit fresh input. No private payload is carried. */
+#define COG_CLI_JOB_LEASE_RETIRED 3U
 
 /** @brief Parse the complete job token. Preserve *id on malformed input. */
 cog_result_t cli_job_token_parse(const char *token, cog_tool_job_id_t *id);

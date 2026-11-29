@@ -123,7 +123,8 @@ static cog_result_t handoff_local_quiet(const cog_cli_app_t *app)
         app->headless->authority != CLI_AUTH_NORMAL || app->headless->drive != CLI_DRIVE_BEGUN ||
         app->shutdown || app->guard == NULL)
         return COG_ERROR_INVALID_STATE;
-    if (app->active || app->provider_active || app->execution != NULL || app->delta_ready ||
+    if ((app->runtime_owner && app->runtime_owner->background_id) ||
+        app->active || app->provider_active || app->execution != NULL || app->delta_ready ||
         app->event_queued || app->assistant_pending || app->terminal_result_pending ||
         app->resuming_policy || app->recovery || app->future_configuration != NULL ||
         app->retiring_configuration != NULL || app->reload_notice_pending || app->reload_notice_queued ||
@@ -384,8 +385,11 @@ static cog_result_t handoff_prepare(cog_cli_handoff_t *h)
         .configuration_generation = s->configuration_generation, .reload_attempts_used = h->reload_attempts_used,
         .expected = h->expected, .next = h->next, .checkpoint = h->checkpoint, .observer = s->observer};
     s->pending_profile = NULL;
-    cog_result_t rc = cog_cli_execution_new(&s->app, &admission);
+    const cog_cli_options_t *options = cog_cli_configuration_options(admission.configuration);
+    cog_result_t rc = options && options->background_job_timeout_ms ?
+        cli_runtime_job_primary_new(&s->app, &admission) : cog_cli_execution_new(&s->app, &admission);
     if (rc != COG_OK) return rc;
+    s->app->headless->shared_job_projection = true;
     cog_cli_delegation_context_t *context;
     rc = cog_cli_delegation_context_new(&context, s->app, h->runtime, NULL, 0U, 0U,
         h->runtime->bounds.mailbox_entries, h->runtime->bounds.mailbox_bytes);
@@ -420,7 +424,7 @@ static cog_result_t handoff_local_dispose(cli_executor_slot_t *s)
             if (!info.done) return COG_ERROR_AGAIN;
             s->primary = handoff_first(s->primary, cog_cli_execution_end(s->app));
         }
-        cog_result_t rc = cog_cli_execution_close(&s->app, COG_OK);
+        cog_result_t rc = cli_runtime_app_close(&s->app, COG_OK);
         if (s->app != NULL) return rc;
         s->primary = handoff_first(s->primary, rc);
     }

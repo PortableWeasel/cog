@@ -91,6 +91,11 @@ cog_result_t cli_runtime_json_field(const char *json, size_t bytes, const char *
 cog_result_t cli_runtime_job_view_reserve(cog_runtime_t *runtime);
 cog_result_t cli_runtime_job_view_copy(cog_runtime_t *runtime);
 cog_result_t cli_runtime_job_service(cog_runtime_t *runtime, uint64_t *deadline);
+/** Construct the coordinator-owned job primary, consuming admission configuration.
+ * Uses the slot's attached transport and the ordinary application workspace.
+ * On a staged return to the local slot, restore the original job records. */
+cog_result_t cli_runtime_job_primary_new(cog_cli_app_t **out,
+    cog_cli_execution_admission_t *admission);
 const cog_tool_table_t *cli_runtime_job_table(const cog_tool_t *tool);
 bool cli_runtime_tool_disabled(const cog_runtime_t *runtime, const cog_tool_t *tool);
 cog_result_t cli_runtime_tools_json(cog_cli_app_t *app,
