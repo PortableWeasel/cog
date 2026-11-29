@@ -242,6 +242,9 @@ typedef struct cog_runtime_config {
     bool stream_tool_output;
     /** Reserve storage for host changes to tool availability on a local runtime. */
     bool mutable_tool_availability;
+    /** Directory of session-relative tool arguments under workspace_root_id.
+     * NULL or empty means the instruction reader root. Copied at construction. */
+    const char *tool_scope_base;
 } cog_runtime_config_t;
 /** @brief Slice status, returned even after valid-call driver error. Continue
  * stepping to drain, preserve first failure. done does not imply effect undo. */

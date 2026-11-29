@@ -430,6 +430,10 @@ cog_result_t cli_runtime_new_admitted(cog_runtime_t **out,
            config->tools.binding_count * sizeof(*r->bindings));
     r->config.tools.bindings = r->bindings;
   }
+  if (config->tool_scope_base != NULL && (config->workspace_root_id == NULL || !cli_relative_path_valid(config->tool_scope_base))) {
+    rc = COG_ERROR_INVALID_ARG;
+    goto fail;
+  }
   if (config->scope_count != 0U || config->workspace_root_id != NULL) {
     if (config->scope_count != 0U && config->scopes == NULL) {
       rc = COG_ERROR_NULL_PTR;
@@ -439,6 +443,11 @@ cog_result_t cli_runtime_new_admitted(cog_runtime_t **out,
                        ? 0U
                        : strlen(config->workspace_root_id) + 1U;
     if (total > config->limits.max_instruction_bytes) { rc = COG_ERROR_LIMIT; goto fail; }
+    if (config->tool_scope_base != NULL) {
+      size_t n = strlen(config->tool_scope_base) + 1U;
+      if (n > config->limits.max_instruction_bytes - total) { rc = COG_ERROR_LIMIT; goto fail; }
+      total += n;
+    }
     for (size_t i = 0U; i < config->scope_count; i++) {
       const char *strings[2] = {config->scopes[i].path_key,
                                 config->scopes[i].default_scope};
@@ -471,6 +480,12 @@ cog_result_t cli_runtime_new_admitted(cog_runtime_t **out,
       memcpy(r->scope_strings, config->workspace_root_id, n);
       r->config.workspace_root_id = r->scope_strings;
       at = n;
+    }
+    if (config->tool_scope_base != NULL) {
+      size_t n = strlen(config->tool_scope_base) + 1U;
+      memcpy(r->scope_strings + at, config->tool_scope_base, n);
+      r->config.tool_scope_base = r->scope_strings + at;
+      at += n;
     }
     for (size_t i = 0U; i < config->scope_count; i++) {
       r->scope_bindings[i] = config->scopes[i];

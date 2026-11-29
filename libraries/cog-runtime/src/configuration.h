@@ -180,6 +180,9 @@ const cog_cli_instruction_capsule_t *cli_configuration_instruction_capsule(
     const cog_cli_configuration_t *configuration);
 /** Typed immutable generation, zero only for NULL configuration. */
 uint64_t cli_configuration_generation(const cog_cli_configuration_t *configuration);
+/** Valid normalized UTF-8 path relative to a source root, including empty. */
+bool cli_relative_path_valid(const char *path);
+
 /** Copy the immutable directory from the authenticated worker probe checkpoint.
  * Borrowed only for this call. A legacy checkpoint supplies NULL. */
 cog_result_t cli_configuration_probe_directory(cog_cli_configuration_t *configuration,

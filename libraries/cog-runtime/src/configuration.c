@@ -489,6 +489,7 @@ static cog_result_t copy_option_strings(cog_cli_configuration_t *c)
     OWN(session_id);
     OWN(source_session_id);
     OWN(working_directory);
+    OWN(tool_scope_base);
     OWN(config_path);
     OWN(log_path);
     OWN(socket_path);
@@ -784,6 +785,25 @@ cog_result_t cog_cli_configuration_describe(const cog_cli_configuration_t *c,
     return COG_OK;
 }
 
+bool cli_relative_path_valid(const char *path) {
+  if (path == NULL || path[0] == '/' || !cog_cli_utf8_valid(path))
+    return false;
+  const char *p = path;
+  while (*p != '\0') {
+    const char *slash = strchr(p, '/');
+    size_t n = slash == NULL ? strlen(p) : (size_t)(slash - p);
+    if (n == 0U || (n == 1U && p[0] == '.') ||
+        (n == 2U && p[0] == '.' && p[1] == '.'))
+      return false;
+    if (slash == NULL)
+      return true;
+    p = slash + 1;
+    if (*p == '\0')
+      return false;
+  }
+  return true;
+}
+
 /* Pure lexical paths: directory identity is the host's independently checked
  * precondition. Keep this separate from startup's permissive user path syntax. */
 static bool canonical_path(const char *s)
@@ -906,7 +926,7 @@ cog_result_t cog_cli_configuration_child_new(cog_cli_configuration_t **out,
 /* One borrowed view serves both wire directions. No decoder writes caller output
  * until every later field, numeric predicate and capacity has been validated. */
 enum { B_MODEL, B_ENDPOINT, B_URL, B_SECRET, B_REFERENCE, B_WORKSPACE, B_STORE,
-       B_SESSION, B_CA, B_FIELDS };
+       B_SESSION, B_CA, B_SCOPE, B_FIELDS };
 typedef struct bootstrap_view {
     const unsigned char *field[B_FIELDS];
     size_t length[B_FIELDS];
@@ -967,7 +987,8 @@ static cog_result_t bootstrap_valid(const bootstrap_view_t *v)
             continue;
         }
         if (len >= FIELD_BYTES || (i == B_SESSION && len > 127U)) return COG_ERROR_LIMIT;
-        if (len == 0U && i != B_WORKSPACE && i != B_CA) return COG_ERROR_PROTOCOL;
+        if (len == 0U && i != B_WORKSPACE && i != B_CA && i != B_SCOPE) return COG_ERROR_PROTOCOL;
+        if (len == 0U) continue;
         if (memchr(v->field[i], '\0', len) != NULL) return COG_ERROR_PROTOCOL;
         aggregate += len + 1U;
         if (aggregate > STRING_BYTES) return COG_ERROR_LIMIT;
@@ -980,6 +1001,7 @@ static cog_result_t bootstrap_valid(const bootstrap_view_t *v)
             !environment_name_valid(text + 4)) return COG_ERROR_PROTOCOL;
         if ((i == B_WORKSPACE && len != 0U) || i == B_STORE)
             if (!canonical_path(text)) return COG_ERROR_PROTOCOL;
+        if (i == B_SCOPE && !cli_relative_path_valid(text)) return COG_ERROR_PROTOCOL;
         if (i == B_SESSION) {
             cog_cli_options_t selector = {0};
             /* Probe identity is an EXISTING durable session. NEW validates
@@ -1024,7 +1046,8 @@ static cog_result_t bootstrap_read(const void *input, size_t length, bootstrap_v
     bootstrap_reader_t r;
     uint64_t number;
     if (length < 4U) return COG_ERROR_PROTOCOL;
-    if (memcmp(input, "CGB1", 4U) != 0)
+    bool scoped = memcmp(input, "CGB3", 4U) == 0;
+    if (!scoped && memcmp(input, "CGB1", 4U) != 0)
         return memcmp(input, "CGB", 3U) == 0 ? COG_ERROR_UNSUPPORTED : COG_ERROR_PROTOCOL;
     memset(v, 0, sizeof(*v)); r.p = (const unsigned char *)input + 4U; r.left = length - 4U;
 #define READ(bytes, target, type) do { if (!read_number(&r, bytes, &number)) return COG_ERROR_PROTOCOL; target = (type)number; } while (0)
@@ -1055,7 +1078,7 @@ static cog_result_t bootstrap_read(const void *input, size_t length, bootstrap_v
     READ(4U, v->transport.service_quantum, uint32_t);
 #undef READ
 #undef READ_SIZE
-    if (!read_field(&r, v, B_CA) || r.left != 0U) return COG_ERROR_PROTOCOL;
+    if (!read_field(&r, v, B_CA) || (scoped && (!read_field(&r, v, B_SCOPE) || !v->length[B_SCOPE])) || r.left != 0U) return COG_ERROR_PROTOCOL;
     return bootstrap_valid(v);
 }
 static void write_number(unsigned char **p, uint64_t number, size_t bytes)
@@ -1094,6 +1117,9 @@ cog_result_t cog_cli_configuration_bootstrap_encode(const cog_cli_configuration_
     fields[B_REFERENCE] = c->options.credential_ref; fields[B_WORKSPACE] = c->options.workspace_root;
     fields[B_STORE] = c->options.store_dir; fields[B_SESSION] = probe->session_id;
     fields[B_CA] = transport->ca_bundle;
+    fields[B_SCOPE] = c->options.tool_scope_base;
+    bool scoped = fields[B_SCOPE] != NULL && fields[B_SCOPE][0] != 0;
+    if (scoped) bytes += 4U;
     v.generation = c->generation; v.mask = c->tool_mask; v.options = c->options;
     v.probe = *probe; v.transport = *transport;
 #define DEFAULT(member, value) if (v.transport.member == 0U) v.transport.member = value
@@ -1122,7 +1148,7 @@ cog_result_t cog_cli_configuration_bootstrap_encode(const cog_cli_configuration_
     if (c->instruction_attached) {
         memcpy(p, "CGB2", 4U); p += 4U; write_number(&p, bytes, 4U);
     }
-    memcpy(p, "CGB1", 4U); p += 4;
+    memcpy(p, scoped ? "CGB3" : "CGB1", 4U); p += 4;
 #define WRITE(member, width) write_number(&p, (uint64_t)(member), width)
     WRITE(v.generation, 8U); WRITE(v.options.tool_policy, 1U); WRITE(v.mask, 1U);
     WRITE(v.options.max_output_tokens, 4U); WRITE(v.options.max_tool_rounds, 4U);
@@ -1137,6 +1163,7 @@ cog_result_t cog_cli_configuration_bootstrap_encode(const cog_cli_configuration_
     WRITE(v.transport.chunks_per_request, 4U); WRITE(v.transport.service_quantum, 4U);
 #undef WRITE
     write_field(&p, &v, B_CA);
+    if (scoped) write_field(&p, &v, B_SCOPE);
     if (c->instruction_attached) {
         write_number(&p, c->instructions.identity.catalog_generation, 8U);
         write_number(&p, c->instructions.identity.snapshot_id, 8U);
@@ -1207,6 +1234,11 @@ cog_result_t cog_cli_configuration_bootstrap_new(cog_cli_configuration_t **out,
     }
     memcpy(v.probe.session_id, v.field[B_SESSION], v.length[B_SESSION]);
     v.probe.session_id[v.length[B_SESSION]] = '\0';
+    if (v.length[B_SCOPE]) {
+        memcpy(c->strings + c->used, v.field[B_SCOPE], v.length[B_SCOPE]);
+        c->options.tool_scope_base = c->strings + c->used;
+        c->used += v.length[B_SCOPE] + 1U;
+    }
     if (wrapped) {
         rc = cli_configuration_instruction_attach(c, &capsule);
         if (rc != COG_OK) { cog_cli_configuration_free(c); return rc; }
@@ -1257,6 +1289,7 @@ cog_result_t cli_configuration_runtime_new(cog_cli_configuration_t **out,const c
  o->source_session_id=config->mode==COG_RUNTIME_NEW ? NULL : config->session_id;
  o->previous_processes_fenced=config->previous_processes_fenced;
  o->store_dir=config->store.base_dir;
+ o->tool_scope_base=config->tool_scope_base;
  o->store_mode=config->store.backend==&cog_store_null_backend ? COG_CLI_STORE_DISABLED : COG_CLI_STORE_DURABLE;
  o->model_id=config->provider.model_id;
  o->endpoint_name=config->provider.endpoint==NULL ? NULL : config->provider.endpoint->name;

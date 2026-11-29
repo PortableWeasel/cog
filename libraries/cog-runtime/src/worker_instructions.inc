@@ -141,6 +141,7 @@ static cog_result_t worker_instruction_execution(cog_cli_worker_host_t *worker,
             .bindings=p.bindings,.binding_count=p.binding_count};
         config.instructions=config.mode==COG_RUNTIME_NEW ? p.snapshot : NULL;config.instruction_limits=p.limits;
         config.workspace_root_id=p.manifest.workspace_root_id;
+        config.tool_scope_base=o->tool_scope_base;
         const cog_runtime_scope_binding_t scopes[]={
             {&cog_workspace_tools.tools[0],"path",NULL,true},
             {&cog_workspace_tools.tools[1],"path","",false},

@@ -68,7 +68,7 @@ int main(int argc,char **argv) {
     cog_runtime_scope_binding_t scope={&cog_workspace_tools.tools[0],"path",NULL,true};
     char selected_directory[4096];
     CHECK(cog_workspace_resolve_directory(argv[4],"project",selected_directory,sizeof(selected_directory))==COG_OK);
-    cog_instruction_source_root_t root={"root",selected_directory};
+    cog_instruction_source_root_t root={"root",argv[4]};
     cog_instruction_source_config_t sources={&root,1,{1,4096,8192,65536,16,16,2,16}};
     cog_runtime_workers_t workers={.executable=argv[1],.socket_path=argv[6],.workspace_root=argv[4],
         .net_config=&transport,.frame_bytes=2097152,.instruction_bytes=65536,.workers=1,.children=2,
@@ -84,11 +84,11 @@ int main(int argc,char **argv) {
         .provider={.endpoint=&endpoint,.model_id=model.id,.prompt_template=&cog_openrouter_prompt_template,
             .compiler_limits={256,128,16,64,65536,262144,65536}},
         .tools={.table=&cog_workspace_tools,.bindings=bindings,.binding_count=4},
-        .workspace_root_id="root",.scopes=&scope,.scope_count=1,.sources=&sources,.workers=&workers,
+        .workspace_root_id="root",.tool_scope_base="project",.scopes=&scope,.scope_count=1,.sources=&sources,.workers=&workers,
         .instruction_limits={32,16,4096,8192,4096,262144,128,16,16,16}};
     const cog_instruction_source_t host_prompt = {COG_INSTRUCTION_HOST,"root","host.md","",NULL,0,"HOST_ROOT",9};
-    const cog_workspace_instructions_t workspace = {&sources,"agents","skills",&host_prompt,1,1};
-    cog_instruction_selection_t selection={.snapshot_id=1,.workspace_root_id="root",.scope="",
+    const cog_workspace_instructions_t workspace = {&sources,"project/agents","project/skills",&host_prompt,1,1};
+    cog_instruction_selection_t selection={.snapshot_id=1,.workspace_root_id="root",.scope="project",
         .model_id=model.id,.template_id=cog_openrouter_prompt_template.id,.template_revision=cog_openrouter_prompt_template.revision,
         .max_context_bytes=65536,.max_output_tokens=512,.max_tool_rounds=8,.bindings=bindings,.binding_count=4};
     rc=cog_workspace_instruction_snapshot_new(&snapshot,&workspace,&config.instruction_limits,&selection);CHECK(rc==COG_OK);

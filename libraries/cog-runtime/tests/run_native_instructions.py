@@ -29,6 +29,7 @@ def main():
             'tools: read_file activate_skill read_skill_resource\n---\nNAMED_CHILD_ROLE\n')
         skill_file = workspace / 'skills/check/SKILL.md'
         skill_file.write_text('---\nname: check\ndescription: Check resource\n---\nPRIVATE_SKILL_BODY\n')
+        (authority / 'AGENTS.md').write_text('WORKSPACE_STARTUP\n')
         (workspace / 'AGENTS.md').write_text('PROJECT_STARTUP\n')
         (workspace / 'nested').mkdir()
         (authority / 'nested').mkdir()
@@ -56,7 +57,7 @@ def main():
                     assert 'HOST_ROOT' in system
                     assert 'MUTATED_MUST_NOT_APPEAR' not in system
                     if 'delegate' in names:
-                        assert 'PROJECT_STARTUP' in system
+                        assert system.index('WORKSPACE_STARTUP') < system.index('PROJECT_STARTUP')
                         skill_file.write_text('MUTATED_MUST_NOT_APPEAR\n')
                         assert all(text not in system for text in ['NAMED_CHILD_ROLE', 'PRIVATE_SKILL_BODY', 'PRIVATE_RESOURCE', 'PRIVATE_SCOPE'])
                         if messages[-1]['role'] == 'tool':

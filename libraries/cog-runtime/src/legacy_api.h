@@ -259,6 +259,7 @@ typedef struct cog_cli_options {
      * directory. An absolute path must be beneath the configured workspace
      * when workspace tools are enabled. Resumes use the saved directory. */
     const char *working_directory;
+    const char *tool_scope_base; /**< Runtime-owned instruction scope prefix. */
 } cog_cli_options_t;
 
 /**
