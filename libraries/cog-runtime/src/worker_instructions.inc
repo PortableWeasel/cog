@@ -120,7 +120,7 @@ static cog_result_t worker_instruction_execution(cog_cli_worker_host_t *worker,
         config.mode=admission->kind==COG_CLI_EXECUTION_STAGED ? COG_RUNTIME_RESUME : COG_RUNTIME_NEW;
         config.instruction_mode=COG_RUNTIME_INSTRUCTIONS_PINNED;
         config.session_id=admission->session_id;
-        config.session=(cog_session_config_t){.max_nodes=CLI_NODES,
+        config.session=(cog_session_config_t){.working_directory=o->working_directory,.max_nodes=CLI_NODES,
             .max_payload_bytes=o->max_context_bytes*16U,.max_tool_calls_per_message=CLI_CALLS,
             .max_contexts=16U,.max_context_bindings=16U,
             .max_context_bytes=worker->fixed.instruction_bytes*16U};
@@ -141,6 +141,7 @@ static cog_result_t worker_instruction_execution(cog_cli_worker_host_t *worker,
             .bindings=p.bindings,.binding_count=p.binding_count};
         config.instructions=config.mode==COG_RUNTIME_NEW ? p.snapshot : NULL;config.instruction_limits=p.limits;
         config.workspace_root_id=p.manifest.workspace_root_id;
+        config.tool_scope_base=o->tool_scope_base;
         const cog_runtime_scope_binding_t scopes[]={
             {&cog_workspace_tools.tools[0],"path",NULL,true},
             {&cog_workspace_tools.tools[1],"path","",false},

@@ -116,6 +116,15 @@ cog_result_t cog_cli_sessions_open(cog_cli_app_t *app)
     bool fresh = app->opts.session_action == COG_CLI_SESSION_NEW;
     if (fresh) {
         cog_session_config_t config = session_config(app, app->opts.session_id);
+        char directory[4096];
+        const char *selected = app->runtime_resolved ? config.working_directory : app->opts.working_directory;
+        if (selected != NULL) {
+            const char *root = app->opts.workspace_root;
+            if (root == NULL) root = selected[0] == '/' ? "/" : ".";
+            cog_result_t resolved = cog_workspace_resolve_directory(root, selected, directory, sizeof(directory));
+            if (resolved != COG_OK) return resolved;
+            config.working_directory = directory;
+        }
         cog_result_t rc = cog_session_new(&app->session, &config);
         if(rc==COG_OK)rc=cli_runtime_initial_context(app);
         if (rc != COG_OK || app->opts.store_mode == COG_CLI_STORE_DISABLED) return rc;
@@ -182,7 +191,7 @@ cog_result_t cog_cli_sessions_open(cog_cli_app_t *app)
     rc = cog_store_checkpoint_load(app->store, id, checkpoint, COG_STORE_LOAD_REPLAY, &loaded, &report);
     if (rc == COG_ERROR_INDETERMINATE && recovery) {
         rc = cog_store_checkpoint_load(app->store,id,checkpoint,COG_STORE_LOAD_INSPECT,&loaded,&report);
-        if (rc == COG_OK && (report.source_version != COG_STORE_FORMAT_V4 || report.indeterminate_jobs == 0U)) {
+        if (rc == COG_OK && (report.source_version < COG_STORE_FORMAT_V4 || report.indeterminate_jobs == 0U)) {
             cog_session_free(loaded);
             return COG_ERROR_UNSUPPORTED;
         }
@@ -259,6 +268,7 @@ cog_result_t cli_sessions_admit(cog_cli_app_t *app, const cog_cli_execution_admi
         app->session = admission->local_session; /* ownership marker already set */
     } else {
         cog_session_config_t session = session_config(app, id);
+        if (session.working_directory == NULL) session.working_directory = app->opts.working_directory;
         rc = cog_session_new(&app->session, &session);
         if (rc == COG_OK) rc = cog_session_set_parent(app->session, admission->parent_session_id);
         if (rc != COG_OK) return rc;

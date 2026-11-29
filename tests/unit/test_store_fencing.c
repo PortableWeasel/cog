@@ -212,8 +212,15 @@ static void recover_background_job(const char *base, bool accepted)
     CHECK(cog_store_owner_acquire(st, id, owner, &guard) == COG_OK);
     cog_session_t *conversation = NULL;
     const cog_session_config_t cfg = {.id = id, .max_nodes = 12U, .max_payload_bytes = 32768U,
-        .max_tool_jobs = 2U, .max_tool_job_output_bytes = 256U};
+        .max_turn_events = accepted ? 2U : 0U, .max_tool_jobs = 2U, .max_tool_job_output_bytes = 256U};
     CHECK(cog_session_new(&conversation, &cfg) == COG_OK);
+    if (accepted) {
+        const cog_turn_event_t first = {COG_TURN_USER, 0, 1, "launch", 6};
+        uint64_t sequence;
+        size_t count;
+        CHECK(cog_session_admit_turn_event(conversation, 0, &first, &sequence) == COG_OK);
+        CHECK(cog_session_commit_ready_turn_events(conversation, 0, NULL, &count) == COG_OK && count == 1);
+    }
     const cog_message_tool_call_t call = {.id = "launch", .name = "start_background",
         .arguments = "{}", .arguments_len = 2U};
     const cog_message_t assistant = {.role = COG_MESSAGE_ROLE_ASSISTANT, .tool_calls = &call,
@@ -250,7 +257,7 @@ static void recover_background_job(const char *base, bool accepted)
     CHECK(cog_store_history_load(st, id, &conversation, &report) == COG_OK);
     CHECK(report.checkpoint_generation == cp.generation);
     CHECK(report.indeterminate_jobs == 1U && report.indeterminate_tools == (accepted ? 0U : 1U));
-    CHECK(!report.replay_safe && report.source_version == 4U);
+    CHECK(!report.replay_safe && report.source_version == (accepted ? 6U : 4U));
     cog_tool_job_record_t job;
     CHECK(cog_session_tool_job(conversation, job_id, &job) == COG_OK);
     CHECK(job.state == COG_TOOL_JOB_INDETERMINATE && job.receipt_node_id == receipt);
@@ -271,6 +278,9 @@ static void recover_background_job(const char *base, bool accepted)
     CHECK(cog_session_tool_job(conversation, job_id, &job) == COG_OK);
     CHECK(job.receipt_node_id == receipt && strcmp(job.evidence, "fenced") == 0);
     if (accepted) {
+        CHECK(restored.turn_event_count == 2 && restored.turn_events[1].event.kind == COG_TURN_JOB_RESULT);
+        CHECK(restored.turn_events[1].event.source_id == job_id && !restored.turn_events[1].node_id);
+        CHECK(strstr(restored.turn_events[1].event.text, "exit_status=3\nx") != NULL);
         CHECK(job.state == COG_TOOL_JOB_FINISHED && job.outcome != NULL);
         CHECK(job.outcome->exit_status_known && job.outcome->exit_status == 3);
         CHECK(job.outcome->status == COG_ERROR_IO && strcmp(job.outcome->output, "x") == 0);

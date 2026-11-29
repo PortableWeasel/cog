@@ -314,7 +314,18 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
         if (app->cancelling || app->shutdown) {
             app->active = false; *next = CLI_IDLE; return COG_OK;
         }
-        cog_result_t rc = cog_cli_begin_request(app, true);
+        cog_result_t rc = COG_OK;
+        if (app->runtime_owner) rc = cli_runtime_select_for_continuation(app->runtime_owner);
+        if (rc != COG_OK) return rc;
+        if (app->runtime_owner != NULL && !app->runtime_owner->future_selection) {
+            size_t appended;
+            rc = cli_append_ready_inputs(app, NULL, &appended);
+            if (rc == COG_OK && appended != 0U) {
+                ++app->display_sequence;
+                rc = cog_cli_save(app);
+            }
+        }
+        if (rc == COG_OK) rc = cog_cli_begin_request(app, true);
         *next = CLI_MODEL;
         return rc;
     }
@@ -341,9 +352,17 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
             cog_result_t saved=record_result(app,valid,why,strlen(why),false,false,false,0,COG_TOOL_EXECUTION_PROPOSED);
             return saved==COG_OK?cli_execution_barrier(app,CLI_AFTER_TOOL_SAVE,CLI_POLICY,next):saved;
         }
-        if(runtime->background_id!=0U && !(launch && app->execution!=NULL) &&
-           ((descriptor->flags & COG_TOOL_SIDE_EFFECTING)!=0U ||
-            table==&cog_cli_delegation_tools || cli_runtime_instruction_table(descriptor)!=NULL))denied=true;
+        if (runtime->background_id && !(launch && app->execution)) {
+            bool concurrent_child = false;
+            if (runtime->config.session.max_turn_events && table == &cog_cli_delegation_tools &&
+                descriptor == &cog_runtime_delegation_tools.tools[0]) {
+                size_t tasks;
+                valid = cli_delegation_arguments(call->arguments,call->arguments_len,&tasks,&concurrent_child);
+                if (valid != COG_OK) concurrent_child = false;
+            }
+            if (!concurrent_child && ((descriptor->flags & COG_TOOL_SIDE_EFFECTING) ||
+                table == &cog_cli_delegation_tools || cli_runtime_instruction_table(descriptor))) denied = true;
+        }
         if(launch && runtime->future_provider!=NULL)denied=true;
     }
     if (!denied && effective_policy == COG_CLI_TOOL_POLICY_ASK &&

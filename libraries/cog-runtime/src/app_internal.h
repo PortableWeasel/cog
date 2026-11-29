@@ -28,7 +28,7 @@ typedef struct cli_execution_state cli_execution_state_t;
 enum { CLI_IDLE = 0, CLI_MODEL, CLI_BACKOFF, CLI_POLICY, CLI_TOOL,
        CLI_PUBLICATION, CLI_PREPARE };
 enum { CLI_EVENT_RESUME_POLICY = 0x7f00,
-       CLI_EVENT_PUBLICATION = 0x7f01, CLI_EVENT_PREPARE = 0x7f02 };
+       CLI_EVENT_PUBLICATION = 0x7f01, CLI_EVENT_PREPARE = 0x7f02, CLI_EVENT_INBOX = 0x7f03 };
 typedef struct cli_call {
     cog_message_tool_call_t view;
     char id[CLI_ID_BYTES], name[CLI_ID_BYTES];
@@ -119,10 +119,13 @@ struct cog_cli_app {
     cog_cli_display_item_t *display_items;
     cog_session_node_t *assistant, *safe_ancestor, *fork_parent;
     cli_input_t inputs[CLI_INPUTS];
-    uint64_t input_order;
+    uint64_t input_order, turn_branch;
+    size_t ready_turn_events;
+    bool turn_prepared, turn_uncertain, fork_route_pending;
     char line[4096];
     size_t line_length;
 };
+cog_result_t cli_append_ready_inputs(cog_cli_app_t *app, cli_input_t *wake, size_t *appended);
 const cog_dispatch_entry_t *cog_cli_dispatch_table(size_t *count);
 cog_result_t cog_cli_service(void *arg, uint64_t now, uint64_t *deadline);
 /** Failed repeated ASK prompt write/flush returns IO; never consumes a later

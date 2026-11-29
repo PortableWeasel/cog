@@ -89,7 +89,7 @@ struct cog_session {
     bool forked;
     cog_tool_job_record_t *jobs;
     cog_tool_output_t *job_outputs;
-    char *job_storage;
+    char *job_storage, *job_event_storage;
     size_t job_count, max_tool_jobs, max_tool_job_output_bytes;
     void *launch_payload; /* Reserved while an intent still needs its result. */
     size_t launch_capacity;
@@ -97,6 +97,12 @@ struct cog_session {
     cog_session_context_binding_t *context_bindings;
     unsigned char *context_data;
     size_t context_count, context_binding_count;
+    char *working_directory;
+    uint64_t turn_branch_id, turn_fork_node_id, turn_request_node_id;
+    bool turn_request_started;
+    cog_turn_admission_t *turn_events, *child_reservations;
+    size_t child_reservation_count;
+    size_t turn_event_count, max_turn_events;
     size_t max_contexts, max_context_bindings, max_context_bytes, context_bytes;
     uint64_t context_high_water, context_binding_high_water, selected_context_binding_id;
 
@@ -127,6 +133,7 @@ _Static_assert(offsetof(struct cog_session, attached) == 64U,
 /** Logical persistence bookkeeping; source is constructor-owned mutable storage.
  * Called only after successful/uncertain publication, never changes view bytes.
  * Marks every occupied slot, including slots beyond holes left by draft discard. */
+size_t cog_session_job_event_prefix(char prefix[128], const cog_tool_output_t *out);
 void cog_session_mark_committed(const cog_session_t *session);
 
 /** Allocation-free validation of exact public snapshot records. No normalization,

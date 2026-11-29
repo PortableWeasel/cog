@@ -509,8 +509,36 @@ static void test_background_job(void)
     cog_session_free(restored);
 }
 
+static void test_turn_event_batch(void)
+{
+    cog_session_t *s = session(6U, 2048U);
+    char output[] = "done";
+    cog_turn_event_t inputs[] = {
+        {COG_TURN_CHILD_MESSAGE, UINT64_MAX, 3U, "ready", 5U},
+        {COG_TURN_JOB_RESULT, 9U, 1U, output, 4U}
+    };
+    inputs[1].ordinal = 2U;
+    CHECK(cog_session_append_turn_events(s, inputs, 2U) == COG_ERROR_INVALID_ARG);
+    CHECK(cog_session_is_empty(s));
+    inputs[1].ordinal = 1U;
+    CHECK(cog_session_append_turn_events(s, inputs, 2U) == COG_OK);
+    const cog_node_data_t *first = cog_node_data(cog_session_root(s));
+    const cog_node_data_t *last = cog_node_data(cog_session_active(s));
+    CHECK(first->node_id == 1U && last->parent_id == first->node_id);
+    CHECK(strcmp(first->message->name, "child-18446744073709551615-message") == 0);
+    CHECK(strcmp(last->message->name, "job-0000000000000009") == 0);
+    CHECK(last->message->role == COG_MESSAGE_ROLE_USER && last->message->tool_call_id == NULL);
+    output[0] = 'g';
+    CHECK(strcmp(last->message->content, "done") == 0);
+    cog_session_node_t *open = assistant(s, "launch");
+    CHECK(cog_session_append_turn_events(s, inputs, 2U) == COG_ERROR_INVALID_STATE);
+    CHECK(cog_session_active(s) == open);
+    cog_session_free(s);
+}
+
 int main(void)
 {
+    test_turn_event_batch();
     test_background_job();
     test_capacity_identity(); test_deep_copy(); test_crash_reconciliation();
     test_branch_and_associations(); test_snapshot_validation(); test_legacy_and_incomplete();

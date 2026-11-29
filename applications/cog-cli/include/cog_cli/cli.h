@@ -257,6 +257,11 @@ typedef struct cog_cli_options {
     size_t max_tool_job_output_bytes;
     bool parallel_tool_calls_set; /**< Resolved OpenAI-compatible offering preference. */
     bool parallel_tool_calls; /**< Value when parallel_tool_calls_set is true. */
+    /** Session creation selection, relative to workspace_root or the launch
+     * directory. An absolute path must be beneath the configured workspace
+     * when workspace tools are enabled. Resumes use the saved directory. */
+    const char *working_directory;
+    const char *tool_scope_base; /**< Runtime-owned instruction scope prefix. */
 } cog_cli_options_t;
 
 /**

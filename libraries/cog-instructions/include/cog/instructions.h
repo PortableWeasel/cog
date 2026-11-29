@@ -113,6 +113,7 @@ typedef struct cog_instruction_selection {
        borrowed through snapshot_free; constructor copies descriptive strings.
        File tool restrictions intersect this set; no name can add a descriptor. */
     size_t binding_count;
+    const char *provider_connection; /**< Optional nonsecret host registry key recorded with this selection. */
 } cog_instruction_selection_t;
 
 /** @brief Serializable tool metadata only; contains no code/userdata pointers. */
@@ -159,6 +160,7 @@ typedef struct cog_instruction_manifest {
     size_t tool_count;
     const cog_prompt_fragment_t *fragments; /**< Fully resolved ordered text. */
     size_t fragment_count;
+    const char *provider_connection; /**< NULL for snapshots without a recorded provider connection. */
 } cog_instruction_manifest_t;
 
 /** @brief Restore mode; inspection cannot produce executable request inputs. */

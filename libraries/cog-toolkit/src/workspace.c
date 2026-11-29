@@ -106,6 +106,59 @@ static bool environment_name(const char *entry, size_t *name_len)
     return true;
 }
 
+static cog_result_t directory_path(int fd, char *output, size_t capacity)
+{
+    char link[64], path[COG_WORKSPACE_PATH_BYTES];
+    (void)snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    ssize_t bytes = readlink(link, path, sizeof(path));
+    if (bytes <= 0) return COG_ERROR_IO;
+    if ((size_t)bytes >= sizeof(path) || (size_t)bytes >= capacity) return COG_ERROR_OVERFLOW;
+    path[bytes] = '\0';
+    memcpy(output, path, (size_t)bytes + 1U);
+    return COG_OK;
+}
+
+static cog_result_t open_working_directory(cog_workspace_t *anchor, const char *selected, int *fd)
+{
+    const char *relative = selected;
+    if (*selected == '/') {
+        char root[COG_WORKSPACE_PATH_BYTES];
+        cog_result_t rc = directory_path(anchor->root_fd, root, sizeof(root));
+        if (rc != COG_OK) return rc;
+        const size_t length = strlen(root);
+        if (strcmp(selected, root) == 0) relative = ".";
+        else if (length == 1U) relative = selected + 1;
+        else if (strncmp(selected, root, length) == 0 && selected[length] == '/')
+            relative = selected + length + 1U;
+        else return COG_ERROR_DENIED;
+    }
+    if (!valid_path(relative, strlen(relative))) return COG_ERROR_INVALID_ARG;
+    int directory = cog_workspace_open_path(anchor, relative, O_RDONLY | O_DIRECTORY);
+    if (directory < 0) return COG_ERROR_IO;
+    if (faccessat(directory, ".", X_OK, AT_EACCESS) != 0) {
+        (void)close(directory);
+        return COG_ERROR_DENIED;
+    }
+    *fd = directory;
+    return COG_OK;
+}
+
+cog_result_t cog_workspace_resolve_directory(const char *root, const char *selected,
+    char *output, size_t capacity)
+{
+    if (root == NULL || selected == NULL || output == NULL) return COG_ERROR_NULL_PTR;
+    cog_workspace_t anchor = {.root_fd = open_root(root)};
+    if (anchor.root_fd < 0) return COG_ERROR_IO;
+    int fd;
+    cog_result_t rc = open_working_directory(&anchor, selected, &fd);
+    (void)close(anchor.root_fd);
+    if (rc == COG_OK) {
+        rc = directory_path(fd, output, capacity);
+        (void)close(fd);
+    }
+    return rc;
+}
+
 cog_result_t cog_workspace_new(cog_workspace_t **out, const cog_workspace_config_t *config)
 {
     static const char *const defaults[] = { "PATH=/usr/bin:/bin", "LC_ALL=C.UTF-8" };
@@ -158,6 +211,13 @@ cog_result_t cog_workspace_new(cog_workspace_t **out, const cog_workspace_config
     }
     workspace->root_fd = open_root(config->root);
     if (workspace->root_fd < 0) { (void)cog_workspace_free(workspace); return COG_ERROR_IO; }
+    if (config->working_directory != NULL) {
+        int selected;
+        cog_result_t rc = open_working_directory(workspace, config->working_directory, &selected);
+        if (rc != COG_OK) { (void)cog_workspace_free(workspace); return rc; }
+        (void)close(workspace->root_fd);
+        workspace->root_fd = selected;
+    }
     workspace->max_file = config->max_file_bytes;
     workspace->max_entries = config->max_search_entries;
     workspace->quantum = config->service_quantum;

@@ -213,7 +213,7 @@ cog_result_t cog_instruction_snapshot_new(cog_instruction_snapshot_t **out,
     }
     if (!ci_limits(l) || !sel->snapshot_id || !ci_root(sel->workspace_root_id) ||
         !ci_path(sel->scope, true, NULL) || !sel->model_id || !*sel->model_id ||
-        !sel->template_id || !*sel->template_id || !sel->template_revision ||
+        (sel->provider_connection && !ci_root(sel->provider_connection)) || !sel->template_id || !*sel->template_id || !sel->template_revision ||
         !sel->max_context_bytes || !sel->max_output_tokens || !sel->max_tool_rounds) {
         rc = COG_ERROR_INVALID_ARG;
         goto done;
@@ -301,11 +301,11 @@ cog_result_t cog_instruction_snapshot_new(cog_instruction_snapshot_t **out,
                                       .tools = s->tools,
                                       .fragments = s->fragments};
     const char *inputs[] = {sel->workspace_root_id, sel->scope, sel->agent_name, sel->model_id,
-                            sel->template_id};
+                            sel->template_id, sel->provider_connection};
     const char **outputs[] = {&m->workspace_root_id, &m->scope, &m->agent_name, &m->model_id,
-                              &m->template_id};
-    for (size_t i = 0; i < 5U; ++i) {
-        rc = ci_string_copy(&s->arena, l, inputs[i], i == 2U, outputs[i]);
+                              &m->template_id, &m->provider_connection};
+    for (size_t i = 0; i < sizeof(inputs) / sizeof(*inputs); ++i) {
+        rc = ci_string_copy(&s->arena, l, inputs[i], i == 2U || i == 5U, outputs[i]);
         if (rc != COG_OK)
             goto done;
     }

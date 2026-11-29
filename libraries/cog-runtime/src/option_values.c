@@ -115,6 +115,9 @@ cog_result_t cog_cli_session_options_validate(const cog_cli_options_t *o)
 {
     if (o == NULL)
         return COG_ERROR_NULL_PTR;
+    if (o->working_directory != NULL &&
+        (o->session_action != COG_CLI_SESSION_NEW || o->working_directory[0] == '\0'))
+        return COG_ERROR_INVALID_ARG;
     switch (o->session_action) {
     case COG_CLI_SESSION_NEW:
         if (o->source_session_id != NULL || o->fork_node_id != 0U ||

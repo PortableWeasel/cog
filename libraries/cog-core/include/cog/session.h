@@ -22,6 +22,7 @@
 
 #include <cog/event.h>
 #include <cog/message.h>
+#include <cog/turn_event.h>
 #include <cog/result.h>
 #include <cog/tool_job.h>
 
@@ -105,6 +106,13 @@ typedef struct cog_session_config {
     size_t max_tool_job_output_bytes; /**< Nonzero iff max_tool_jobs is nonzero.
        Excludes the terminator. Each slot also reserves up to 4095 evidence bytes;
        both products checked at construction, independent of message payload. */
+    /** Optional canonical absolute directory selected at session creation.
+     * Copied at construction. Hosts resolve and authorize the directory before
+     * opening tools. NULL preserves an older session's unspecified directory. */
+    const char *working_directory;
+    /** Total retained inbox admissions. Zero disables ingress. Event payloads
+     * are copied into the session payload arena, independently of instructions. */
+    size_t max_turn_events;
 } cog_session_config_t;
 
 /* ------------------------------------------------------------------ */
@@ -336,6 +344,14 @@ typedef struct cog_session_context_binding {
     uint64_t context_id;
 } cog_session_context_binding_t;
 
+/** Immutable producer admission. Sequence is its one-based inbox position.
+ * Branch zero is the original branch. Forks use distinct owner-issued IDs. */
+typedef struct cog_turn_admission {
+    uint64_t branch_id;
+    cog_turn_event_t event;
+    uint64_t node_id; /**< Zero while pending, immutable once committed to history. */
+} cog_turn_admission_t;
+
 /**
  * @brief Version-neutral bounded session snapshot, never a native wire format.
  *
@@ -398,6 +414,13 @@ typedef struct cog_session_snapshot {
      */
     const cog_tool_job_record_t *tool_jobs;
     size_t tool_job_count;
+    const char *working_directory; /**< Immutable, session-owned. NULL in V1–V4. */
+    uint64_t turn_branch_id; /**< Selected inbox branch; zero for the original path. */
+    uint64_t turn_fork_node_id; /**< Selected ancestor until the first branch input commits. An idle context revision may be anchored here. */
+    uint64_t turn_request_node_id; /**< Prepared or in-flight exact history prefix. */
+    bool turn_request_started; /**< Network delivery is uncertain until a response commits. */
+    const cog_turn_admission_t *turn_events;
+    size_t turn_event_count;
 } cog_session_snapshot_t;
 
 /* ------------------------------------------------------------------ */
@@ -542,6 +565,8 @@ void cog_session_free(cog_session_t *session);
  * Threading: not thread-safe.
  */
 const char *cog_session_id(const cog_session_t *session);
+/** @brief Borrow the selected directory through session teardown; NULL when unspecified. */
+const char *cog_session_working_directory(const cog_session_t *session);
 
 /**
  * @brief Reset a session to its initial empty state.
@@ -724,6 +749,55 @@ cog_result_t cog_session_add_message(cog_session_t *session,
 cog_result_t cog_session_append(cog_session_t *session,
                                  const cog_message_t *msg,
                                  cog_session_node_t **out_node);
+
+/** Mark the active history prefix before calling the provider, then checkpoint.
+ * A restored started request requires explicit recovery. Committing an assistant
+ * reply or explicitly selecting a new fork retires the marker. */
+cog_result_t cog_session_start_turn_request(cog_session_t *session);
+
+/** Select an immutable ancestor for a fresh inbox branch. Allocate its
+ * identity even when forking twice at the same node. Checkpoint before use. */
+cog_result_t cog_session_select_turn_fork(cog_session_t *session, cog_session_node_t *parent);
+/** Identify the suspended inbox with pending inputs at this exact branch tip.
+ * Returns NOT_FOUND for a historical prefix, a selected branch or an empty inbox. */
+cog_result_t cog_session_suspended_branch(const cog_session_snapshot_t *snapshot,
+    uint64_t node_id, uint64_t *branch_id);
+/** Resume a suspended branch at its validated tip. Existing admitted keys and
+ * immutable node IDs retain their original branch and sequence. */
+cog_result_t cog_session_resume_turn_branch(cog_session_t *session, cog_session_node_t *tip);
+
+
+/** Reserve one result descriptor and its maximum text size before launching
+ * a child. The reservation consumes no admission sequence. Matching admission
+ * consumes it. Cancelling an unstarted task releases it. Owner thread only. */
+cog_result_t cog_session_reserve_child_result(cog_session_t *session, uint64_t branch_id,
+    uint64_t child_id, size_t max_bytes);
+void cog_session_release_child_result(cog_session_t *session, uint64_t branch_id, uint64_t child_id);
+
+/** Copy an attributed event into the session inbox and return its sequence.
+ * A producer retry with identical bytes returns its original sequence. A
+ * conflicting retry returns PROTOCOL. Full reservations return AGAIN. The
+ * owner must checkpoint before acknowledging a producer or dispatching.
+ * This operation preserves the selected history, including during a stream. */
+cog_result_t cog_session_admit_turn_event(cog_session_t *session, uint64_t branch_id,
+    const cog_turn_event_t *event, uint64_t *sequence);
+
+/** Commit all ready admissions for one branch as an indivisible ordered
+ * history suffix. NULL parent selects the active leaf. An explicit parent
+ * must have been selected with cog_session_fork. Returns the number committed
+ * (zero is valid). Checkpoint the nodes and memberships together before send. */
+cog_result_t cog_session_commit_ready_turn_events(cog_session_t *session, uint64_t branch_id,
+    cog_session_node_t *parent, size_t *committed);
+
+/** @brief Append a nonempty, already ordered batch to the current active leaf.
+ * Each input becomes one distinct, attributed USER message in array order.
+ * Deep-copies all entries or leaves the session unchanged on failure.
+ * Rejects incomplete history and unresolved tool groups. The owner assigns
+ * acceptance order and checkpoints the complete batch before dispatch.
+ * Owner thread only; input bytes must remain valid through return.
+ */
+cog_result_t cog_session_append_turn_events(cog_session_t *session,
+    const cog_turn_event_t *events, size_t count);
 
 /**
  * @brief Legacy unidentified tool node for inspection only.
@@ -964,7 +1038,8 @@ cog_result_t cog_session_tool_job_accept(cog_session_t *session, cog_tool_job_id
  * wrong phase or missing proof; LIMIT reserved storage. Failure is atomic.
  * @note Owner thread. INTENT closure appends the failure and transitions the
  * call to FAILED/CANCELLED in the same mutation. ACCEPTED closure changes
- * only the job. The caller saves before exposing the outcome. An indeterminate
+ * the job and, when the inbox is enabled, admits its reserved outcome event.
+ * The caller saves both before exposing the outcome. An indeterminate
  * disposition uses cog_session_tool_job_mark_uncertain instead.
  */
 cog_result_t cog_session_tool_job_finish(cog_session_t *session, cog_tool_job_id_t id,

@@ -47,8 +47,8 @@ typedef struct cog_store_log_span {
 typedef struct cog_store_log_index {
     cog_session_snapshot_t layout;
     cog_store_log_span_t identity;
-    cog_store_log_span_t *nodes, *ledger, *contexts, *bindings, *jobs, *prior_ledger;
-    size_t node_count, ledger_count, context_count, binding_count, job_count;
+    cog_store_log_span_t *nodes, *ledger, *contexts, *bindings, *jobs, *events, *prior_ledger;
+    size_t node_count, ledger_count, context_count, binding_count, job_count, event_count;
 } cog_store_log_index_t;
 
 typedef cog_result_t (*cog_store_log_read_fn)(void *context, uint64_t offset,
@@ -62,7 +62,7 @@ cog_result_t cog_store_log_encode(const cog_session_snapshot_t *snapshot,
 
 /** Reserve table space from the target transaction's fixed layout. */
 cog_result_t cog_store_log_index_init(cog_store_log_index_t *index,
-    const unsigned char *input, size_t size, cog_store_codec_workspace_t *workspace);
+    const unsigned char *input, size_t size, bool first, cog_store_codec_workspace_t *workspace);
 
 /** Apply one checksummed transaction at its absolute payload offset. */
 cog_result_t cog_store_log_index_apply(cog_store_log_index_t *index,

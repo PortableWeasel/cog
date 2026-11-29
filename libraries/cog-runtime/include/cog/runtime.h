@@ -139,8 +139,13 @@ typedef struct cog_runtime_scope_binding {
  * "skills":[STRING,...]?},...]}, 1..16 tasks, exact catalog names, no duplicate
  * keys or skills and no other properties. Model choices pass the same validated
  * child_select constructor as host choices; conflicting choices fail closed.
+ * A local parent with session.max_turn_events configured may pass the optional
+ * boolean background flag. True returns a correlated launch receipt after all
+ * admitted children pin their configuration. Their messages and terminal
+ * outcomes enter the launching branch in owner-observed order.
  * Child-only send_message accepts {"agent_id":STRING,"message":STRING};
- * receive_messages accepts {}. Existing admitted group/identity checks apply.
+ * "parent" addresses the owning background task’s parent. A decimal agent ID
+ * addresses an admitted sibling. receive_messages accepts {}. Existing admitted group/identity checks apply.
  * Child descriptors never permit recursive delegation. Merely including a
  * descriptor grants no policy; original pointers and effective bindings match.
  */
@@ -242,6 +247,9 @@ typedef struct cog_runtime_config {
     bool stream_tool_output;
     /** Reserve storage for host changes to tool availability on a local runtime. */
     bool mutable_tool_availability;
+    /** Directory of session-relative tool arguments under workspace_root_id.
+     * NULL or empty means the instruction reader root. Copied at construction. */
+    const char *tool_scope_base;
 } cog_runtime_config_t;
 /** @brief Slice status, returned even after valid-call driver error. Continue
  * stepping to drain, preserve first failure. done does not imply effect undo. */
@@ -260,6 +268,7 @@ typedef struct cog_runtime_view_item {
     cog_message_status_t status;
     const char *text;
     size_t text_bytes;
+    char source[COG_TURN_EVENT_NAME_BYTES]; /**< Attributed inbox producer, empty for ordinary input. */
 } cog_runtime_view_item_t;
 /** @brief Approval identity; echo exact copied fields when answering. */
 typedef struct cog_runtime_policy {
@@ -284,6 +293,8 @@ typedef struct cog_runtime_view_info {
      */
     const cog_tool_job_record_t *offline_jobs;
     size_t offline_job_count;
+    const char *working_directory; /**< Borrowed session identity; NULL for older sessions. */
+    cog_result_t selection_error; /**< Last deferred provider selection failure; cleared on next accepted choice. */
 } cog_runtime_view_t;
 
 /** @brief Construct quiescent owner, without model/tool work.
@@ -326,6 +337,8 @@ cog_result_t cog_runtime_step(cog_runtime_t *runtime, cog_runtime_step_t *step);
  * @param[in] bytes 1..max_input_bytes. @param[in] queue Later-turn selection.
  * @return OK; NULL_PTR; INVALID_ARG text; LIMIT bytes; OVERFLOW queue; AGAIN
  * publication/context change; INVALID_STATE offline/shutdown; INDETERMINATE.
+ * Ready inputs on a healthy current branch are appended in acceptance order
+ * as separate messages for one request, after any required tool replies.
  * Prior queued input cannot authorize failed/cancelled continuation. Fresh
  * queue=false selects safe ancestor and retains original failed aggregate.
  * An ACCEPTED job alone permits fresh input on the current path. A submission
@@ -377,7 +390,7 @@ cog_result_t cog_runtime_answer(cog_runtime_t *runtime, const cog_runtime_policy
  * active approval, unacknowledged view or pending configuration change.
  * @return OK; NULL_PTR; INVALID_ARG unknown/duplicate binding; AGAIN busy;
  * INVALID_STATE offline/stopped; UNSUPPORTED without an opt-in or on a
- * coordinated runtime; LIMIT if declarations cannot fit the reserved buffer.
+ * runtime with native workers; local children inherit the current restrictions. LIMIT if declarations cannot fit the reserved buffer.
  * Failure leaves the previous disabled set effective.
  */
 cog_result_t cog_runtime_set_disabled_tools(cog_runtime_t *runtime,
@@ -408,12 +421,30 @@ cog_result_t cog_runtime_set_disabled_tools(cog_runtime_t *runtime,
 cog_result_t cog_runtime_reload(cog_runtime_t *runtime,
     const cog_runtime_provider_config_t *provider,
     const cog_instruction_snapshot_t *instructions);
+/** Prepare a session-local provider/model selection using the pinned role,
+ * workspace instructions, active skills, tools and budgets. The endpoint must
+ * list the selected model. A model or template change creates a fresh snapshot
+ * from the saved source bytes. Uses the ownership, error and activation
+ * contract of cog_runtime_reload. A running background job permits preparation;
+ * ordered sessions may activate after its launch receipt. A validated selection
+ * supersedes a pending selection. Selections are rechecked
+ * after the in-flight response and all its required tool replies. A host resuming
+ * a pinned session must resolve its recorded connection and model. Validation uses the
+ * resulting instruction context, committed history and dispatchable inputs. Queued inputs follow
+ * the selected generation. A deferred rejection is exposed in selection_error. */
+cog_result_t cog_runtime_select_provider(cog_runtime_t *runtime,
+    const cog_runtime_provider_config_t *provider);
+
 /** @brief Select safe same-session fork point and its historical context.
  * @param[in,out] runtime Owner. @param[in] node_id Existing ID,0 active leaf.
  * @return OK; NULL_PTR; NOT_FOUND; AGAIN active/queued/view/change/job; INVALID_STATE
  * unsafe/offline; INDETERMINATE. No ancestor rewrite or new branch until fresh input.
  */
 cog_result_t cog_runtime_fork(cog_runtime_t *runtime, uint64_t node_id);
+/** Explicitly resume delivery of retained inputs on the branch ending at node_id.
+ * Uses the same idle owner and safety checks as cog_runtime_fork. */
+cog_result_t cog_runtime_resume_branch(cog_runtime_t *runtime, uint64_t node_id);
+
 /** @brief Recovery-only operator reconciliation, never executes tools.
  * @param[in,out] runtime RECOVER owner. @param[in] node_id Exact assistant ID.
  * @param[in] call_id Exact call. @param[in] outcome Verified SUCCEEDED/FAILED/

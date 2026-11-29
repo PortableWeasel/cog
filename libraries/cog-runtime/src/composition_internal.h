@@ -29,11 +29,13 @@ typedef struct cli_group_request {
     const char *const *tasks;
     const size_t *task_lengths;
     size_t count;
+    bool background;
 } cli_group_request_t;
 typedef struct cli_group_member {
     bool present, terminal, effects_uncertain;
     cog_agent_id_t agent;
     uint64_t attempt;
+    bool result_published;
     size_t slot;
     cog_agent_status_t status;
     cog_result_t outcome; /**< Absent has negative failure, no fabricated ID. */
@@ -50,6 +52,8 @@ typedef struct cli_group_record {
     uint16_t ordinal;
     cog_store_checkpoint_t started_checkpoint, result_checkpoint;
     bool gate_open, started, credit_charged, result_acknowledged;
+    bool background, launch_saved;
+    uint64_t parent_branch;
     size_t submitted, admitted, rollback_cursor;
     size_t result_payload_cap; /**< Checked whole escaped output proof. */
     cli_group_member_t members[CLI_HOST_MAX_CHILDREN];
@@ -185,7 +189,7 @@ struct cli_delegation_handle {
     cog_agent_id_t destination;
     const char *message; /**< Borrow into this handle's copied argument arena. */
     size_t message_length;
-    bool prepared, started, cancelled, done, output_cached, result_saved;
+    bool prepared, started, cancelled, done, output_cached, result_saved, background;
     cog_tool_output_t result;
 };
 

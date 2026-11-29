@@ -243,24 +243,6 @@ cog_result_t cli_runtime_json_field(const char *json, size_t bytes, const char *
   json_space(&p);
   return p.valid && p.at == p.length ? COG_OK : COG_ERROR_INVALID_ARG;
 }
-static bool path_valid(const char *path) {
-  if (path == NULL || path[0] == '/')
-    return false;
-  const char *p = path;
-  while (*p != '\0') {
-    const char *slash = strchr(p, '/');
-    size_t n = slash == NULL ? strlen(p) : (size_t)(slash - p);
-    if (n == 0U || (n == 1U && p[0] == '.') ||
-        (n == 2U && p[0] == '.' && p[1] == '.'))
-      return false;
-    if (slash == NULL)
-      return true;
-    p = slash + 1;
-    if (*p == '\0')
-      return false;
-  }
-  return true;
-}
 static void job_free(runtime_instruction_job_t *job) {
   if (job == NULL)
     return;
@@ -306,7 +288,7 @@ static cog_result_t control_new(cog_core_t *core, const char *request,
   if (rc == COG_OK && kind == JOB_RESOURCE) {
     rc = cli_runtime_json_field(request, bytes, "path", j->strings + CLI_ARGUMENT_BYTES,
                CLI_ARGUMENT_BYTES, &j->path);
-    if (rc == COG_OK && (!path_valid(j->path) || *j->path == '\0'))
+    if (rc == COG_OK && (!cli_relative_path_valid(j->path) || *j->path == '\0'))
       rc = COG_ERROR_DENIED;
   }
   if (rc != COG_OK) {
@@ -542,6 +524,7 @@ static cog_result_t rebuild(runtime_instruction_job_t *j) {
   cog_instruction_selection_t selection = {
       .snapshot_id = j->fresh_id == 0U ? r->snapshot_high_water + 1U : j->fresh_id,
       .workspace_root_id = m.workspace_root_id,
+      .provider_connection = m.provider_connection,
       .scope = j->kind == JOB_SCOPE ? j->path : m.scope,
       .agent_name = m.agent_name,
       .skill_names = skills,
@@ -738,7 +721,7 @@ static cog_result_t scope_target(cog_runtime_t *r,const cog_tool_t *descriptor,
         if (path == NULL)
           path = binding->default_scope;
       }
-      if (!path_valid(path))
+      if (!cli_relative_path_valid(path))
         return COG_ERROR_DENIED;
       size_t len = strlen(path);
       if (binding->file_target) {
@@ -753,7 +736,20 @@ static cog_result_t scope_target(cog_runtime_t *r,const cog_tool_t *descriptor,
       target[len] = '\0';
       found = true;
     }
-  return found ? COG_OK : COG_ERROR_DENIED;
+  if (!found) return COG_ERROR_DENIED;
+  const char *base = r->config.tool_scope_base;
+  if (base != NULL && *base != 0) {
+    if (!cli_relative_path_valid(base)) return COG_ERROR_DENIED;
+    size_t prefix = strlen(base), length = strlen(target);
+    if (prefix >= capacity || (length && length >= capacity - prefix - 1U))
+      return COG_ERROR_LIMIT;
+    if (length) {
+      memmove(target + prefix + 1U, target, length + 1U);
+      target[prefix] = '/';
+    } else target[prefix] = 0;
+    memcpy(target, base, prefix);
+  }
+  return COG_OK;
 }
 cog_result_t cli_runtime_scope(cog_cli_app_t *app,
                                const cog_message_tool_call_t *call) {
@@ -883,7 +879,7 @@ cog_result_t cli_runtime_resolver_new(runtime_instruction_job_t **out,
   if (operation < COG_CLI_INSTRUCTION_RESOURCE_LOAD ||
       operation > COG_CLI_INSTRUCTION_RESOURCE_SCOPE || *root == '\0' ||
       strlen(root) >= CLI_ARGUMENT_BYTES || strlen(skill) >= CLI_ARGUMENT_BYTES ||
-      strlen(path) >= CLI_ARGUMENT_BYTES || !path_valid(path))
+      strlen(path) >= CLI_ARGUMENT_BYTES || !cli_relative_path_valid(path))
     return COG_ERROR_INVALID_ARG;
   bool scope = operation == COG_CLI_INSTRUCTION_RESOURCE_SCOPE;
   bool activate = operation == COG_CLI_INSTRUCTION_RESOURCE_ACTIVATE;
@@ -1058,7 +1054,7 @@ static bool nullable_equal(const char *a,const char *b) {
 static bool remote_delta(const runtime_instruction_job_t *j,
     const cog_instruction_manifest_t *a,const cog_instruction_manifest_t *b) {
   if(a->catalog_generation!=b->catalog_generation || strcmp(a->workspace_root_id,b->workspace_root_id)!=0 ||
-      !nullable_equal(a->agent_name,b->agent_name) || strcmp(a->model_id,b->model_id)!=0 ||
+      !nullable_equal(a->provider_connection,b->provider_connection) || !nullable_equal(a->agent_name,b->agent_name) || strcmp(a->model_id,b->model_id)!=0 ||
       strcmp(a->template_id,b->template_id)!=0 || a->template_revision!=b->template_revision ||
       a->max_context_bytes!=b->max_context_bytes || a->max_output_tokens!=b->max_output_tokens ||
       a->max_tool_rounds!=b->max_tool_rounds || a->tool_count!=b->tool_count ||

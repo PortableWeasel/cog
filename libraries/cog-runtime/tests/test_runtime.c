@@ -117,6 +117,156 @@ static void stream_without_terminal(void) {
   close(incoming[1]);
   close(outgoing[0]);
 }
+static void queued_turn_batch(bool switch_provider, bool limited_adapter)
+{
+    static const cog_mock_step_t steps[] = {
+        {.kind = COG_MOCK_STEP_CHUNK, .chunk = "reply"},
+        {.kind = COG_MOCK_STEP_COMPLETE}
+    };
+    const cog_mock_script_t script = {.steps = steps, .step_count = 2U, .repeat = 3U};
+    const cog_model_t model = {.id = "fixture", .name = "fixture",
+                               .capabilities = COG_MODEL_CAPABILITY_STREAMING};
+    const cog_model_table_t models = {&model, 1U};
+    const cog_endpoint_t endpoint = {.name = "fixture", .vtable = &cog_mock_provider_vtable,
+        .models = &models, .implementation_config = &script, .generation = 1U};
+    cog_runtime_config_t c = config(&endpoint);
+    if (switch_provider) c.session.max_turn_events = 8U;
+    cog_endpoint_t replacement = endpoint;
+    replacement.name = "second";
+    replacement.generation = 2U;
+    cog_runtime_provider_config_t next = c.provider;
+    next.endpoint = &replacement;
+    cog_provider_prompt_template_t templ = cog_openrouter_prompt_template;
+    if (limited_adapter) {
+        templ.provider = replacement.vtable;
+        next.prompt_template = &templ;
+        next.compiler_limits = (cog_provider_prompt_limits_t){3, 8, 8, 16, 65536, 131072, 65536};
+    }
+    cog_runtime_t *r = NULL;
+    assert(cog_runtime_new(&r, &c) == COG_OK);
+    assert(cog_runtime_begin(r) == COG_OK);
+    bool started = false, queued = false, checked = false, done = false;
+    for (size_t i = 0U; i < 10000U && !done; ++i) {
+        cog_runtime_view_t view;
+        if (cog_runtime_view(r, &view) == COG_OK) {
+            assert(cog_runtime_ack(r, view.serial) == COG_OK);
+            if (!queued && r->app->provider_active && r->app->text_len != 0U) {
+                if (switch_provider) assert(cog_runtime_select_provider(r,&next) == COG_OK);
+                assert(cog_runtime_submit(r, "first", 5U, true) == COG_OK);
+                assert(cog_runtime_submit(r, "second", 6U, true) == COG_OK);
+                queued = true;
+            }
+            if (!started) {
+                assert(cog_runtime_submit(r, "start", 5U, false) == COG_OK);
+                started = true;
+            }
+        }
+        cog_mock_state_t state;
+        assert(cog_mock_provider_state(r->app->provider, &state) == COG_OK);
+        if ((switch_provider && !limited_adapter ? r->app->configuration_generation == 2U && state.send_count == 1U : state.send_count == 2U) && !checked) {
+            const cog_provider_request_t *req = state.last_request;
+            assert(queued && req->message_count == 4U);
+            if (limited_adapter) {
+                assert(r->selection_error == COG_ERROR_LIMIT);
+                assert(req->configuration_generation == 1);
+            }
+            assert(strcmp(req->messages[0].content, "start") == 0);
+            assert(req->messages[1].role == COG_MESSAGE_ROLE_ASSISTANT);
+            assert(strcmp(req->messages[2].content, "first") == 0);
+            assert(strcmp(req->messages[3].content, "second") == 0);
+            checked = true;
+        }
+        if (checked && !r->app->active && !r->shutdown)
+            assert(cog_runtime_shutdown(r) == COG_OK);
+        cog_runtime_step_t step;
+        cog_result_t rc = cog_runtime_step(r, &step);
+        assert(rc == COG_OK || rc == COG_ERROR_AGAIN);
+        done = step.done;
+    }
+    assert(checked && done);
+    assert(cog_runtime_close(&r, COG_OK) == COG_OK);
+}
+
+static void resume_inbox_dispatch(bool started)
+{
+    const cog_mock_step_t steps[] = {{.kind = COG_MOCK_STEP_CHUNK, .chunk = "ok"},
+        {.kind = COG_MOCK_STEP_COMPLETE}};
+    cog_mock_script_t script = {.steps = steps, .step_count = 2, .repeat = 3};
+    const cog_model_t model = {.id = "fixture", .capabilities = COG_MODEL_CAPABILITY_STREAMING};
+    const cog_model_table_t models = {&model, 1};
+    cog_endpoint_t endpoint = {.name = "fixture", .vtable = &cog_mock_provider_vtable,
+        .models = &models, .implementation_config = &script, .generation = 1};
+    cog_runtime_config_t c = config(&endpoint);
+    char directory[] = "runtime-inbox-XXXXXX";
+    assert(mkdtemp(directory));
+    c.store = (cog_store_config_t){.base_dir = directory, .backend = &cog_store_file_backend};
+    c.session.id = c.session_id;
+    c.session.max_turn_events = 8;
+    cog_session_t *session = NULL;
+    cog_store_t *store = NULL;
+    assert(cog_store_new(&store, &c.store) == COG_OK);
+    assert(cog_session_new(&session, &c.session) == COG_OK);
+    cog_turn_event_t event = {COG_TURN_USER, 0, 1, "sealed", 6};
+    uint64_t seq;
+    size_t count;
+    assert(cog_session_admit_turn_event(session, 0, &event, &seq) == COG_OK);
+    assert(cog_session_commit_ready_turn_events(session, 0, NULL, &count) == COG_OK && count == 1);
+    if (started) assert(cog_session_start_turn_request(session) == COG_OK);
+    event = (cog_turn_event_t){COG_TURN_CHILD_MESSAGE, 2, 1, "later", 5};
+    assert(cog_session_admit_turn_event(session, 0, &event, &seq) == COG_OK);
+    assert(cog_store_save(store, session) == COG_OK);
+    cog_store_free(store);
+    cog_session_free(session);
+    c.store.require_owner = true;
+    c.mode = COG_RUNTIME_RESUME;
+    c.previous_processes_fenced = true;
+    cog_runtime_t *r = NULL;
+    assert(cog_runtime_new(&r, &c) == COG_OK);
+    assert(cog_runtime_begin(r) == COG_OK);
+    bool sent = false, recovered = false, resumed = false;
+    cog_runtime_step_t step = {0};
+    for (unsigned i = 0; i < 1000 && !step.done; ++i) {
+        cog_runtime_view_t view;
+        if (cog_runtime_view(r, &view) == COG_OK) assert(cog_runtime_ack(r, view.serial) == COG_OK);
+        cog_result_t rc = cog_runtime_step(r, &step);
+        assert(rc == COG_OK || rc == COG_ERROR_AGAIN);
+        cog_mock_state_t provider;
+        assert(cog_mock_provider_state(r->app->provider, &provider) == COG_OK);
+        const cog_provider_request_t *req = provider.last_request;
+        if (started && !recovered) {
+            assert(provider.send_count == 0);
+            if (i > 16 && step.input_ready && !step.publication_pending) {
+                assert(cog_runtime_submit(r, "recover", 7, false) == COG_OK);
+                recovered = true;
+            }
+        } else if (!sent && provider.send_count) {
+            const size_t n = started ? 2U : 1U;
+            assert(req->message_count == n && !strcmp(req->messages[0].content, "sealed"));
+            if (started) assert(!strcmp(req->messages[1].content, "recover"));
+            sent = true;
+        } else if (sent && !started && provider.send_count == 2) {
+            assert(req->message_count == 3 && !strcmp(req->messages[2].content, "later"));
+            assert(!strcmp(req->messages[2].name, "child-2-message"));
+            recovered = true;
+        }
+        if (sent && recovered && step.input_ready && !step.publication_pending) {
+            if (started && !resumed) {
+                assert(cog_runtime_resume_branch(r, 1) == COG_OK);
+                resumed = true;
+            } else if (!started || provider.send_count == 2) {
+                if (started) {
+                    assert(req->message_count == 2 && !strcmp(req->messages[0].content, "sealed"));
+                    assert(!strcmp(req->messages[1].content, "later"));
+                    assert(!strcmp(req->messages[1].name, "child-2-message"));
+                }
+                assert(cog_runtime_shutdown(r) == COG_OK);
+            }
+        }
+    }
+    assert(sent && recovered && step.done);
+    assert(cog_runtime_close(&r, COG_OK) == COG_OK);
+}
+
 static void close_before_begin(void) {
   static const cog_mock_script_t script = {0};
   static const cog_model_t model = {.id = "fixture"};
@@ -213,6 +363,32 @@ static void pinned_resume(void) {
     } else assert(rc==COG_ERROR_AGAIN);
   }
   assert(pair_visible);
+  static const cog_model_t alternate_model = {.id="alternate"};
+  static const cog_model_table_t alternate_models = {&alternate_model,1U};
+  cog_endpoint_t alternate_endpoint = replacement;
+  alternate_endpoint.name = "second-connection";
+  alternate_endpoint.models = &alternate_models;
+  alternate_endpoint.generation = 3U;
+  paired.endpoint = &alternate_endpoint;
+  assert(cog_runtime_select_provider(r,&paired)==COG_ERROR_NOT_FOUND);
+  paired.model_id = alternate_model.id;
+  assert(cog_runtime_select_provider(r,&paired)==COG_OK);
+  bool switched=false;
+  for(size_t i=0U;i<1000U && !switched;i++) {
+    cog_runtime_step_t progress;
+    cog_result_t rc=cog_runtime_step(r,&progress);assert(rc==COG_OK || rc==COG_ERROR_AGAIN);
+    rc=cog_runtime_view(r,&view);
+    if(rc==COG_OK) {
+      switched=view.active_generation==3U && view.instruction_snapshot_id==4U;
+      assert(cog_runtime_ack(r,view.serial)==COG_OK);
+    } else assert(rc==COG_ERROR_AGAIN);
+  }
+  assert(switched);
+  cog_instruction_manifest_t switched_context;
+  assert(cog_instruction_snapshot_view(r->instructions,&switched_context)==COG_OK);
+  assert(strcmp(switched_context.provider_connection,"second-connection")==0);
+  assert(strcmp(switched_context.model_id,"alternate")==0 && switched_context.max_output_tokens==64U);
+  assert(switched_context.source_count==1U && strcmp(switched_context.sources[0].text,"RULE")==0);
   assert(cog_runtime_shutdown(r)==COG_OK);
   cog_runtime_step_t step={0};
   for(size_t i=0U;i<1000U && !step.done;i++) {
@@ -221,6 +397,16 @@ static void pinned_resume(void) {
   }
   assert(step.done);
   assert(cog_runtime_close(&r,COG_OK)==COG_OK);
+  cog_runtime_provider_config_t original = c.provider;
+  cog_endpoint_t wrong = alternate_endpoint;
+  wrong.name = "different-account";
+  c.provider = paired;
+  c.provider.endpoint = &wrong;
+  assert(cog_runtime_new(&r,&c)==COG_ERROR_UNSUPPORTED && !r);
+  c.provider = paired;
+  assert(cog_runtime_new(&r,&c)==COG_OK);
+  assert(cog_runtime_close(&r,COG_OK)==COG_OK);
+  c.provider = original;
   c.mode=COG_RUNTIME_NEW;c.session_id="reduced-test";c.instructions=reduced;
   assert(cog_runtime_new(&r,&c)==COG_OK);
   selection.snapshot_id=4U;selection.max_output_tokens=128U;
@@ -250,7 +436,7 @@ static void pinned_resume(void) {
   c.mode=COG_RUNTIME_INSPECT;c.session_id="runtime-test";c.instructions=NULL;
   c.provider=(cog_runtime_provider_config_t){0};
   assert(cog_runtime_new(&r,&c)==COG_OK);
-  assert(cog_runtime_view(r,&view)==COG_OK && view.instruction_snapshot_id==3U);
+  assert(cog_runtime_view(r,&view)==COG_OK && view.instruction_snapshot_id==4U);
   assert(cog_runtime_begin(r)==COG_ERROR_INVALID_STATE);
   assert(cog_runtime_close(&r,COG_OK)==COG_OK);
   cog_instruction_snapshot_free(reduced);cog_instruction_snapshot_free(broader);
@@ -348,6 +534,7 @@ static void local_delegation(bool pinned,bool control) {
   char directory[]="runtime-delegate-XXXXXX";assert(mkdtemp(directory)!=NULL);
   c.store.backend=&cog_store_file_backend;c.store.base_dir=directory;c.store.require_owner=true;
   cog_prompt_tool_binding_t binding={control ? &cog_runtime_activate_skill_tool : &cog_runtime_delegation_tools.tools[0],control ? COG_PROMPT_TOOL_ASK : COG_PROMPT_TOOL_ALLOW};
+  c.mutable_tool_availability=pinned && !control;
   c.tools.bindings=&binding;c.tools.binding_count=1U;
   cog_instruction_catalog_t *catalog=NULL;
   cog_instruction_snapshot_t *snapshot=NULL,*denied_snapshot=NULL;
@@ -379,6 +566,11 @@ static void local_delegation(bool pinned,bool control) {
     }
   }
   cog_runtime_t *r=NULL;assert(cog_runtime_new(&r,&c)==COG_OK);
+  if (pinned && !control) {
+    const cog_tool_t *tool = binding.descriptor;
+    assert(cog_runtime_set_disabled_tools(r, &tool, 1U)==COG_OK);
+    assert(cog_runtime_set_disabled_tools(r, NULL, 0U)==COG_OK);
+  }
   assert(cog_runtime_begin(r)==COG_OK);
   bool submitted=false,complete=false,stopping=false,child_result=false,answered=false,identity_checked=false;
   cog_runtime_step_t step={0};
@@ -479,6 +671,7 @@ static void background_job_round(bool cancel)
   c.tools.binding_count = 2U;
   c.tools.user = workspace;
   c.session.max_tool_jobs = 2U;
+  if (!cancel) c.session.max_turn_events = 16U;
   c.session.max_tool_job_output_bytes = 64U;
   c.background_job_timeout_ms = 15000U;
   cog_runtime_t *runtime = NULL;
@@ -543,7 +736,7 @@ static void background_job_round(bool cancel)
         assert(gate >= 0 && close(gate) == 0 && close(root) == 0);
       }
       released = true;
-    } else if (released && submitted == 2U && step.input_ready && !step.publication_pending) {
+    } else if (cancel && released && submitted == 2U && step.input_ready && !step.publication_pending) {
       cog_tool_job_record_t job;
       assert(cog_runtime_job(runtime,1U,&job) == COG_OK);
       if (job.state == COG_TOOL_JOB_FINISHED) {
@@ -556,7 +749,7 @@ static void background_job_round(bool cancel)
     if (final && lookup) assert(cog_runtime_shutdown(runtime) == COG_OK);
     if (!step.done) (void)nanosleep(&(struct timespec){0,1000000L},NULL);
   }
-  assert(step.done && submitted == 3U && receipt && unrelated && lookup && final);
+  assert(step.done && submitted == (cancel ? 3U : 2U) && receipt && unrelated && lookup && final);
   assert(cog_runtime_close(&runtime,COG_OK) == COG_OK);
   assert(cog_workspace_free(workspace) == COG_OK);
 
@@ -566,12 +759,18 @@ static void background_job_round(bool cancel)
   cog_session_snapshot_t saved;
   assert(cog_store_new(&store,&c.store) == COG_OK);
   assert(cog_store_load_ex(store,c.session_id,COG_STORE_LOAD_REPLAY,&session,&report) == COG_OK);
-  assert(report.source_version == COG_STORE_FORMAT_V4 && report.indeterminate_jobs == 0U);
+  assert(report.source_version == (cancel ? COG_STORE_FORMAT_V4 : COG_STORE_FORMAT_V6) && report.indeterminate_jobs == 0U);
   assert(cog_session_snapshot_view(session,&saved) == COG_OK && saved.tool_job_count == 1U);
   const cog_tool_job_record_t *job = &saved.tool_jobs[0];
   assert(job->state == COG_TOOL_JOB_FINISHED && job->outcome != NULL);
   assert(job->outcome->status == (cancel ? COG_ERROR_ABORTED : COG_OK));
   if (!cancel) assert(strcmp(job->outcome->output,"job-output") == 0);
+  if (!cancel) {
+    assert(saved.turn_event_count == 3U);
+    const cog_turn_admission_t *row = &saved.turn_events[2];
+    assert(row->node_id && row->event.kind == COG_TURN_JOB_RESULT && row->event.source_id == 1U);
+    assert(strstr(row->event.text, "job-output") && strstr(row->event.text, "exit_status=0"));
+  }
   size_t launches = 0U, lookups = 0U;
   for (size_t i = 0U; i < saved.node_count; i++) {
     const cog_message_t *msg = saved.nodes[i].message;
@@ -594,6 +793,11 @@ int main(int argc, char **argv) {
     return 0;
   }
   stream_without_terminal();
+  queued_turn_batch(false, false);
+  queued_turn_batch(true, false);
+  queued_turn_batch(true, true);
+  resume_inbox_dispatch(false);
+  resume_inbox_dispatch(true);
   close_before_begin();
   pinned_resume();
   coordinated_close();

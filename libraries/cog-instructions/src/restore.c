@@ -13,7 +13,7 @@ static bool bytes_eq(const char *a, const char *b, size_t n) {
 }
 static bool same(const cog_instruction_manifest_t *a, const cog_instruction_manifest_t *b) {
     if (a->version != b->version || a->catalog_generation != b->catalog_generation ||
-        a->snapshot_id != b->snapshot_id || !ci_equal(a->workspace_root_id, b->workspace_root_id) ||
+        a->snapshot_id != b->snapshot_id || !ci_equal(a->provider_connection, b->provider_connection) || !ci_equal(a->workspace_root_id, b->workspace_root_id) ||
         !ci_equal(a->scope, b->scope) || !ci_equal(a->agent_name, b->agent_name) ||
         !ci_equal(a->model_id, b->model_id) || !ci_equal(a->template_id, b->template_id) ||
         a->template_revision != b->template_revision ||
@@ -164,6 +164,7 @@ cog_result_t cog_instruction_snapshot_restore(cog_instruction_snapshot_t **out,
     }
     cog_instruction_selection_t selection = {.snapshot_id = m->snapshot_id,
                                              .workspace_root_id = m->workspace_root_id,
+                                             .provider_connection = m->provider_connection,
                                              .scope = m->scope,
                                              .agent_name = m->agent_name,
                                              .skill_names = m->active_skills,

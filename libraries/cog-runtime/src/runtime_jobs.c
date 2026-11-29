@@ -267,6 +267,8 @@ cog_result_t cli_runtime_job_service(cog_runtime_t *r,uint64_t *deadline)
             cog_session_tool_job_mark_uncertain(r->app->session,r->background_id):
             cog_session_tool_job_finish(r->app->session,r->background_id,&out,NULL);
         if(rc==COG_OK)rc=cog_cli_save(r->app);
+        if(rc==COG_OK && out.status!=COG_ERROR_INDETERMINATE && r->config.session.max_turn_events)
+            ++r->app->ready_turn_events;
         if(rc==COG_OK && out.status==COG_ERROR_INDETERMINATE)rc=out.status;
     }
     cog_result_t released=cog_toolkit_execution_free(execution);

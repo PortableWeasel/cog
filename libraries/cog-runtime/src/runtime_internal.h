@@ -50,6 +50,9 @@ struct cog_runtime {
   bool begun, shutdown, offline, in_call;
   cog_cli_configuration_t *future_configuration;
   cog_provider_t *future_provider;
+  bool future_selection;
+  const cog_instruction_snapshot_t *selection_base;
+  cog_result_t selection_error;
   cog_provider_prompt_compiler_t *future_compiler;
   cog_runtime_provider_config_t future;
   cog_runtime_instruction_change_t *future_instructions;
@@ -95,6 +98,9 @@ cog_result_t cli_runtime_new_admitted(cog_runtime_t **out,
 cog_result_t cli_runtime_app_close(cog_cli_app_t **app, cog_result_t primary);
 cog_result_t cli_runtime_initial_preflight(cog_cli_app_t *app);
 cog_result_t cli_runtime_initial_context(cog_cli_app_t *app);
+cog_result_t cli_runtime_admit_event(cog_runtime_t *runtime, uint64_t branch,
+    const cog_turn_event_t *event, uint64_t *sequence);
+cog_result_t cli_runtime_select_for_continuation(cog_runtime_t *runtime);
 cog_result_t cli_runtime_activate(cog_runtime_t *runtime);
 cog_result_t cli_runtime_compile(cog_cli_app_t *app,
                                  cog_provider_request_t *request);

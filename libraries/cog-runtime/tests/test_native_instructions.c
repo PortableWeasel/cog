@@ -5,6 +5,7 @@
 #include <cog/openrouter.h>
 #include <cog/runtime_instructions.h>
 #include <cog/workspace.h>
+#include <cog/workspace_instructions.h>
 #include <curl/curl.h>
 #include <poll.h>
 #include <stdio.h>
@@ -45,7 +46,7 @@ static void diagnose(cog_cli_host_runtime_t *host,cli_executor_slot_t *slot) {
 int main(int argc,char **argv) {
     bool failed=false,global=false,submitted=false,complete=false,native_seen=false,saved_seen=false;uint64_t reported_result=0U;
     cog_result_t rc=COG_OK;cog_runtime_t *runtime=NULL;cog_net_ctx_t *net=NULL;
-    cog_instruction_catalog_t *catalog=NULL;cog_instruction_snapshot_t *snapshot=NULL;
+    cog_instruction_snapshot_t *snapshot=NULL;
     CHECK(argc==7); /* worker executable, CA, URL, workspace, store, worker socket */
     CHECK(curl_global_init(CURL_GLOBAL_DEFAULT)==CURLE_OK);global=true;
     cog_net_config_t transport={.host_runtime_initialized=true,.dependency_memory=COG_NET_DEPENDENCY_MEMORY_DYNAMIC,
@@ -65,6 +66,8 @@ int main(int argc,char **argv) {
         {&cog_runtime_read_skill_resource_tool,COG_PROMPT_TOOL_ALLOW},
         {&cog_workspace_tools.tools[0],COG_PROMPT_TOOL_ALLOW}};
     cog_runtime_scope_binding_t scope={&cog_workspace_tools.tools[0],"path",NULL,true};
+    char selected_directory[4096];
+    CHECK(cog_workspace_resolve_directory(argv[4],"project",selected_directory,sizeof(selected_directory))==COG_OK);
     cog_instruction_source_root_t root={"root",argv[4]};
     cog_instruction_source_config_t sources={&root,1,{1,4096,8192,65536,16,16,2,16}};
     cog_runtime_workers_t workers={.executable=argv[1],.socket_path=argv[6],.workspace_root=argv[4],
@@ -72,7 +75,7 @@ int main(int argc,char **argv) {
         .request_budget=32,.tool_mask=1,.shutdown_ms=5000};
     cog_runtime_config_t config={.mode=COG_RUNTIME_NEW,.instruction_mode=COG_RUNTIME_INSTRUCTIONS_PINNED,
         .session_id="native-instructions",.store={.backend=&cog_store_file_backend,.base_dir=argv[5],.require_owner=true},
-        .session={.max_nodes=1024,.max_payload_bytes=2097152,.max_tool_calls_per_message=16,
+        .session={.working_directory=selected_directory,.max_nodes=1024,.max_payload_bytes=2097152,.max_tool_calls_per_message=16,
             .max_contexts=32,.max_context_bindings=64,.max_context_bytes=2097152},
         .limits={.max_input_bytes=4096,.max_queued_inputs=1,.max_view_bytes=1048576,
             .max_context_bytes=65536,.max_tool_output_bytes=8192,.max_instruction_bytes=65536,
@@ -81,19 +84,14 @@ int main(int argc,char **argv) {
         .provider={.endpoint=&endpoint,.model_id=model.id,.prompt_template=&cog_openrouter_prompt_template,
             .compiler_limits={256,128,16,64,65536,262144,65536}},
         .tools={.table=&cog_workspace_tools,.bindings=bindings,.binding_count=4},
-        .workspace_root_id="root",.scopes=&scope,.scope_count=1,.sources=&sources,.workers=&workers,
+        .workspace_root_id="root",.tool_scope_base="project",.scopes=&scope,.scope_count=1,.sources=&sources,.workers=&workers,
         .instruction_limits={32,16,4096,8192,4096,262144,128,16,16,16}};
-    static const char role[]="---\ncog-agent: 1\nname: reader\ndescription: Read with skills\ntools: read_file activate_skill read_skill_resource\n---\nNAMED_CHILD_ROLE\n";
-    static const char skill[]="---\nname: check\ndescription: Check resource\n---\nPRIVATE_SKILL_BODY\n";
-    cog_instruction_source_t input[]={
-        {COG_INSTRUCTION_HOST,"root","host.md","",NULL,0,"HOST_ROOT",9},
-        {COG_INSTRUCTION_AGENT,"root","agents/reader.md","",NULL,0,role,sizeof(role)-1},
-        {COG_INSTRUCTION_SKILL,"root","skills/check/SKILL.md","",NULL,0,skill,sizeof(skill)-1}};
-    rc=cog_instruction_catalog_new(&catalog,&config.instruction_limits,1,input,3,NULL);CHECK(rc==COG_OK);
-    cog_instruction_selection_t selection={.snapshot_id=1,.workspace_root_id="root",.scope="",
+    const cog_instruction_source_t host_prompt = {COG_INSTRUCTION_HOST,"root","host.md","",NULL,0,"HOST_ROOT",9};
+    const cog_workspace_instructions_t workspace = {&sources,"project/agents","project/skills",&host_prompt,1,1};
+    cog_instruction_selection_t selection={.snapshot_id=1,.workspace_root_id="root",.scope="project",
         .model_id=model.id,.template_id=cog_openrouter_prompt_template.id,.template_revision=cog_openrouter_prompt_template.revision,
         .max_context_bytes=65536,.max_output_tokens=512,.max_tool_rounds=8,.bindings=bindings,.binding_count=4};
-    rc=cog_instruction_snapshot_new(&snapshot,catalog,&config.instruction_limits,&selection,NULL,0,NULL);CHECK(rc==COG_OK);
+    rc=cog_workspace_instruction_snapshot_new(&snapshot,&workspace,&config.instruction_limits,&selection);CHECK(rc==COG_OK);
     config.instructions=snapshot;
     rc=cog_runtime_new(&runtime,&config);CHECK(rc==COG_OK);
     rc=cog_runtime_begin(runtime);CHECK(rc==COG_OK);
@@ -159,7 +157,7 @@ finish:
         cog_result_t closed=cog_runtime_close(&runtime,COG_OK);
         if(closed!=COG_OK || runtime!=NULL)failed=true;
     }
-    cog_instruction_snapshot_free(snapshot);cog_instruction_catalog_free(catalog);
+    cog_instruction_snapshot_free(snapshot);
     if(net!=NULL)cog_net_free(net);
     if(global)curl_global_cleanup();
     return failed?1:0;

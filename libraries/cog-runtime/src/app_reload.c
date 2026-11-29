@@ -199,6 +199,7 @@ static bool fixed_options_equal(const cog_cli_options_t *a, const cog_cli_option
         same_text(a->queue_text, b->queue_text) &&
         same_text(a->config_path, b->config_path) &&
         same_text(a->workspace_root, b->workspace_root) &&
+        same_text(a->working_directory, b->working_directory) &&
         a->session_action == b->session_action &&
         a->fork_node_id == b->fork_node_id &&
         a->previous_processes_fenced == b->previous_processes_fenced &&

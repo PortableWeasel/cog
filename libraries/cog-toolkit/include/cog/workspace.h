@@ -30,7 +30,21 @@ typedef struct cog_workspace_config {
        selects PATH=/usr/bin:/bin and LC_ALL=C.UTF-8, no inherited credentials. */
     size_t environment_count;
     bool enable_commands; /**< Default false; per-call ALLOW still required. */
+    /** Optional directory relative to root, or an absolute path within root. Open with descriptor-relative
+     * traversal at construction. File paths and command cwd then resolve
+     * relative to this directory for this workspace instance. */
+    const char *working_directory;
 } cog_workspace_config_t;
+/** @brief Resolve a session directory under the host-selected root.
+ * Opens both directories with the same no-follow traversal used by tools.
+ * Accepts a relative path or an absolute path beneath root. Pass "." for the root. Copies the absolute path including its terminator
+ * to output on success. Returns IO for a missing or inaccessible directory,
+ * INVALID_ARG for a malformed selection and OVERFLOW for insufficient space.
+ * No process cwd change, tool creation, permission grant or retained borrow.
+ */
+cog_result_t cog_workspace_resolve_directory(const char *root, const char *selected,
+    char *output, size_t capacity);
+
 /**
  * @brief Open workspace root and reserve bounded traversal/edit workspaces.
  * @param[out] out Owned workspace; NULL on failure.
