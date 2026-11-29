@@ -71,6 +71,8 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
 {
     const cog_cli_options_t *options = cog_cli_configuration_options(startup);
     const size_t context = options->max_context_bytes;
+    const bool pinned = agent != NULL || saved->profile.system_prompt_file[0] != '\0';
+    const bool jobs = options->background_job_timeout_ms != 0U;
     if (context > (SIZE_MAX - INSTRUCTION_BYTES) / 32U) return COG_ERROR_LIMIT;
     if (adopt_legacy && !options->previous_processes_fenced) return COG_ERROR_DENIED;
 
@@ -91,14 +93,17 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     cog_runtime_config_t config = {
         .mode = fresh ? COG_RUNTIME_NEW : COG_RUNTIME_RESUME,
         .instruction_mode = adopt_legacy ? COG_RUNTIME_INSTRUCTIONS_ADOPT_LEGACY :
-            COG_RUNTIME_INSTRUCTIONS_PINNED,
+            pinned ? COG_RUNTIME_INSTRUCTIONS_PINNED : COG_RUNTIME_INSTRUCTIONS_DISABLED,
         .session_id = fresh ? options->session_id : options->source_session_id,
         .previous_processes_fenced = options->previous_processes_fenced,
-        .session = {.max_payload_bytes = context * 4U, .max_contexts = CONTEXT_SLOTS,
-            .max_context_bindings = 2U * CONTEXT_SLOTS, .max_context_bytes = CONTEXT_SLOTS * INSTRUCTION_BYTES,
+        .session = {.max_payload_bytes = context * 4U, .max_contexts = pinned ? CONTEXT_SLOTS : 0U,
+            .max_context_bindings = pinned ? 2U * CONTEXT_SLOTS : 0U,
+            .max_context_bytes = pinned ? CONTEXT_SLOTS * INSTRUCTION_BYTES : 0U,
+            .max_tool_jobs = jobs ? options->max_tool_jobs : 0U,
+            .max_tool_job_output_bytes = jobs ? options->max_tool_job_output_bytes : 0U,
             .working_directory = options->working_directory},
         .store = {.base_dir = options->store_dir, .require_owner = true,
-            .required_capabilities = COG_STORE_CAP_CONTEXT_V3,
+            .required_capabilities = pinned ? COG_STORE_CAP_CONTEXT_V3 : 0U,
             .max_record_bytes = context * 16U + CONTEXT_SLOTS * INSTRUCTION_BYTES},
         .limits = {.max_input_bytes = context, .max_queued_inputs = CLI_INPUTS,
             .max_view_bytes = context * 16U, .max_context_bytes = context,
@@ -111,14 +116,15 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
         .provider = {.endpoint = &endpoint, .model_id = options->model_id,
             .compiler_limits = {CLI_NODES + 1U, 128U, 16U, 64U, context,
                 context * 8U + INSTRUCTION_BYTES, context + INSTRUCTION_BYTES}},
-        .workspace_root_id = "workspace"
+        .workspace_root_id = pinned ? "workspace" : NULL,
+        .background_job_timeout_ms = options->background_job_timeout_ms
     };
     const cog_instruction_source_limits_t reader_limits = {1U, 4096U, 65536U, 131072U, 64U, 32U, 64U, 8192U};
     char root[4096], directory[4096], owner_directory[4096];
     const cog_instruction_source_root_t workspace = {config.workspace_root_id, root};
     const cog_instruction_source_config_t reader = {&workspace, 1U, reader_limits};
-    cog_prompt_tool_binding_t bindings[7];
-    cog_runtime_scope_binding_t scopes[4];
+    cog_prompt_tool_binding_t bindings[9];
+    cog_runtime_scope_binding_t scopes[5];
     cog_result_t rc = COG_OK;
     const cog_prompt_tool_policy_t policy = options->tool_policy == COG_CLI_TOOL_POLICY_ALLOW ?
         COG_PROMPT_TOOL_ALLOW : options->tool_policy == COG_CLI_TOOL_POLICY_ASK ?
@@ -134,20 +140,33 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
         }
         rc = cog_workspace_resolve_directory(root, selected, directory, sizeof(directory));
         if (rc != COG_OK) goto done;
-        config.tool_scope_base = workspace_scope(root, directory);
-        if (!config.tool_scope_base) { rc = COG_ERROR_DENIED; goto done; }
         if (fresh) config.session.working_directory = directory;
-        config.sources = &reader;
+        if (pinned) {
+            config.tool_scope_base = workspace_scope(root, directory);
+            if (!config.tool_scope_base) { rc = COG_ERROR_DENIED; goto done; }
+            config.sources = &reader;
+        }
         config.tools.table = &cog_workspace_tools;
         config.tools.bindings = bindings;
-        config.tools.binding_count = sizeof(scopes) / sizeof(scopes[0]);
-        config.scopes = scopes;
-        config.scope_count = config.tools.binding_count;
+        if (cog_workspace_tools.count > sizeof(scopes) / sizeof(scopes[0]) - 1U) {
+            rc = COG_ERROR_LIMIT; goto done;
+        }
+        config.tools.binding_count = cog_workspace_tools.count;
         for (size_t i = 0; i < config.tools.binding_count; ++i) {
             const cog_tool_t *tool = &cog_workspace_tools.tools[i];
             const bool file = i == 0U || i == 2U;
             bindings[i] = (cog_prompt_tool_binding_t){tool, policy};
             scopes[i] = (cog_runtime_scope_binding_t){tool, i == 3U ? "cwd" : "path", file ? NULL : "", file};
+        }
+        if (pinned) {
+            config.scopes = scopes;
+            config.scope_count = cog_workspace_tools.count;
+        }
+        if (jobs) {
+            bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_workspace_start_background_tool, policy};
+            bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_runtime_background_status_tool, policy};
+            config.scopes = scopes;
+            scopes[config.scope_count++] = (cog_runtime_scope_binding_t){&cog_workspace_start_background_tool, "cwd", "", false};
         }
     }
     cog_runtime_workers_t workers = {0};
@@ -181,7 +200,7 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     }
     config.provider.prompt_template = endpoint.vtable == &cog_chat_completions_provider_vtable ?
         &cog_chat_completions_prompt_template : &cog_openrouter_prompt_template;
-    if (fresh || adopt_legacy) {
+    if (pinned && (fresh || adopt_legacy)) {
         const cog_runtime_settings_sources_t sources = {.directory = saved->directory,
             .system_prompt_file = saved->profile.system_prompt_file[0] ? saved->profile.system_prompt_file : NULL,
             .agent_file = agent ? saved->agent_file : NULL, .catalog_generation = 1U,
@@ -211,7 +230,7 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
         rc = cli_runtime_new_admitted(&runtime, &config, &admission);
         configuration = NULL; /* Admission consumes the configuration on success and failure. */
     }
-    if (rc == COG_OK && !fresh && !adopt_legacy) {
+    if (rc == COG_OK && pinned && !fresh && !adopt_legacy) {
         cog_instruction_manifest_t manifest;
         rc = cog_instruction_snapshot_view(runtime->instructions, &manifest);
         if (rc == COG_OK && ((agent == NULL) != (manifest.agent_name == NULL) ||

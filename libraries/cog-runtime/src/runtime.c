@@ -212,7 +212,8 @@ cog_result_t cli_runtime_cache_publish(cog_runtime_t *r,
   *snapshot = NULL;
   return rc;
 }
-static cog_result_t validate_config(const cog_runtime_config_t *c, bool host_generated_id) {
+static cog_result_t validate_config(const cog_runtime_config_t *c, const cog_cli_configuration_t *host,
+                                    bool host_generated_id) {
   if (c == NULL || (c->session_id == NULL && (!host_generated_id || c->mode != COG_RUNTIME_NEW)))
     return COG_ERROR_NULL_PTR;
   if (c->mode < COG_RUNTIME_NEW || c->mode > COG_RUNTIME_INSPECT ||
@@ -323,12 +324,16 @@ static cog_result_t validate_config(const cog_runtime_config_t *c, bool host_gen
     if(!c->store.require_owner || (c->store.backend!=NULL &&
        (c->store.backend->capabilities & COG_STORE_CAP_TOOL_JOBS_V4)==0U))
       return COG_ERROR_UNSUPPORTED;
-    if(!start_bound || !status_bound || c->tools.user==NULL || c->session.max_tool_jobs==0U ||
+    const cog_cli_options_t *options = cog_cli_configuration_options(host);
+    bool application_workspace = c->tools.user == NULL && options != NULL && options->workspace_root != NULL;
+    if(!start_bound || !status_bound || (!application_workspace && c->tools.user==NULL) || c->session.max_tool_jobs==0U ||
        c->session.max_tool_job_output_bytes==0U || c->scopes==NULL)return COG_ERROR_INVALID_ARG;
-    bool enabled=false;
-    cog_result_t permission=cog_workspace_commands_enabled(c->tools.user,&enabled);
-    if(permission!=COG_OK)return permission;
-    if(!enabled)return COG_ERROR_UNSUPPORTED;
+    if (!application_workspace) {
+      bool enabled=false;
+      cog_result_t permission=cog_workspace_commands_enabled(c->tools.user,&enabled);
+      if(permission!=COG_OK)return permission;
+      if(!enabled)return COG_ERROR_UNSUPPORTED;
+    }
     size_t cap=c->limits.max_tool_output_bytes;
     if(cap>c->limits.max_context_bytes)cap=c->limits.max_context_bytes;
     if(cap<256U || c->session.max_tool_job_output_bytes>(cap-256U)/6U)return COG_ERROR_LIMIT;
@@ -378,7 +383,7 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
   cog_cli_configuration_t *supplied=override==NULL ? NULL : override->configuration;
   if (out == NULL) { cog_cli_configuration_free(supplied); return COG_ERROR_NULL_PTR; }
   *out = NULL;
-  cog_result_t rc = validate_config(config, supplied != NULL || installed != NULL);
+  cog_result_t rc = validate_config(config, supplied, supplied != NULL || installed != NULL);
   if (rc != COG_OK) { cog_cli_configuration_free(supplied); return rc; }
   cog_runtime_t *r = calloc(1U, sizeof(*r));
   if (r == NULL) { cog_cli_configuration_free(supplied); return COG_ERROR_NOMEM; }

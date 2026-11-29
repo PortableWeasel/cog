@@ -342,3 +342,19 @@ Children run noninteractively, so an effective `ask` policy denies the tool
 call. `--children` limits admitted child attempts and `--child-requests`
 sets their aggregate provider request budget.
 See the [headless launch and attach example](../../docs/README.md#headless-coordinator-controller-and-watcher).
+## Standalone background jobs
+
+Use `--job-timeout-ms N` with a REAL durable session and an explicit
+`--workspace`. Zero disables launches and overrides an inherited timeout.
+`--max-jobs` reserves 1–64 retained records and defaults to 8.
+`--job-output-bytes` bounds each record's output and defaults to 4096.
+The equivalent environment variables are `COG_JOB_TIMEOUT_MS`,
+`COG_MAX_JOBS`, and `COG_JOB_OUTPUT_BYTES`. The legacy `--config` keys are
+`jobs.timeout-ms`, `jobs.max-retained`, and `jobs.output-bytes`.
+
+The terminal prints the job token after its launch receipt is committed.
+Use `/job-status TOKEN` to read its committed state and
+`/job-cancel TOKEN` to request cancellation. A later status can confirm
+termination. The same-session terminal can accept more prompts while the
+job runs. Single-prompt exit, interactive EOF, and `/quit` drain the
+owned job before releasing the session.

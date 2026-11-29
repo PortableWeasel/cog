@@ -44,7 +44,13 @@ const cli_field_t cog_cli_fields[] = {
     FIELD("--store-mode", NULL, "store.mode", "COG_STORE_MODE", COG_CLI_OPT_STORE_MODE,
           store_mode, CLI_STORE, false),
     FIELD("--store", "-d", "store.directory", "COG_STORE_DIR", COG_CLI_OPT_STORE_DIR,
-          store_dir, CLI_STRING, false)};
+          store_dir, CLI_STRING, false),
+    FIELD("--job-timeout-ms", NULL, "jobs.timeout-ms", "COG_JOB_TIMEOUT_MS",
+          COG_CLI_OPT_JOB_TIMEOUT, background_job_timeout_ms, CLI_U32, true),
+    FIELD("--max-jobs", NULL, "jobs.max-retained", "COG_MAX_JOBS",
+          COG_CLI_OPT_JOB_COUNT, max_tool_jobs, CLI_SIZE, true),
+    FIELD("--job-output-bytes", NULL, "jobs.output-bytes", "COG_JOB_OUTPUT_BYTES",
+          COG_CLI_OPT_JOB_OUTPUT, max_tool_job_output_bytes, CLI_SIZE, true)};
 const size_t cog_cli_field_count = sizeof(cog_cli_fields) / sizeof(cog_cli_fields[0]);
 void cog_cli_options_defaults(cog_cli_options_t *o)
 {
@@ -62,6 +68,8 @@ void cog_cli_options_defaults(cog_cli_options_t *o)
     o->max_context_bytes = 1024U * 1024U;
     o->max_retries = 1U;
     o->max_retry_elapsed_ms = 10000U;
+    o->max_tool_jobs = 8U;
+    o->max_tool_job_output_bytes = 4096U;
 }
 /* Validate protocol identifiers without imposing Unicode rules on filesystem
  * paths. Range checks reject overlong scalars, surrogates and values >10FFFF. */

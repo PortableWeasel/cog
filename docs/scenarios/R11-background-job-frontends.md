@@ -122,3 +122,8 @@ remain shared conversation text, including anything explicitly quoted there.
 | ASK and scope change | Deny ALLOW before detail ACK and after expired/replaced proposal, changed scope, lease or branch. A successful detail fetch alone launches zero helpers. |
 | Backpressure and close | Full command lane allows cancellation service; full private-result capacity refuses before effects. Shutdown drives helper drain and store commit. Detached EOF preserves supervision. |
 | Version compatibility | V1 HELLO, ordinary results and existing command bytes stay valid. Job-capable attach reports unsupported/incompatible peer explicitly; a v1 server receives no subsequent job command. |
+
+The installed terminal path is exercised by `cli-chat-completions-history`.
+It checks opt-in bounds and explicit zero, escaped ASK detail, continued
+same-session input, status and duplicate cancellation without provider calls,
+and a single-prompt exit whose checkpoint restores the cancelled job.

@@ -232,7 +232,7 @@ int main(int argc, char **argv)
     masked = true;
     signal_fd = signalfd(-1, &signals, SFD_CLOEXEC | SFD_NONBLOCK);
     if (signal_fd < 0) { rc = COG_ERROR_IO; goto done; }
-    if (pinned) {
+    if (pinned || effective->background_job_timeout_ms != 0U) {
         if (pinned_host && options.session_action != COG_CLI_SESSION_NEW && options.session_action != COG_CLI_SESSION_RESUME) {
             fputs("cog-cli: pinned headless sessions support new sessions and --resume\n", stderr);
             rc = COG_ERROR_UNSUPPORTED; goto done;

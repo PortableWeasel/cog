@@ -11,9 +11,55 @@
 #include <stdlib.h>
 #include <string.h>
 #include <poll.h>
+#include <limits.h>
 #include <sys/signalfd.h>
 #include <unistd.h>
 extern cog_result_t cli_read_signal(cog_cli_app_t *app);
+typedef struct terminal_policy {
+    cog_runtime_policy_t selected;
+    char call_id[CLI_ID_BYTES], tool_name[CLI_ID_BYTES], arguments[CLI_ARGUMENT_BYTES];
+} terminal_policy_t;
+typedef struct terminal_runtime_state {
+    terminal_policy_t policy;
+    char *job_reply;
+    size_t job_reply_capacity;
+    uint64_t job_receipt;
+} terminal_runtime_state_t;
+
+static cog_result_t terminal_job_command(cog_cli_app_t *app, const char *line,
+    terminal_runtime_state_t *state, bool *handled)
+{
+    const char *token;
+    bool cancel;
+    if (strncmp(line, "/job-status ", 12U) == 0 || strcmp(line, "/job-status") == 0) {
+        token = line + 11U; cancel = false;
+    } else if (strncmp(line, "/job-cancel ", 12U) == 0 || strcmp(line, "/job-cancel") == 0) {
+        token = line + 11U; cancel = true;
+    } else return COG_OK;
+    *handled = true;
+    cog_tool_job_id_t id;
+    cog_result_t rc = cli_job_token_parse(*token == ' ' ? token + 1U : token, &id);
+    if (rc == COG_OK && cancel) {
+        rc = cog_cli_app_job_cancel(app, id);
+        if (rc == COG_OK)
+            return fputs("Job cancellation requested\n", app->out) >= 0 && fflush(app->out) == 0 ?
+                COG_OK : COG_ERROR_IO;
+    } else if (rc == COG_OK) {
+        cog_tool_job_record_t job;
+        rc = cog_cli_app_job(app, id, &job);
+        if (rc == COG_OK) {
+            if (!state || !state->job_reply) return COG_ERROR_INVALID_STATE;
+            size_t bytes;
+            rc = cli_job_status_json(&job, state->job_reply, state->job_reply_capacity, &bytes);
+            if (rc == COG_OK)
+                return fwrite(state->job_reply, 1U, bytes, app->out) == bytes &&
+                    fputc('\n', app->out) != EOF && fflush(app->out) == 0 ? COG_OK : COG_ERROR_IO;
+        }
+    }
+    return fprintf(stderr, "cog-cli: job command: %s\n", cog_cli_result_name(rc)) >= 0 &&
+        fflush(stderr) == 0 ? COG_OK : COG_ERROR_IO;
+}
+
 static cog_result_t terminal_decision(cog_cli_app_t *app,
     const cog_runtime_policy_t *policy, bool allow)
 {
@@ -27,7 +73,7 @@ static cog_result_t terminal_decision(cog_cli_app_t *app,
     return rc;
 }
 
-static cog_result_t line(cog_cli_app_t *app, const cog_runtime_policy_t *policy)
+static cog_result_t line(cog_cli_app_t *app, terminal_runtime_state_t *runtime)
 {
     while (app->line_length != 0U && app->line[app->line_length - 1U] == '\r') app->line_length--;
     app->line[app->line_length] = '\0';
@@ -38,13 +84,17 @@ static cog_result_t line(cog_cli_app_t *app, const cog_runtime_policy_t *policy)
     bool reload_handled = false;
     rc = cog_cli_reload_command(app, app->line, &reload_handled);
     if (reload_handled || rc != COG_OK) { app->line_length = 0U; return rc; }
+    bool job_handled = false;
+    rc = terminal_job_command(app, app->line, runtime, &job_handled);
+    if (job_handled || rc != COG_OK) { app->line_length = 0U; return rc; }
+    const cog_runtime_policy_t *policy = runtime ? &runtime->policy.selected : NULL;
     if (app->policy_prompt) {
         if (strcmp(app->line, "allow") == 0) rc = terminal_decision(app, policy, true);
         else if (strcmp(app->line, "deny") == 0) rc = terminal_decision(app, policy, false);
         else if (fprintf(stderr, "Type allow or deny: ") < 0 || fflush(stderr) != 0)
             rc = COG_ERROR_IO;
     } else if (strcmp(app->line, "/quit") == 0 || strcmp(app->line, "/exit") == 0)
-        rc = cog_cli_app_shutdown(app);
+        rc = app->runtime_owner ? cog_runtime_shutdown(app->runtime_owner) : cog_cli_app_shutdown(app);
     else if (strcmp(app->line, "/cancel") == 0) rc = cog_cli_app_cancel(app);
     else if (app->line_length != 0U) {
         bool handled;
@@ -59,13 +109,14 @@ static cog_result_t line(cog_cli_app_t *app, const cog_runtime_policy_t *policy)
     return rc;
 }
 static cog_result_t terminal_input(cog_cli_app_t *app, uint32_t max_wait_ms,
-    const cog_runtime_policy_t *policy)
+    terminal_runtime_state_t *runtime)
 {
     struct pollfd fds[2];
     nfds_t count = 0U;
-    if (app->opts.interactive && !app->stdin_eof) fds[count++] = (struct pollfd){STDIN_FILENO, POLLIN, 0};
+    if (app->opts.interactive && !app->stdin_eof && !app->shutdown)
+        fds[count++] = (struct pollfd){STDIN_FILENO, POLLIN, 0};
     if (app->signal_fd >= 0) fds[count++] = (struct pollfd){app->signal_fd, POLLIN, 0};
-    int ready = poll(fds, count, (int)max_wait_ms);
+    int ready = poll(fds, count, max_wait_ms > (uint32_t)INT_MAX ? INT_MAX : (int)max_wait_ms);
     if (ready < 0) return errno == EINTR ? COG_OK : COG_ERROR_IO;
     cog_result_t rc = cli_read_signal(app);
     if (rc != COG_OK) return rc;
@@ -74,10 +125,10 @@ static cog_result_t terminal_input(cog_cli_app_t *app, uint32_t max_wait_ms,
         ssize_t n = read(STDIN_FILENO, &byte, 1U);
         if (n == 0) {
             app->stdin_eof = true;
-            if (app->policy_prompt) return terminal_decision(app, policy, false);
-            if (app->line_length != 0U) return line(app, policy);
+            if (app->policy_prompt) return terminal_decision(app, runtime ? &runtime->policy.selected : NULL, false);
+            if (app->line_length != 0U) return line(app, runtime);
         } else if (n < 0) return errno == EINTR || errno == EAGAIN ? COG_OK : COG_ERROR_IO;
-        else if (byte == '\n') return line(app, policy);
+        else if (byte == '\n') return line(app, runtime);
         else if (app->line_length + 1U >= sizeof(app->line)) return COG_ERROR_LIMIT;
         else app->line[app->line_length++] = byte;
     }
@@ -390,10 +441,22 @@ static void terminal_error(cog_cli_app_t *app,const char *label,cog_result_t err
 { (void)app; (void)fprintf(stderr,"cog-cli: %s: %s\n",label,cog_cli_result_name(error)); }
 static const cli_frontend_t terminal = { terminal_open,terminal_close,terminal_log,terminal_text,terminal_usage,terminal_ask,terminal_error,terminal_idle,cog_cli_metadata_run };
 
-typedef struct terminal_policy {
-    cog_runtime_policy_t selected;
-    char call_id[CLI_ID_BYTES], tool_name[CLI_ID_BYTES], arguments[CLI_ARGUMENT_BYTES];
-} terminal_policy_t;
+static cog_result_t terminal_job_receipts(cog_cli_app_t *app, uint64_t *latest, bool render)
+{
+    cog_session_snapshot_t snapshot;
+    cog_result_t rc = cog_session_snapshot_view(app->session, &snapshot);
+    if (rc != COG_OK) return rc;
+    uint64_t high = *latest;
+    for (size_t i = 0U; i < snapshot.tool_job_count; ++i) {
+        const cog_tool_job_record_t *job = &snapshot.tool_jobs[i];
+        if (job->receipt_node_id <= *latest) continue;
+        if (render && (fprintf(stderr, "Job job-%016" PRIx64 " accepted\n", job->id) < 0 ||
+            fflush(stderr) != 0)) return COG_ERROR_IO;
+        if (job->receipt_node_id > high) high = job->receipt_node_id;
+    }
+    *latest = high;
+    return COG_OK;
+}
 
 static cog_result_t terminal_publish(cog_runtime_t *runtime, terminal_policy_t *policy)
 {
@@ -437,24 +500,34 @@ cog_result_t cog_cli_terminal_drive(cog_runtime_t *runtime, bool interactive,
         (fprintf(stderr, "Session: %s\n", cog_session_id(app->session)) < 0 || fflush(stderr) != 0))
         primary = COG_ERROR_IO;
     if (primary != COG_OK) return primary;
+    terminal_runtime_state_t state = {0};
+    if (runtime->config.background_job_timeout_ms) {
+        state.job_reply_capacity = 256U + runtime->config.session.max_tool_job_output_bytes * 6U;
+        state.job_reply = malloc(state.job_reply_capacity);
+        if (!state.job_reply) return COG_ERROR_NOMEM;
+        primary = terminal_job_receipts(app, &state.job_receipt, false);
+    }
+    if (primary != COG_OK) { free(state.job_reply); return primary; }
     primary = cog_runtime_begin(runtime);
-    if (primary != COG_OK && !runtime->begun) return primary;
+    if (primary != COG_OK && !runtime->begun) { free(state.job_reply); return primary; }
     if (primary != COG_OK) cog_cli_app_stop(app);
-    terminal_policy_t policy = {0};
     cog_runtime_step_t step = {0};
     while (!step.done) {
         cog_result_t rc = cog_runtime_step(runtime, &step);
         if (rc == COG_ERROR_AGAIN) rc = COG_OK;
         if (rc == COG_OK) rc = step.outcome;
-        if (rc == COG_OK && primary == COG_OK && !step.done) rc = terminal_publish(runtime, &policy);
+        if (rc == COG_OK && primary == COG_OK && state.job_reply)
+            rc = terminal_job_receipts(app, &state.job_receipt, true);
+        if (rc == COG_OK && primary == COG_OK && !step.done) rc = terminal_publish(runtime, &state.policy);
         if (rc == COG_OK && primary == COG_OK && !step.done)
-            rc = terminal_input(app, step.max_wait_ms, &policy.selected);
+            rc = terminal_input(app, step.max_wait_ms, &state);
         if (rc != COG_OK && primary == COG_OK) {
             primary = rc;
             app->shutdown = true;
             cog_cli_app_stop(app);
         }
     }
+    free(state.job_reply);
     return primary;
 }
 

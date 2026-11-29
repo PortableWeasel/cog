@@ -1236,6 +1236,9 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
         cog_cli_configuration_new(&resolved, config->root_options, 1U);
     if (rc != COG_OK) return rc;
     const cog_cli_options_t *options = cog_cli_configuration_options(resolved);
+    if (config->runtime_config == NULL && options->background_job_timeout_ms != 0U) {
+        cog_cli_configuration_free(resolved); return COG_ERROR_UNSUPPORTED;
+    }
     if (options->store_mode != COG_CLI_STORE_DURABLE ||
         (options->session_action != COG_CLI_SESSION_NEW && options->session_action != COG_CLI_SESSION_RESUME &&
          options->session_action != COG_CLI_SESSION_FORK)) {
