@@ -116,6 +116,15 @@ cog_result_t cog_cli_sessions_open(cog_cli_app_t *app)
     bool fresh = app->opts.session_action == COG_CLI_SESSION_NEW;
     if (fresh) {
         cog_session_config_t config = session_config(app, app->opts.session_id);
+        char directory[4096];
+        const char *selected = app->runtime_resolved ? config.working_directory : app->opts.working_directory;
+        if (selected != NULL) {
+            const char *root = app->opts.workspace_root;
+            if (root == NULL) root = selected[0] == '/' ? "/" : ".";
+            cog_result_t resolved = cog_workspace_resolve_directory(root, selected, directory, sizeof(directory));
+            if (resolved != COG_OK) return resolved;
+            config.working_directory = directory;
+        }
         cog_result_t rc = cog_session_new(&app->session, &config);
         if(rc==COG_OK)rc=cli_runtime_initial_context(app);
         if (rc != COG_OK || app->opts.store_mode == COG_CLI_STORE_DISABLED) return rc;

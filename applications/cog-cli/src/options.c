@@ -164,6 +164,7 @@ cog_result_t cog_cli_options_parse(cog_cli_options_t *out, int argc, char **argv
         SIMPLE("--session", "-s", session_id)
         SIMPLE("--log", "-l", log_path)
         SIMPLE("--socket", "-S", socket_path)
+        SIMPLE("--working-directory", NULL, working_directory)
         SIMPLE("--config", NULL, config_path)
         SIMPLE("--chunks", "-c", chunks)
         SIMPLE("--queue", "-q", queue_text)
@@ -185,6 +186,8 @@ cog_result_t cog_cli_options_parse(cog_cli_options_t *out, int argc, char **argv
         }
         return bad(exit_code);
     }
+    if (out->session_action == COG_CLI_SESSION_NEW && out->working_directory == NULL)
+        out->working_directory = ".";
     if (from_node && out->session_action != COG_CLI_SESSION_FORK)
         return bad(exit_code);
     {
@@ -217,6 +220,7 @@ void cog_cli_print_usage(FILE *stream)
           "      --base-url URL      HTTPS base URL\n"
           "      --config PATH       Bounded dotted-key=value file\n"
           "      --credential-ref R  env:NAME or explicit host resolver\n"
+          "      --working-directory PATH  New session directory (default: workspace or launch directory)\n"
           "      --workspace PATH    Workspace root\n"
           "      --tool-policy P     ask|deny|allow (default ask)\n"
           "  -d, --store DIR         Durable session directory\n"

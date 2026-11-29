@@ -303,6 +303,8 @@ int main(void)
     char path[4096];
     assert(cog_workspace_resolve_directory(root, "sub", path, sizeof(path)) == COG_OK);
     assert(strcmp(path, sub) == 0);
+    assert(cog_workspace_resolve_directory(root, sub, path, sizeof(path)) == COG_OK);
+    assert(cog_workspace_resolve_directory(root, "/etc", path, sizeof(path)) == COG_ERROR_DENIED);
     assert(cog_workspace_resolve_directory(root, "../outside", path, sizeof(path)) == COG_ERROR_INVALID_ARG);
     assert(cog_workspace_resolve_directory(root, "missing", path, sizeof(path)) == COG_ERROR_IO);
     cog_workspace_t *nested = NULL;

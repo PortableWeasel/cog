@@ -323,6 +323,7 @@ static cog_result_t construct(cog_cli_app_t **out, const cog_cli_options_t *inpu
     if (app->opts.workspace_root != NULL && app->store != NULL) {
         static const char *const environment[] = {"PATH=/usr/bin:/bin", "LC_ALL=C.UTF-8"};
         cog_workspace_config_t workspace = {.root = app->opts.workspace_root,
+            .working_directory = cog_session_working_directory(app->session),
             .max_file_bytes = app->opts.max_context_bytes, .max_search_entries = 4096U,
             .service_quantum = 16U, .environment = environment, .environment_count = 2U,
             .enable_commands = true};

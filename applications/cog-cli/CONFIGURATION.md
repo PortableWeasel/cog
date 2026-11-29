@@ -32,6 +32,7 @@ No setup failure selects a different backend/model or disables durability.
 | `--endpoint` | `COG_ENDPOINT` | `providers.selected` | `openrouter` / explicit MOCK `mock` |
 | `--base-url` | `COG_BASE_URL` | `providers.openrouter.base-url` | `https://openrouter.ai/api/v1` |
 | `--credential-ref` | `COG_CREDENTIAL_REF` | `providers.openrouter.credential-ref` | `env:OPENROUTER_API_KEY` |
+| `--working-directory` | | Session creation | Workspace or launch directory |
 | `--workspace` | `COG_WORKSPACE` | `workspace.root` | tools unavailable |
 | `--tool-policy` | `COG_TOOL_POLICY` | `tools.policy` | `ask` |
 | `--max-output-tokens` | `COG_MAX_OUTPUT_TOKENS` | `limits.max-output-tokens` | 4096 |

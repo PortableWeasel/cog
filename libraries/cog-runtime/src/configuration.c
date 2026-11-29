@@ -488,6 +488,7 @@ static cog_result_t copy_option_strings(cog_cli_configuration_t *c)
     OWN(prompt);
     OWN(session_id);
     OWN(source_session_id);
+    OWN(working_directory);
     OWN(config_path);
     OWN(log_path);
     OWN(socket_path);
@@ -530,6 +531,7 @@ cog_result_t cog_cli_configuration_new(cog_cli_configuration_t **out,
     c->options.session_id = input->session_id;
     c->options.session_action = input->session_action;
     c->options.source_session_id = input->source_session_id;
+    c->options.working_directory = input->working_directory;
     c->options.fork_node_id = input->fork_node_id;
     c->options.previous_processes_fenced = input->previous_processes_fenced;
     c->options.show_usage = input->show_usage;

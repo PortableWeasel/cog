@@ -255,6 +255,10 @@ typedef struct cog_cli_options {
      * is INVALID_ARG; omitted capacities are dormant while disabled.
      */
     size_t max_tool_job_output_bytes;
+    /** Session creation selection, relative to workspace_root or the launch
+     * directory. An absolute path must be beneath the configured workspace
+     * when workspace tools are enabled. Resumes use the saved directory. */
+    const char *working_directory;
 } cog_cli_options_t;
 
 /**
