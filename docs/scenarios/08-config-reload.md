@@ -122,3 +122,8 @@ configuring a model. In a fresh process, `list providers` includes lab and
 creating an instance. Commit checks required fields and cross-record references.
 Repair the same draft, commit, and read the result as a different editor. A
 concurrent draft based on the previous revision can still be inspected or reverted.
+
+An editor stages an HTTP vLLM endpoint and references an API record using
+`openai.chat-completions` revision 1. Commit validates the complete draft
+in either edit order. Changing the same API record to the OpenRouter contract
+requires an HTTPS endpoint before the next commit.

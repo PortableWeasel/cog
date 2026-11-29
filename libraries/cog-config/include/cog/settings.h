@@ -39,6 +39,8 @@ cog_result_t cog_settings_changes(cog_settings_t *settings, cog_settings_visit_f
 /** @brief Enumerate children. Collections yield staged names, records yield declared fields, and reference fields yield valid target names. */
 cog_result_t cog_settings_list(cog_settings_t *settings, const char *path, cog_settings_visit_fn visit, void *user);
 /** @brief Validate required fields and references, then replace the committed revision.
+ * Revision 1 OpenAI Chat Completions settings accept HTTP and HTTPS base URLs.
+ * OpenRouter settings require HTTPS. Commit performs offline validation.
  * Stale drafts return AGAIN; invalid drafts remain repairable. INDETERMINATE
  * requires reopening after a rename whose durability could not be established.
  */

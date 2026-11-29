@@ -792,6 +792,12 @@ contract or revision fails before credentials are resolved or requests are sent.
 [Cog OpenRouter contract](../libraries/cog-provider/include/cog/openrouter.h) ·
 [OpenRouter API reference](https://openrouter.ai/docs/api/api-reference/chat/send-chat-completion-request)
 
+The offline editor accepts HTTP and HTTPS provider URLs for
+`openai.chat-completions` revision 1, including self-hosted vLLM endpoints.
+It resolves the named API from the candidate before validating the URL scheme.
+OpenRouter connections require HTTPS. Runtime adapter availability is checked
+separately from the saved settings schema.
+
 The settings examples each select one profile. To combine their records into
 one file, keep a single `profiles.selected` entry. The OpenRouter wire adapter
 exists today. The other examples specify the initial contracts for adapters

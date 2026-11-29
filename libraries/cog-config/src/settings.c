@@ -294,18 +294,24 @@ cog_result_t cog_settings_changes(cog_settings_t *s, cog_settings_visit_fn visit
     diff.deletions = false;
     return rc == COG_OK ? walk(s->candidate, "", compare, &diff) : rc;
 }
-/* Profiles with a provider catalog pick a local alias. Connections without
- * a catalog keep the existing exact-service-ID profile format. */
-static cog_result_t model_collection(cog_settings_t *s, const char *path, char *collection)
+static cog_result_t sibling_value(cog_settings_t *s, const char *path,
+                                  const char *field, const char **value)
 {
     char parent[KEY_CAP], key[KEY_CAP];
     size_t n = (size_t)(strrchr(path, '.') - path);
     if (n >= sizeof(parent)) return COG_ERROR_LIMIT;
     memcpy(parent, path, n);
     parent[n] = 0;
+    cog_result_t rc = join(key, parent, field);
+    return rc == COG_OK ? cog_config_get(s->candidate, key, value) : rc;
+}
+/* Profiles with a provider catalog pick a local alias. Connections without
+ * a catalog keep the existing exact-service-ID profile format. */
+static cog_result_t model_collection(cog_settings_t *s, const char *path, char *collection)
+{
+    char key[KEY_CAP];
     const char *provider;
-    cog_result_t rc = join(key, parent, "provider");
-    if (rc == COG_OK) rc = cog_config_get(s->candidate, key, &provider);
+    cog_result_t rc = sibling_value(s, path, "provider", &provider);
     if (rc != COG_OK) return rc;
     if (!name_ok(provider, strlen(provider))) return COG_ERROR_INVALID_ARG;
     rc = join(key, "providers", provider);
@@ -440,14 +446,18 @@ static bool port_valid(const char *port, const char *end)
     }
     return n != 0U;
 }
-bool cog_settings_base_url_valid(const char *s)
+static bool base_url_valid(const char *s, bool allow_http)
 {
     const char *host, *end, *port = NULL;
-    if (s == NULL || strncmp(s, "https://", 8U) != 0)
+    if (!s) return false;
+    if (strncmp(s, "https://", 8U) == 0)
+        host = s + 8;
+    else if (allow_http && strncmp(s, "http://", 7U) == 0)
+        host = s + 7;
+    else
         return false;
     for (const unsigned char *p = (const unsigned char *)s; *p; ++p)
         if (*p <= 32U || *p == 127U) return false;
-    host = s + 8;
     end = strchr(host, '/');
     if (end == NULL)
         end = host + strlen(host);
@@ -482,6 +492,37 @@ bool cog_settings_base_url_valid(const char *s)
     }
     return port == NULL || port_valid(port, end);
 }
+bool cog_settings_base_url_valid(const char *s)
+{
+    return base_url_valid(s, false);
+}
+static const struct api_scheme_policy {
+    const char *contract;
+    bool allow_http;
+} api_policies[] = {
+    {"openrouter.chat-completions", false},
+    {"openai.chat-completions", true}
+};
+static const struct api_scheme_policy *policy_for(const char *contract)
+{
+    for (size_t i = 0; i < sizeof(api_policies) / sizeof(api_policies[0]); ++i)
+        if (!strcmp(api_policies[i].contract, contract)) return &api_policies[i];
+    return NULL;
+}
+static cog_result_t validate_provider_url(cog_settings_t *s, const char *path, const char *url)
+{
+    const char *api, *contract;
+    char record[KEY_CAP], key[KEY_CAP];
+    cog_result_t rc = sibling_value(s, path, "api", &api);
+    if (rc != COG_OK || !name_ok(api, strlen(api))) return COG_ERROR_INVALID_ARG;
+    rc = join(record, "apis", api);
+    if (rc == COG_OK) rc = join(key, record, "contract");
+    if (rc != COG_OK) return rc;
+    if (cog_config_get(s->candidate, key, &contract) != COG_OK) return COG_ERROR_INVALID_ARG;
+    const struct api_scheme_policy *policy = policy_for(contract);
+    if (!policy) return COG_ERROR_UNSUPPORTED;
+    return base_url_valid(url, policy->allow_http) ? COG_OK : COG_ERROR_INVALID_ARG;
+}
 static cog_result_t validate_leaf(void *opaque, const char *path, const char *value)
 {
     cog_settings_t *s = opaque;
@@ -492,8 +533,11 @@ static cog_result_t validate_leaf(void *opaque, const char *path, const char *va
     const char *key = strrchr(path, '.') + 1;
     if (!strcmp(key, "parallel-tool-calls") && strcmp(value, "true") && strcmp(value, "false"))
         return COG_ERROR_INVALID_ARG;
-    if (!strcmp(key, "base-url") && !cog_settings_base_url_valid(value)) return COG_ERROR_INVALID_ARG;
-    if (!strcmp(key, "contract") && strcmp(value, "openrouter.chat-completions"))
+    if (!strcmp(key, "base-url")) {
+        cog_result_t rc = validate_provider_url(s, path, value);
+        if (rc != COG_OK) return rc;
+    }
+    if (!strcmp(key, "contract") && !policy_for(value))
         return COG_ERROR_UNSUPPORTED;
     if (!strcmp(key, "revision") && strcmp(value, "1")) return COG_ERROR_UNSUPPORTED;
     if (!strcmp(f->pattern, "profiles.*.model")) {

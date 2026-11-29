@@ -62,3 +62,20 @@ with tempfile.TemporaryDirectory(dir=build, prefix="settings-test-") as work:
     run("commit", success=False)
     run("revert")
     assert run("get", "agents.reviewer.preferred-profiles", editor="other") == ["dev"]
+
+    run("set", "providers.local.base-url", "http://100.64.1.2:8103/v1")
+    run("set", "providers.local.api", "compatible")
+    run("set", "apis.compatible.revision", "1")
+    run("set", "apis.compatible.contract", "openai.chat-completions")
+    run("commit")
+    assert run("get", "providers.local.base-url", editor="other") == ["http://100.64.1.2:8103/v1"]
+    for field, value in [
+        ("providers.local.base-url", "http://localhost:65536/v1"),
+        ("providers.local.base-url", "http://user@localhost/v1"),
+        ("apis.compatible.contract", "openrouter.chat-completions"),
+        ("apis.compatible.contract", "unknown.chat-completions"),
+        ("apis.compatible.revision", "2"),
+    ]:
+        run("set", field, value)
+        run("commit", success=False)
+        run("revert")
