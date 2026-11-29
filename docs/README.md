@@ -240,6 +240,7 @@ restart one.
 A coordinator can select a committed Chat Completions profile and its pinned
 system prompt. With a configured `local-vllm` profile and its credential in the
 environment, start the host from the workspace you want the children to read.
+For first-time setup, follow the [local-vllm profile example](../applications/cog-cli/CONFIGURATION.md#run-a-chat-completions-profile).
 
 ```bash
 mkdir -p build
@@ -295,8 +296,11 @@ The external fixture checks normal install/two relocations, public headers,
 relative RPATH and no loader overrides/manual staging. Its CLI-only target
 checks transitive orchestrator closure. The public app API is single-process;
 private `src/host_runtime.h` is not installed. Installed native lifecycle,
-public REAL TLS app and MOCK UI roles are distinct proofs; remote-worker REAL
-TLS is actual in-tree O9 composition. See the
+public REAL TLS execution and MOCK UI roles have separate fixtures. The
+`cli-chat-completions-history` fixture drives the installed coordinator and
+controller against a local Chat Completions server. It checks which process
+sent each child request, a denied edit, parent result delivery and pinned resume.
+The native OpenRouter fixture exercises TLS through the in-tree coordinator. See the
 [external project](../tests/external-consumer/README.md) and
 accepted receipt (`tix show f016189`).
 

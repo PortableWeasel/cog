@@ -458,7 +458,9 @@ alone cannot reconstruct it. The joined draft now declares the following boundar
   distinct directory scopes fail UNSUPPORTED rather than merge sibling rules.
 
 The continuation adds [instruction_codec.h](../libraries/cog-instructions/include/cog/instruction_codec.h)
-with the canonical CGIM v1 format shared by persistence and native bootstrap.
+with the canonical CGIM format shared by persistence and native bootstrap.
+Wire version 2 records the selected provider connection. Manifests without that
+field use wire version 1.
 It encodes explicit little-endian fields, complete cached sources, source hashes,
 selection, effective tool metadata and exact fragments. Decode performs the same
 semantic validation as restoration; neither source hashes alone nor supplied
@@ -810,7 +812,7 @@ proposed adapters. Chat Completions renders canonical session messages on each
 request. Tool calls and results retain their IDs across compatible adapters.
 Namespaced reasoning bytes remain attached to their original assistant turn.
 Preflight rejects an unsupported continuation before sending it to a different
-protocol. A standalone CLI can resolve a committed connection and model with
+protocol. Standalone and headless CLI sessions can resolve a committed connection and model with
 `--profile NAME`, including when resuming an instruction-free session.
 
 | Cog contract and example | Wire behavior |

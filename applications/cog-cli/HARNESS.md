@@ -123,7 +123,7 @@ ctest --test-dir build-k \
   --output-on-failure
 ```
 
-This selects 27 checks with the audited transport profile. Original03/07/09/10
+Use `ctest -N` with the same filter to list the checks in a configured build. Original03/07/09/10
 are broader agent/IPC/orchestrator scenarios; app fixture migrations preserve
 those assertions while O supplies their remaining runtime composition. The full
 release gate still runs every original scenario plus R01–R18; this selection is
@@ -222,3 +222,18 @@ inspection checks zero nodes/ledger/identity high-water, exact epoch advance and
 unchanged committed empty checkpoint on ordinary restart. This runtime-component
 test is separate from R18's full dependency-install/relocation closure. See
 empty session evidence (`tix show cd3d092`).
+
+
+## Installed headless dispatch
+
+Run the installed CLI fixture from a release build with the admitted transport.
+
+```sh
+ctest --test-dir build -R '^cli-chat-completions-history$' --output-on-failure
+```
+
+The fixture commits a Chat Completions profile, starts a durable coordinator,
+and attaches a controller over the UI socket. Its local HTTP server identifies
+the coordinator and worker process that sent each child request. It checks the
+worker's tool grants, the untouched file after a denied edit, the parent result,
+and resume after the original instruction files have been removed.

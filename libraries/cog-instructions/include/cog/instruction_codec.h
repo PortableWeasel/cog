@@ -35,8 +35,7 @@ extern "C" {
  * (including manifest.version). u32/u64 are unsigned little endian; size_t fields
  * encode u64. Enums encode u32. Strings encode u32 byte length then UTF-8 bytes,
  * no terminator; UINT32_MAX denotes NULL, zero denotes an empty string. Present
- * strings must be shorter than UINT32_MAX bytes. Both encoded version words
- * must equal 1. Explicit
+ * strings must be shorter than UINT32_MAX bytes. The manifest version is 1 in both wire formats. Explicit
  * text/text_bytes pairs encode u64 byte length plus exact bytes once. Arrays
  * encode u32 count then records; their native count fields are not repeated.
  * Sources encode kind,root_id,path,scope,owner_skill,precedence,text, then their

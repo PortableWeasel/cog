@@ -128,7 +128,7 @@ cog_result_t cog_cli_configuration_finish_host(
  * Startup sets all four workspace bits iff DURABLE+workspace present, otherwise0.
  * Fixed DENY remains separate and forbids effects even if capability bits exist,
  * preserving existing M schema/policy behavior. Reload preserves it; child stores exact
- * intersection with requested mask; bootstrap retains validated CGB1 mask.
+ * intersection with requested mask; bootstrap retains validated workspace tool mask.
  * This is not delegation permission or a per-call ALLOW/guard. Actual schema
  * selection and every effect admission still enforce role/policy and ownership.
  */
@@ -175,7 +175,7 @@ cog_result_t cli_configuration_instruction_attach(cog_cli_configuration_t *confi
  * bytes after successful replacement. Never call on current published mirrors. */
 cog_result_t cli_configuration_instruction_replace(cog_cli_configuration_t *configuration,
     const cog_cli_instruction_capsule_t *capsule);
-/** Borrow exact attachment until configuration_free; NULL means legacy CGB1. */
+/** Borrow exact attachment until configuration_free; NULL means an instruction-free configuration. */
 const cog_cli_instruction_capsule_t *cli_configuration_instruction_capsule(
     const cog_cli_configuration_t *configuration);
 /** Typed immutable generation, zero only for NULL configuration. */

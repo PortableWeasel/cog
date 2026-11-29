@@ -177,7 +177,7 @@ cog_result_t cog_cli_control_decode(const void *input, size_t input_len,
     cog_cli_control_message_t *message, void *storage, size_t capacity,
     size_t *required);
 
-/** Draft instruction-aware CHILD_START body: CGS2(4),catalog:u64,snapshot:u64,
+/** Instruction-aware CHILD_START body: CGS2(4),catalog:u64,snapshot:u64,
  * capsule_sha256:32,legacy_length:u32,then EXACT former CHILD_START body:
  * parent string,node:u64,ordinal:u16,call string,task string,generation:u64,
  * deadline:u64,group:u64,status_bytes:u32,result_bytes:u32,member_count:u16,
@@ -185,7 +185,7 @@ cog_result_t cog_cli_control_decode(const void *input, size_t input_len,
  * No trailing data. Identity matches acknowledged CGB2 and restored snapshot.
  * Context all-zero allowed only for explicit instruction-free profile. Require
  * profile ACK AND context match before executor construction/save. Legacy bare
- * CHILD_START is permitted only with instruction-free CGB1, otherwise UNSUPPORTED.
+ * CHILD_START is permitted only with an instruction-free configuration, otherwise UNSUPPORTED.
  * Task receipt cannot authorize profile reselection, source reread or an effect.
  */
 

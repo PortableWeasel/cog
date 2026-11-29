@@ -36,16 +36,16 @@ typedef struct cog_cli_instruction_bootstrap {
 } cog_cli_instruction_bootstrap_t;
 
 /** @brief Encode complete CGB2 without partial publication.
- * @param[in] bootstrap Immutable CGB1 plus CGIM and identity.
+ * @param[in] bootstrap Immutable configuration body plus CGIM and identity.
  * @param[out] output Arena, NULL iff capacity0.
  * @param[in] capacity Arena bytes. @param[out] required Exact encoded bytes.
  * @return OK; NULL_PTR; INVALID_ARG shape; LIMIT arithmetic;
  * OVERFLOW changes only required. Other failures change no output. No overlap.
- * Literal: CGB2(4),configuration_length:u32,exact CGB1 bytes,catalog:u64,
+ * Literal: CGB2(4),configuration_length:u32,exact configuration bytes,catalog:u64,
  * snapshot:u64,sha256:32,capsule_length:u32,exact CGIM bytes. No trailing bytes.
  * Empty capsule requires NULL bytes and zero identities/digest. Nonempty requires
  * nonzero identities, matching SHA-256 over entire capsule, CGIM wire version 1 or 2 with manifest version 1.
- * Codec validates framing/prefix/hash only; the caller must validate full CGB1
+ * Codec validates framing/prefix/hash only; the caller must validate the full configuration body
  * and restore CGIM under constructor limits and exact static bindings before
  * use. Identity fields must then equal the restored manifest. Missing capsule
  * is permitted ONLY for explicitly instruction-free runs, never a fallback.
@@ -59,15 +59,15 @@ cog_result_t cog_cli_instruction_bootstrap_encode(
 /** @brief Copy and frame-check complete CGB2 transactionally.
  * @param[in] input Full body. @param[in] length Exact bytes.
  * @param[out] bootstrap View borrowing storage until overwritten.
- * @param[out] storage Copied CGB1+CGIM bytes, NULL iff capacity0.
+ * @param[out] storage Copied configuration and CGIM bytes, NULL iff capacity0.
  * @param[in] capacity Bytes. @param[out] required Required copied bytes.
  * @return OK; NULL_PTR; PROTOCOL shape/prefix/hash; UNSUPPORTED recognized
  * unknown CGB/CGIM version; LIMIT arithmetic; OVERFLOW changes required only.
  * All other outputs unchanged on failure; nonoverlap. Validate framing before
- * capacity. No inner constructor validation is implied. Caller validates CGB1,
+ * capacity. No inner constructor validation is implied. Caller validates the configuration,
  * restores CGIM and matches identities/model/template/limits/effective tools,
  * then completes exact store probe and provider preflight before PROFILE ACK.
- * Read generation through typed CGB1 decode, never fixed CGB2 offsets.
+ * Read generation through the typed configuration decoder, never fixed CGB2 offsets.
  */
 cog_result_t cog_cli_instruction_bootstrap_decode(const void *input,
     size_t length, cog_cli_instruction_bootstrap_t *bootstrap, void *storage,

@@ -73,8 +73,10 @@ Types/constants: `instruction_codec.h` defines context namespace/format. APIs:
 `cog_instruction_snapshot_fingerprint`. Fingerprints hash the same canonical
 encoding without allocating an encoded copy and grant no execution authority.
 
-CGIM v1 uses explicit little-endian integers and counted UTF-8 strings, arrays
-and exact source bytes. Native pointers/padding never appear. Encode measurement
+CGIM uses little-endian integers, counted UTF-8 strings, arrays and exact source
+bytes. Wire version 1 encodes selections without a provider connection. Wire
+version 2 includes the connection string immediately before the model ID.
+Both encodings carry manifest version 1. Native pointers/padding never appear. Encode measurement
 and insufficient-output paths do not change output bytes. Decode rejects unknown
 versions, truncation, trailing bytes, invalid counts, enum values and duplicate
 records before exposing an owner. All allocations are bounded by constructor

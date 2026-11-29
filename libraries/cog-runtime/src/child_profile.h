@@ -107,12 +107,12 @@ cog_result_t cog_cli_configuration_child_new(cog_cli_configuration_t **out,
     uint64_t generation, uint64_t now_ms, uint64_t parent_deadline_ms,
     cog_net_ctx_t *net, uint64_t *deadline_ms);
 
-/** Instruction-aware bootstrap wraps this CGB1 codec in CGB2 from
+/** Instruction-aware bootstrap wraps the configuration body in CGB2 from
  * instruction_transfer.h. Intersect child policy/limits FIRST, construct a
  * child-specific snapshot with original effective descriptors, then encode CGIM.
  * Restoring the parent snapshot against weaker bindings is not intersection.
  * Local/native children consume identical child capsule bytes and identities;
- * neither rereads sources. CGB1 alone means explicit instruction-free mode.
+ * neither rereads sources. An unwrapped configuration selects instruction-free mode.
  */
 
 /** @brief Encode resolved fixed bootstrap, including secret, into caller arena.
@@ -123,8 +123,9 @@ cog_result_t cog_cli_configuration_child_new(cog_cli_configuration_t **out,
  * @param[out] output Secret arena, NULL iff capacity0; @param[in] capacity Bytes.
  * @param[out] required Exact bytes; @return OK; NULL_PTR; INVALID_ARG; LIMIT;
  * OVERFLOW changes required only; UNSUPPORTED mock/provider/host profile.
- * CGB4 adds a scope field and a one-byte Chat Completions parallel tool setting
- * (1 false, 2 true) after the CA field. CGB1 body schema in HEADLESS_CONTROL.md. No task, resolver, host pointers or
+ * CGB1 carries the base configuration. CGB3 appends a nonempty scope after
+ * the CA field. CGB4 appends a possibly empty scope and an explicit one-byte
+ * Chat Completions parallel tool setting (1 false, 2 true). No task, resolver, host pointers or
  * untrusted path override. All copied strings bounded by J. No allocation.
  * Caller must nonoptimizable-wipe entire reserved arena on every retirement/
  * failure. This payload goes ONLY parent->authenticated owned worker; never
@@ -137,7 +138,7 @@ cog_result_t cog_cli_configuration_bootstrap_encode(
     void *output, size_t capacity, size_t *required);
 
 /** @brief Pure full-frame validation/copy of fixed worker transport template.
- * @param[in] input CGB1 bytes; @param[in] input_len Exact length.
+ * @param[in] input Complete bootstrap bytes; @param[in] input_len Exact length.
  * @param[out] transport Scalar copy, ca_bundle points into storage if present.
  * host_runtime_initialized=false, dependency_memory unset and observer/user=NULL;
  * caller supplies actual initialized-host acknowledgement/owned observer only.
@@ -151,7 +152,7 @@ cog_result_t cog_cli_bootstrap_transport_decode(const void *input,
     size_t input_len, cog_net_config_t *transport, char *storage, size_t capacity,
     size_t *required);
 
-/** @brief Construct worker generation from authenticated copied CGB1 bytes.
+/** @brief Construct worker generation from authenticated copied bootstrap bytes.
  * @param[out] out NULL on failure, matching configuration_free.
  * @param[in] input Secret body; @param[in] input_len Exact bytes.
  * @param[in] net Explicit worker-created transport, borrowed through disconnect.

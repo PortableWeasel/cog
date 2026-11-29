@@ -93,8 +93,9 @@ model/prompt/path values and resolved secret bytes.
 The private owner creates `cog_cli_configuration_new`, obtains copied effective options,
 constructs its mock script if needed, and calls `cog_cli_configuration_bind` exactly once
 with the appropriate static vtable and explicit provider limits. Bind performs no
-provider/network dispatch. REAL uses a copied `cog_openrouter_config_t` with the supplied
-borrowed net context; MOCK passes its script in `implementation_config`, with no api_key.
+provider/network dispatch. REAL borrows the supplied net context and binds the
+adapter selected by the endpoint, using `cog_openrouter_config_t` or
+`cog_chat_completions_config_t`. MOCK passes its script in `implementation_config`.
 Endpoint/model/string/secret pointers are generation-owned. Generation IDs are supplied
 by the application, nonzero and never reused while live. The owner publishes only after
 all construction succeeds, retains the prior generation on failure, and frees a retired
@@ -203,6 +204,27 @@ form. `list profiles.<name>.model` enumerates the selected provider's aliases.
 
 ## Run a Chat Completions profile
 
+To create the `local-vllm` profile used below, set `VLLM_MODEL` to the exact
+model ID served by your endpoint and `VLLM_API_KEY` to its bearer credential.
+Adjust the example base URL to match your server. Place the system prompt in
+`local-vllm.md` in the Cog settings directory before starting a session.
+
+```sh
+cog config set apis.vllm.contract openai.chat-completions
+cog config set apis.vllm.revision 1
+cog config set providers.vllm.api vllm
+cog config set providers.vllm.base-url http://127.0.0.1:8000/v1
+cog config set providers.vllm.credential-ref env:VLLM_API_KEY
+cog config set profiles.local-vllm.provider vllm
+cog config set profiles.local-vllm.model "${VLLM_MODEL:?Set VLLM_MODEL to the served model ID}"
+cog config set prompts.local-rules.file local-vllm.md
+cog config set profiles.local-vllm.system-prompt local-rules
+cog config commit
+```
+
+Export `VLLM_API_KEY` in the environment that starts Cog. The same committed
+profile works for a standalone turn or a headless coordinator.
+
 ```sh
 cog --profile local-vllm --session design --prompt "Summarize this design"
 cog --profile local-vllm --resume design --prompt "Continue from the last turn"
@@ -256,11 +278,18 @@ selection as standalone chat. Supply a durable store and a UI socket. A pinned
 headless session supports creation and compatible resume. Select the same agent
 when resuming. Its saved instruction text survives edits or removal of the
 original prompt and agent files. The coordinator owns the pinned root locally.
-Select a different connection or model through a compatible session start.
+Pinned resume requires a compatible provider connection, model and prompt template.
+Start a new session to use an incompatible selection.
 The explicit legacy adoption command above runs in standalone mode.
 
 Use distinct UI and worker sockets when setting `--workers`. The parent resolves
 the credential once and transfers the selected adapter, model, transport and
 effective child instructions over authenticated worker IPC. A child can use
 only tools admitted by its snapshot and the coordinator's child policy.
+A named parent agent that should delegate must grant `delegate` in its tool
+list. For a read-only child, include `read_file` in the parent's grants and
+pass `--child-tools read`. The default child workspace tool set is empty.
+Children run noninteractively, so an effective `ask` policy denies the tool
+call. `--children` limits admitted child attempts and `--child-requests`
+sets their aggregate provider request budget.
 See the [headless launch and attach example](../../docs/README.md#headless-coordinator-controller-and-watcher).

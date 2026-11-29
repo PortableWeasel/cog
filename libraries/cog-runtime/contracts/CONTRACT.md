@@ -47,12 +47,14 @@ retry. Failure-path tests cover root-constructor cleanup and descriptor identity
 Local and native source work shares the coordinator reader under one exclusive
 lease; children borrow its owner until their executor cleanup completes.
 
-Native V1 export preserves resolved OpenRouter URL, credential, selected model,
-static template, effective instruction bindings and context/output/round budgets.
-It never resolves credentials from environment. The worker uses its fixed adapter
-buffer/service profile derived from transmitted context budgets; arbitrary root
-adapter buffer reservations are not serialized. Only STREAMING|TOOLS models,
-the builtin template, and the guarded file store are supported. Native session
+Native export supports the builtin OpenRouter and OpenAI Chat Completions
+adapters with their matching prompt templates, STREAMING|TOOLS model capabilities
+and the guarded file store. The coordinator transfers the resolved URL, bearer
+credential, model, effective instruction bindings and context/output/round
+budgets. The worker applies the selected adapter's URL rules and derives its
+buffer reservations from those budgets. CGB4 carries an explicit Chat
+Completions parallel-tool-call setting, including an explicit false value.
+CGB2 wraps the configuration and pinned instruction manifest for transfer. Native session
 ceilings are 1024 nodes/16 calls, payload 16 times context budget, 16 context
 records/bindings and context arena 16 times instruction capacity; the parent must
 reserve at least those ceilings. Smaller configurations fail before launch.
