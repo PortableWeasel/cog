@@ -10,6 +10,7 @@
 cog_vendor_yyjson(cog-provider-yyjson provider)
 add_library(cog-provider STATIC
     src/provider.c
+    src/model_catalog.c
     src/endpoint.c
     src/openrouter.c
     src/openrouter_codec.c

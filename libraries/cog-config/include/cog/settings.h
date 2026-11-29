@@ -75,6 +75,12 @@ typedef struct cog_settings_profile {
     cog_settings_limits_t limits;
 } cog_settings_profile_t;
 
+/** @brief Copy the named committed connection into the provider fields of out.
+ * Profile-specific fields are empty. Output is unchanged on failure.
+ */
+cog_result_t cog_settings_resolve_provider(const char *directory, const char *name,
+    cog_settings_profile_t *out);
+
 /** @brief Resolve a profile without reading instruction files or credentials.
  * @param directory Settings directory, read once. Editor drafts are ignored.
  * @param name Profile name, or NULL to use the committed profiles.selected.

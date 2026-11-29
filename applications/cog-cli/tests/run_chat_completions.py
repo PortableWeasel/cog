@@ -45,6 +45,15 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         raise AssertionError("Provider request did not originate in the coordinator or its worker")
 
     class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.path == "/v1/models"
+            assert self.headers["Authorization"] == "Bearer first"
+            body = b'{"data":[{"id":"router/model.v1","name":"Display Name"}]}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_POST(self):
             req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append((req, self.headers["Authorization"], self.path))
@@ -151,6 +160,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         run("config", "set", "profiles.local.limits.max-output-tokens", "500")
         run("config", "set", "providers.local.models.coder.overrides.parallel-tool-calls", "false")
         run("config", "commit")
+        assert run("config", "models", "discover", "router") == "router/model.v1\n"
         run("config", "set", "providers.local.base-url", "https://unused.invalid")
         common = ["--store", str(root / "store"), "--workspace", tmp, "--tool-policy", "allow"]
         # Selecting a custom compatible endpoint never borrows the OpenRouter key.

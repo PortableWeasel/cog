@@ -840,6 +840,8 @@ and the current explicit CLI/environment precedence working. Reject missing
 references, unsupported adapters, and scalar values that cannot round-trip
 through the file grammar. Editing or listing settings resolves no credentials.
 
+Model catalog discovery is an explicit read-only provider operation. The CLI resolves a committed connection independently of profiles, drives a bounded catalog GET through cog-net, and prints the provider-validated IDs. Catalog availability has no bearing on offline model alias resolution.
+
 The installed `cog config` editor exposes `list` for schema inspection.
 A collection selects a record type and a user-chosen name identifies the
 instance. Filling a declared field creates the staged record. Unknown fields
