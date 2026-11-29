@@ -428,7 +428,8 @@ cog_result_t cog_runtime_reload(cog_runtime_t *runtime,
  * contract of cog_runtime_reload. A running background job permits preparation;
  * ordered sessions may activate after its launch receipt. A validated selection
  * supersedes a pending selection. Selections are rechecked
- * after the in-flight response and all its required tool replies, using the
+ * after the in-flight response and all its required tool replies. A host resuming
+ * a pinned session must resolve its recorded connection and model. Validation uses the
  * resulting instruction context, committed history and dispatchable inputs. Queued inputs follow
  * the selected generation. A deferred rejection is exposed in selection_error. */
 cog_result_t cog_runtime_select_provider(cog_runtime_t *runtime,

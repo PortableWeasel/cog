@@ -613,6 +613,13 @@ cog_result_t cli_runtime_new_admitted(cog_runtime_t **out,
   }
   if (config->instruction_mode != COG_RUNTIME_INSTRUCTIONS_DISABLED) {
     rc = current_snapshot(r);
+    if (rc == COG_OK && config->mode == COG_RUNTIME_RESUME && r->instructions) {
+      cog_instruction_manifest_t saved;
+      rc = cog_instruction_snapshot_view(r->instructions, &saved);
+      if (rc == COG_OK && saved.provider_connection &&
+          (strcmp(saved.provider_connection, r->config.provider.endpoint->name) ||
+           strcmp(saved.model_id, r->config.provider.model_id))) rc = COG_ERROR_UNSUPPORTED;
+    }
     if (rc == COG_OK && !r->offline) rc=cli_runtime_initial_preflight(r->app);
     if (rc != COG_OK)
       goto fail;
@@ -961,6 +968,8 @@ static cog_result_t select_branch(cog_runtime_t *r, uint64_t node_id, bool resum
   if (r->background_id!=0U || (r->app->headless != NULL && r->app->headless->publication_pending) ||
       r->future_provider!=NULL || r->control_change!=NULL || r->instruction_job!=NULL)
     return COG_ERROR_AGAIN;
+  /* Keep the only anchor for an admitted first input until it is committed. */
+  if (r->app->fork_parent && r->app->ready_turn_events) return COG_ERROR_AGAIN;
   if (resume) {
     cog_session_snapshot_t state;
     uint64_t branch;

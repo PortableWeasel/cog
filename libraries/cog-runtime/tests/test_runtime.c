@@ -397,6 +397,16 @@ static void pinned_resume(void) {
   }
   assert(step.done);
   assert(cog_runtime_close(&r,COG_OK)==COG_OK);
+  cog_runtime_provider_config_t original = c.provider;
+  cog_endpoint_t wrong = alternate_endpoint;
+  wrong.name = "different-account";
+  c.provider = paired;
+  c.provider.endpoint = &wrong;
+  assert(cog_runtime_new(&r,&c)==COG_ERROR_UNSUPPORTED && !r);
+  c.provider = paired;
+  assert(cog_runtime_new(&r,&c)==COG_OK);
+  assert(cog_runtime_close(&r,COG_OK)==COG_OK);
+  c.provider = original;
   c.mode=COG_RUNTIME_NEW;c.session_id="reduced-test";c.instructions=reduced;
   assert(cog_runtime_new(&r,&c)==COG_OK);
   selection.snapshot_id=4U;selection.max_output_tokens=128U;
