@@ -387,6 +387,10 @@ static cog_result_t insert(cog_session_t *s, cog_session_node_t *parent,
     n->data.cost.total_cost_known = m->usage.cost_known;
     n->data.cost.total_cost = m->usage.cost;
     link_node(s, parent, n);
+    if (m->role == COG_MESSAGE_ROLE_ASSISTANT && parent && parent->data.node_id == s->turn_request_node_id) {
+        s->turn_request_node_id = 0;
+        s->turn_request_started = false;
+    }
     for (size_t i = 0U; i < m->tool_call_count; ++i) {
         const size_t slot = s->ledger_count++;
         s->ledger[slot] = (cog_tool_ledger_record_t){n->data.node_id,
@@ -648,6 +652,19 @@ cog_result_t cog_session_append(cog_session_t *s, const cog_message_t *m, cog_se
     return insert(s, s->active, m, out, INSERT_MESSAGE);
 }
 
+cog_result_t cog_session_start_turn_request(cog_session_t *s)
+{
+    if (!s) return COG_ERROR_NULL_PTR;
+    if (!s->max_turn_events) return COG_ERROR_UNSUPPORTED;
+    if (s->inspection_only || !s->active || s->turn_fork_node_id || unresolved(s) ||
+        !path_complete(s, s->active, false)) return COG_ERROR_INVALID_STATE;
+    if (s->turn_request_node_id && s->turn_request_node_id != s->active->data.node_id)
+        return COG_ERROR_INVALID_STATE;
+    s->turn_request_node_id = s->active->data.node_id;
+    s->turn_request_started = true;
+    return COG_OK;
+}
+
 cog_result_t cog_session_select_turn_fork(cog_session_t *s, cog_session_node_t *parent)
 {
     if (!s || !parent) return COG_ERROR_NULL_PTR;
@@ -658,6 +675,8 @@ cog_result_t cog_session_select_turn_fork(cog_session_t *s, cog_session_node_t *
     if (high == UINT64_MAX) return COG_ERROR_LIMIT;
     cog_result_t rc = cog_session_fork(s, parent, NULL);
     if (rc == COG_OK) {
+        s->turn_request_node_id = 0;
+        s->turn_request_started = false;
         s->turn_branch_id = high + 1U;
         s->turn_fork_node_id = parent->data.node_id;
     }
@@ -726,6 +745,7 @@ cog_result_t cog_session_commit_ready_turn_events(cog_session_t *s, uint64_t bra
     for (size_t i = 0; i < s->turn_event_count; ++i) {
         cog_turn_admission_t *row = &s->turn_events[i];
         if (row->branch_id != branch || row->node_id) continue;
+        if (s->turn_request_node_id) return COG_ERROR_INVALID_STATE;
         char name[COG_TURN_EVENT_NAME_BYTES];
         cog_message_t message;
         cog_result_t rc = cog_turn_event_message(&row->event, name, &message);
@@ -759,7 +779,11 @@ cog_result_t cog_session_commit_ready_turn_events(cog_session_t *s, uint64_t bra
         cog_turn_admission_t *row = &s->turn_events[i];
         if (row->branch_id == branch && !row->node_id) row->node_id = next++;
     }
-    if (count && branch == s->turn_branch_id) s->turn_fork_node_id = 0;
+    if (count) {
+        s->turn_fork_node_id = 0;
+        s->turn_request_node_id = tail->data.node_id;
+        s->turn_request_started = false;
+    }
     *committed = count;
     return COG_OK;
 }
@@ -1299,6 +1323,7 @@ cog_result_t cog_session_snapshot_view(const cog_session_t *s, cog_session_snaps
         .context_binding_high_water = s->context_binding_high_water,
         .selected_context_binding_id = s->selected_context_binding_id,
         .tool_jobs = s->jobs, .tool_job_count = s->job_count,
+        .turn_request_node_id = s->turn_request_node_id, .turn_request_started = s->turn_request_started,
         .turn_branch_id = s->turn_branch_id, .turn_fork_node_id = s->turn_fork_node_id,
         .turn_events = s->turn_events, .turn_event_count = s->turn_event_count};
     *out = snapshot;
@@ -1543,6 +1568,8 @@ cog_result_t cog_session_restore(cog_session_t **out, const cog_session_config_t
     if (snapshot->node_count != 0U && (s->active == NULL || s->active->child_count != 0U)) {
         rc = COG_ERROR_PROTOCOL; goto fail;
     }
+    s->turn_request_node_id = snapshot->turn_request_node_id;
+    s->turn_request_started = snapshot->turn_request_started;
     s->turn_branch_id = snapshot->turn_branch_id;
     s->turn_fork_node_id = snapshot->turn_fork_node_id;
     if (s->turn_fork_node_id) {
@@ -1745,6 +1772,9 @@ cog_result_t cog_session_snapshot_validate(const cog_session_snapshot_t *s)
         (s->ledger_count != 0U && s->ledger == NULL) ||
         ((s->node_count == 0U) != (s->active_node_id == 0U))) return COG_ERROR_PROTOCOL;
     if (!valid_working_directory(s->working_directory)) return COG_ERROR_PROTOCOL;
+    if ((s->turn_request_started && !s->turn_request_node_id) ||
+        (s->turn_request_node_id && (s->turn_fork_node_id || s->turn_request_node_id != s->active_node_id)))
+        return COG_ERROR_PROTOCOL;
     if (s->turn_fork_node_id && (!s->turn_branch_id || !snapshot_node(s,s->turn_fork_node_id)))
         return COG_ERROR_PROTOCOL;
     if (s->turn_event_count && !s->turn_events) return COG_ERROR_PROTOCOL;

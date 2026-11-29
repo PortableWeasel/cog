@@ -417,6 +417,8 @@ typedef struct cog_session_snapshot {
     const char *working_directory; /**< Immutable, session-owned. NULL in V1–V4. */
     uint64_t turn_branch_id; /**< Selected inbox branch; zero for the original path. */
     uint64_t turn_fork_node_id; /**< Selected ancestor until the first branch input commits. */
+    uint64_t turn_request_node_id; /**< Prepared or in-flight exact history prefix. */
+    bool turn_request_started; /**< Network delivery is uncertain until a response commits. */
     const cog_turn_admission_t *turn_events;
     size_t turn_event_count;
 } cog_session_snapshot_t;
@@ -748,6 +750,11 @@ cog_result_t cog_session_append(cog_session_t *session,
                                  const cog_message_t *msg,
                                  cog_session_node_t **out_node);
 
+/** Mark the active history prefix before calling the provider, then checkpoint.
+ * A restored started request requires explicit recovery. Committing an assistant
+ * reply or explicitly selecting a new fork retires the marker. */
+cog_result_t cog_session_start_turn_request(cog_session_t *session);
+
 /** Select an immutable ancestor for a fresh inbox branch. Allocate its
  * identity even when forking twice at the same node. Checkpoint before use. */
 cog_result_t cog_session_select_turn_fork(cog_session_t *session, cog_session_node_t *parent);
@@ -1016,7 +1023,8 @@ cog_result_t cog_session_tool_job_accept(cog_session_t *session, cog_tool_job_id
  * wrong phase or missing proof; LIMIT reserved storage. Failure is atomic.
  * @note Owner thread. INTENT closure appends the failure and transitions the
  * call to FAILED/CANCELLED in the same mutation. ACCEPTED closure changes
- * only the job. The caller saves before exposing the outcome. An indeterminate
+ * the job and, when the inbox is enabled, admits its reserved outcome event.
+ * The caller saves both before exposing the outcome. An indeterminate
  * disposition uses cog_session_tool_job_mark_uncertain instead.
  */
 cog_result_t cog_session_tool_job_finish(cog_session_t *session, cog_tool_job_id_t id,

@@ -177,6 +177,74 @@ static void queued_turn_batch(bool switch_provider)
     assert(cog_runtime_close(&r, COG_OK) == COG_OK);
 }
 
+static void resume_inbox_dispatch(bool started)
+{
+    const cog_mock_step_t steps[] = {{.kind = COG_MOCK_STEP_CHUNK, .chunk = "ok"},
+        {.kind = COG_MOCK_STEP_COMPLETE}};
+    cog_mock_script_t script = {.steps = steps, .step_count = 2, .repeat = 3};
+    const cog_model_t model = {.id = "fixture", .capabilities = COG_MODEL_CAPABILITY_STREAMING};
+    const cog_model_table_t models = {&model, 1};
+    cog_endpoint_t endpoint = {.name = "fixture", .vtable = &cog_mock_provider_vtable,
+        .models = &models, .implementation_config = &script, .generation = 1};
+    cog_runtime_config_t c = config(&endpoint);
+    char directory[] = "runtime-inbox-XXXXXX";
+    assert(mkdtemp(directory));
+    c.store = (cog_store_config_t){.base_dir = directory, .backend = &cog_store_file_backend};
+    c.session.id = c.session_id;
+    c.session.max_turn_events = 8;
+    cog_session_t *session = NULL;
+    cog_store_t *store = NULL;
+    assert(cog_store_new(&store, &c.store) == COG_OK);
+    assert(cog_session_new(&session, &c.session) == COG_OK);
+    cog_turn_event_t event = {COG_TURN_USER, 0, 1, "sealed", 6};
+    uint64_t seq;
+    size_t count;
+    assert(cog_session_admit_turn_event(session, 0, &event, &seq) == COG_OK);
+    assert(cog_session_commit_ready_turn_events(session, 0, NULL, &count) == COG_OK && count == 1);
+    if (started) assert(cog_session_start_turn_request(session) == COG_OK);
+    event = (cog_turn_event_t){COG_TURN_CHILD_MESSAGE, 2, 1, "later", 5};
+    assert(cog_session_admit_turn_event(session, 0, &event, &seq) == COG_OK);
+    assert(cog_store_save(store, session) == COG_OK);
+    cog_store_free(store);
+    cog_session_free(session);
+    c.store.require_owner = true;
+    c.mode = COG_RUNTIME_RESUME;
+    c.previous_processes_fenced = true;
+    cog_runtime_t *r = NULL;
+    assert(cog_runtime_new(&r, &c) == COG_OK);
+    assert(cog_runtime_begin(r) == COG_OK);
+    bool sent = false, recovered = false;
+    cog_runtime_step_t step = {0};
+    for (unsigned i = 0; i < 1000 && !step.done; ++i) {
+        cog_runtime_view_t view;
+        if (cog_runtime_view(r, &view) == COG_OK) assert(cog_runtime_ack(r, view.serial) == COG_OK);
+        cog_result_t rc = cog_runtime_step(r, &step);
+        assert(rc == COG_OK || rc == COG_ERROR_AGAIN);
+        cog_mock_state_t provider;
+        assert(cog_mock_provider_state(r->app->provider, &provider) == COG_OK);
+        const cog_provider_request_t *req = provider.last_request;
+        if (started && !recovered) {
+            assert(provider.send_count == 0);
+            if (i > 16 && step.input_ready && !step.publication_pending) {
+                assert(cog_runtime_submit(r, "recover", 7, false) == COG_OK);
+                recovered = true;
+            }
+        } else if (!sent && provider.send_count) {
+            const size_t n = started ? 2U : 1U;
+            assert(req->message_count == n && !strcmp(req->messages[0].content, "sealed"));
+            if (started) assert(!strcmp(req->messages[1].content, "recover"));
+            sent = true;
+        } else if (sent && !started && provider.send_count == 2) {
+            assert(req->message_count == 3 && !strcmp(req->messages[2].content, "later"));
+            assert(!strcmp(req->messages[2].name, "child-2-message"));
+            recovered = true;
+        }
+        if (sent && recovered && step.input_ready) assert(cog_runtime_shutdown(r) == COG_OK);
+    }
+    assert(sent && recovered && step.done);
+    assert(cog_runtime_close(&r, COG_OK) == COG_OK);
+}
+
 static void close_before_begin(void) {
   static const cog_mock_script_t script = {0};
   static const cog_model_t model = {.id = "fixture"};
@@ -695,6 +763,8 @@ int main(int argc, char **argv) {
   stream_without_terminal();
   queued_turn_batch(false);
   queued_turn_batch(true);
+  resume_inbox_dispatch(false);
+  resume_inbox_dispatch(true);
   close_before_begin();
   pinned_resume();
   coordinated_close();

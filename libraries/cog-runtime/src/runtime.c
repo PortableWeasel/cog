@@ -588,6 +588,9 @@ cog_result_t cli_runtime_new_admitted(cog_runtime_t **out,
     rc = cog_session_snapshot_view(r->app->session, &state);
     if (rc != COG_OK) goto fail;
     r->app->turn_branch = state.turn_branch_id;
+    r->app->turn_prepared = state.turn_request_node_id && !state.turn_request_started;
+    r->app->turn_uncertain = state.turn_request_started;
+    if (state.turn_request_started) r->app->continuation_required = true;
     if (state.turn_fork_node_id)
       r->app->fork_parent = cog_cli_session_node(r->app, state.turn_fork_node_id);
     for (size_t i = 0; i < state.turn_event_count; ++i)
@@ -784,7 +787,8 @@ cog_result_t cog_runtime_submit(cog_runtime_t *r, const char *text,
         !(r->app->continuation_required && !queue)) return COG_ERROR_OVERFLOW;
     if (!cog_cli_text_valid(text, bytes)) return COG_ERROR_INVALID_ARG;
     if (r->app->continuation_required && !queue) {
-      cog_session_node_t *safe = cog_node_parent(cog_session_active(r->app->session));
+      cog_session_node_t *leaf = cog_session_active(r->app->session);
+      cog_session_node_t *safe = r->app->turn_uncertain ? leaf : cog_node_parent(leaf);
       if (!safe) return COG_ERROR_INVALID_STATE;
       cog_result_t rc = cog_runtime_fork(r, cog_node_data(safe)->node_id);
       if (rc != COG_OK) return rc;
@@ -960,6 +964,7 @@ cog_result_t cog_runtime_fork(cog_runtime_t *r, uint64_t node_id) {
     if (rc != COG_OK) return rc;
     r->app->turn_branch = state.turn_branch_id;
     r->app->ready_turn_events = 0;
+    r->app->turn_prepared = r->app->turn_uncertain = false;
     r->app->continuation_required = false;
   }
   if (rc == COG_OK && r->instructions != NULL)

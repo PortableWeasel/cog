@@ -70,6 +70,11 @@ cog_result_t cog_cli_begin_request(cog_cli_app_t *app, bool reset)
     rc = cog_cli_observation_provider_begin(app);
     if (rc != COG_OK) return rc;
     rc=cli_runtime_compile(app,&request);
+    if (rc == COG_OK && app->runtime_config.session.max_turn_events) {
+        rc = cog_session_start_turn_request(app->session);
+        if (rc == COG_OK) rc = cog_cli_save(app);
+        if (rc != COG_OK) app->recovery = true;
+    }
     if(rc==COG_OK)rc = cog_provider_send(app->provider, &request);
     if (rc == COG_OK) {
         if (reset) reset_turn(app);
@@ -322,9 +327,13 @@ static cog_handler_result_t input(cog_core_t *core, const cog_event_t *event)
         .content_len = event->payload_len};
     cog_session_node_t *active = cog_session_active(app->session);
     if (inbox) {
-        if (!app->ready_turn_events || app->continuation_required) return r;
-        size_t appended;
-        r.status = cli_append_ready_inputs(app, NULL, &appended);
+        if (app->continuation_required) return r;
+        if (app->turn_prepared) app->turn_prepared = false;
+        else {
+            if (!app->ready_turn_events) return r;
+            size_t appended;
+            r.status = cli_append_ready_inputs(app, NULL, &appended);
+        }
     } else if (app->fork_parent != NULL) {
         r.status = cog_session_add_message(app->session, app->fork_parent, &message, NULL);
         if (r.status == COG_OK) app->fork_parent = NULL;
@@ -632,7 +641,7 @@ cog_result_t cog_cli_service(void *arg, uint64_t now, uint64_t *deadline)
         if (app->tool_done || app->tool_preview_bytes > app->published_tool_bytes) return schedule(app, COG_EVENT_TOOL_RESULT);
     }
     if (!app->active && !app->event_queued && !app->shutdown) {
-        if (state == CLI_IDLE && app->ready_turn_events && !app->continuation_required &&
+        if (state == CLI_IDLE && (app->turn_prepared || app->ready_turn_events) && !app->continuation_required &&
             !app->recovery && app->runtime_owner && !app->runtime_owner->future_selection) {
             cog_event_t event = {.id = CLI_EVENT_INBOX, .kind = COG_EVENT_STATUS_UPDATE};
             rc = cog_core_enqueue(app->core, &event);

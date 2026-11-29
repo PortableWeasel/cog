@@ -339,6 +339,16 @@ static void turn_inbox_roundtrip(const char *base)
     CHECK(snapshot.turn_events[2].node_id == snapshot.nodes[2].node_id);
     CHECK(strcmp(snapshot.nodes[2].message->name, "job-0000000000000002") == 0);
     CHECK(cog_session_commit_ready_turn_events(session, 0, NULL, &committed) == COG_OK && committed == 0);
+    CHECK(snapshot.turn_request_node_id == snapshot.nodes[2].node_id && !snapshot.turn_request_started);
+    CHECK(report.source_version == COG_STORE_FORMAT_V7);
+    CHECK(cog_session_start_turn_request(session) == COG_OK);
+    CHECK(cog_store_save(store, session) == COG_OK);
+    cog_session_free(session);
+    CHECK(cog_store_load_ex(store, "inbox", COG_STORE_LOAD_INSPECT, &session, &report) == COG_OK);
+    CHECK(cog_session_snapshot_view(session, &snapshot) == COG_OK && snapshot.turn_request_started);
+    cog_message_t reply = {.role = COG_MESSAGE_ROLE_ASSISTANT, .content = "answer", .content_len = 6};
+    CHECK(cog_session_append(session, &reply, NULL) == COG_OK);
+    CHECK(cog_store_save(store, session) == COG_OK);
     cog_session_node_t *fork = NULL;
     CHECK(cog_session_fork(session, cog_session_root(session), &fork) == COG_OK);
     CHECK(cog_session_commit_ready_turn_events(session, 9, fork, &committed) == COG_OK && committed == 1);

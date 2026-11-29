@@ -320,14 +320,15 @@ static void snapshot(wire_t *w, cog_session_snapshot_t *s)
             s->selected_context_binding_id != 0U;
         for (size_t i = 0U; s->nodes != NULL && i < s->node_count && !context; ++i)
             context = s->nodes[i].context_binding_id != 0U;
-        if (s->turn_event_count || s->turn_branch_id) magic[7] = '6';
+        if (s->turn_request_node_id) magic[7] = '7';
+        else if (s->turn_event_count || s->turn_branch_id) magic[7] = '6';
         else if (s->working_directory != NULL) magic[7] = '5';
         else if (s->tool_job_count != 0U) magic[7] = '4';
         else if (context) magic[7] = '3';
     }
     bytes(w, magic, sizeof(magic));
     if (w->error != COG_OK) return;
-    if (memcmp(magic, "COGSNAP", 7U) != 0 || (magic[7] < '2' || magic[7] > '6')) {
+    if (memcmp(magic, "COGSNAP", 7U) != 0 || (magic[7] < '2' || magic[7] > '7')) {
         w->error = COG_ERROR_UNSUPPORTED; return;
     }
     const bool v3 = magic[7] >= '3';
@@ -409,13 +410,18 @@ static void snapshot(wire_t *w, cog_session_snapshot_t *s)
     if (magic[7] < '6' || w->error != COG_OK) return;
     u64(w, &s->turn_branch_id); u64(w, &s->turn_fork_node_id);
     count(w, &s->turn_event_count);
-    if ((!s->turn_event_count && !s->turn_branch_id) || (!w->input && s->turn_event_count && !s->turn_events)) { w->error = COG_ERROR_PROTOCOL; return; }
+    if ((!s->turn_event_count && !s->turn_branch_id && magic[7] == '6') || (!w->input && s->turn_event_count && !s->turn_events)) { w->error = COG_ERROR_PROTOCOL; return; }
     cog_turn_admission_t *rows = w->input ? array(w, s->turn_event_count, sizeof(*rows)) : NULL;
     if (w->input) s->turn_events = rows;
     for (size_t i = 0; i < s->turn_event_count && w->error == COG_OK; ++i) {
         cog_turn_admission_t row = w->input ? (cog_turn_admission_t){0} : s->turn_events[i];
         admission_record(w, &row);
         if (w->input) rows[i] = row;
+    }
+    if (magic[7] == '7') {
+        u64(w, &s->turn_request_node_id);
+        boolean(w, &s->turn_request_started);
+        if (!s->turn_request_node_id) w->error = COG_ERROR_PROTOCOL;
     }
 
 }
@@ -604,6 +610,10 @@ cog_result_t cog_store_log_encode(const cog_session_snapshot_t *s,
         }
         log_section_end(&w);
     }
+    if (layout.turn_request_node_id) {
+        u64(&w, &layout.turn_request_node_id);
+        boolean(&w, &layout.turn_request_started);
+    }
     if (w.error == COG_OK) *out_size = w.at;
     return w.error;
 }
@@ -709,6 +719,14 @@ cog_result_t cog_store_log_index_apply(cog_store_log_index_t *index,
     if (step.turn_event_count)
         log_apply_section(&w, offset, index->events, &index->event_count, step.turn_event_count, LOG_REPLACE, NULL);
     else if (index->event_count) return COG_ERROR_PROTOCOL;
+    if (w.error == COG_OK && w.at < size) {
+        u64(&w, &step.turn_request_node_id);
+        boolean(&w, &step.turn_request_started);
+        if (!step.turn_request_node_id || step.turn_request_node_id != step.active_node_id)
+            return COG_ERROR_PROTOCOL;
+    }
+    index->layout.turn_request_node_id = step.turn_request_node_id;
+    index->layout.turn_request_started = step.turn_request_started;
     if (w.error == COG_OK && w.at != size) return COG_ERROR_PROTOCOL;
     return w.error;
 }

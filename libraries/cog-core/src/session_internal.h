@@ -98,7 +98,8 @@ struct cog_session {
     unsigned char *context_data;
     size_t context_count, context_binding_count;
     char *working_directory;
-    uint64_t turn_branch_id, turn_fork_node_id;
+    uint64_t turn_branch_id, turn_fork_node_id, turn_request_node_id;
+    bool turn_request_started;
     cog_turn_admission_t *turn_events;
     size_t turn_event_count, max_turn_events;
     size_t max_contexts, max_context_bindings, max_context_bytes, context_bytes;

@@ -687,6 +687,19 @@ static cog_result_t job_monotonic(const cog_session_snapshot_t *old,
 static cog_result_t monotonic(cog_store_t *s, const cog_session_snapshot_t *old,
     const cog_session_snapshot_t *now, bool recovery, bool append)
 {
+    if (old->turn_request_node_id && now->turn_branch_id == old->turn_branch_id) {
+        if (now->turn_request_node_id == old->turn_request_node_id) {
+            if (old->turn_request_started && !now->turn_request_started) return COG_ERROR_INVALID_STATE;
+        } else {
+            bool closed = false;
+            for (size_t i = 0; i < now->node_count; ++i) {
+                const cog_node_data_t *n = &now->nodes[i];
+                if (n->node_id > old->node_id_high_water && n->parent_id == old->turn_request_node_id &&
+                    n->message && n->message->role == COG_MESSAGE_ROLE_ASSISTANT) { closed = true; break; }
+            }
+            if (!closed) return COG_ERROR_INVALID_STATE;
+        }
+    }
     if (now->turn_branch_id < old->turn_branch_id ||
         (now->turn_branch_id != old->turn_branch_id && (recovery || !now->turn_fork_node_id)))
         return COG_ERROR_INVALID_STATE;
@@ -1058,7 +1071,7 @@ static cog_result_t file_load_common(cog_store_t *s, const char *id, uint64_t ex
         rc = generation_read(s, dir, g, &m, &v);
         if (rc == COG_OK)
             r.source_version = m.first_transaction != 0U && g >= m.first_transaction ?
-                ((v.turn_event_count || v.turn_branch_id) ? COG_STORE_FORMAT_V6 : v.working_directory != NULL ? COG_STORE_FORMAT_V5 :
+                (v.turn_request_node_id ? COG_STORE_FORMAT_V7 : (v.turn_event_count || v.turn_branch_id) ? COG_STORE_FORMAT_V6 : v.working_directory != NULL ? COG_STORE_FORMAT_V5 :
                  v.tool_job_count != 0U ? COG_STORE_FORMAT_V4 :
                 (context_history(&v) ? COG_STORE_FORMAT_V3 : COG_STORE_FORMAT_V2)) :
                 (uint32_t)(s->read_buffer[GEN_SIZE + 7U] - '0');
@@ -1102,7 +1115,7 @@ static cog_result_t file_load_common(cog_store_t *s, const char *id, uint64_t ex
                 cfg.max_tool_job_output_bytes = o->output_len;
         }
     }
-    cfg.max_turn_events = v.turn_event_count ? v.turn_event_count : (v.turn_branch_id ? 1U : 0U);
+    cfg.max_turn_events = v.turn_event_count ? v.turn_event_count : ((v.turn_branch_id || v.turn_request_node_id) ? 1U : 0U);
     rc = cog_session_restore(out, &cfg, &v);
     if (rc != COG_OK) return rc;
     r.replay_safe = !v.inspection_only && r.indeterminate_jobs == 0U;
@@ -1427,7 +1440,7 @@ static cog_result_t context_capability(const cog_store_t *s, const cog_session_t
     cog_session_snapshot_t snapshot;
     cog_result_t rc = cog_session_snapshot_view(session, &snapshot);
     if (rc != COG_OK) return rc;
-    if ((snapshot.turn_event_count || snapshot.turn_branch_id) && !(s->backend->capabilities & COG_STORE_CAP_TURN_EVENTS))
+    if ((snapshot.turn_event_count || snapshot.turn_branch_id || snapshot.turn_request_node_id) && !(s->backend->capabilities & COG_STORE_CAP_TURN_EVENTS))
         return COG_ERROR_UNSUPPORTED;
     if (snapshot.working_directory != NULL && (s->backend->capabilities & COG_STORE_CAP_WORKING_DIRECTORY) == 0U)
         return COG_ERROR_UNSUPPORTED;
