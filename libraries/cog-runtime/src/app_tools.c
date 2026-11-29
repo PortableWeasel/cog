@@ -326,7 +326,16 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
         if (app->cancelling || app->shutdown) {
             app->active = false; *next = CLI_IDLE; return COG_OK;
         }
-        cog_result_t rc = cog_cli_begin_request(app, true);
+        cog_result_t rc = COG_OK;
+        if (app->runtime_owner != NULL) {
+            size_t appended;
+            rc = cli_append_ready_inputs(app, NULL, &appended);
+            if (rc == COG_OK && appended != 0U) {
+                ++app->display_sequence;
+                rc = cog_cli_save(app);
+            }
+        }
+        if (rc == COG_OK) rc = cog_cli_begin_request(app, true);
         *next = CLI_MODEL;
         return rc;
     }

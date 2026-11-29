@@ -326,6 +326,8 @@ cog_result_t cog_runtime_step(cog_runtime_t *runtime, cog_runtime_step_t *step);
  * @param[in] bytes 1..max_input_bytes. @param[in] queue Later-turn selection.
  * @return OK; NULL_PTR; INVALID_ARG text; LIMIT bytes; OVERFLOW queue; AGAIN
  * publication/context change; INVALID_STATE offline/shutdown; INDETERMINATE.
+ * Ready inputs on a healthy current branch are appended in acceptance order
+ * as separate messages for one request, after any required tool replies.
  * Prior queued input cannot authorize failed/cancelled continuation. Fresh
  * queue=false selects safe ancestor and retains original failed aggregate.
  * An ACCEPTED job alone permits fresh input on the current path. A submission

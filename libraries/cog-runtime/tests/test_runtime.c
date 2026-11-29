@@ -117,6 +117,59 @@ static void stream_without_terminal(void) {
   close(incoming[1]);
   close(outgoing[0]);
 }
+static void queued_turn_batch(void)
+{
+    static const cog_mock_step_t steps[] = {
+        {.kind = COG_MOCK_STEP_CHUNK, .chunk = "reply"},
+        {.kind = COG_MOCK_STEP_COMPLETE}
+    };
+    const cog_mock_script_t script = {.steps = steps, .step_count = 2U, .repeat = 3U};
+    const cog_model_t model = {.id = "fixture", .name = "fixture",
+                               .capabilities = COG_MODEL_CAPABILITY_STREAMING};
+    const cog_model_table_t models = {&model, 1U};
+    const cog_endpoint_t endpoint = {.name = "fixture", .vtable = &cog_mock_provider_vtable,
+        .models = &models, .implementation_config = &script, .generation = 1U};
+    cog_runtime_config_t c = config(&endpoint);
+    cog_runtime_t *r = NULL;
+    assert(cog_runtime_new(&r, &c) == COG_OK);
+    assert(cog_runtime_begin(r) == COG_OK);
+    bool started = false, queued = false, checked = false, done = false;
+    for (size_t i = 0U; i < 10000U && !done; ++i) {
+        cog_runtime_view_t view;
+        if (cog_runtime_view(r, &view) == COG_OK) {
+            assert(cog_runtime_ack(r, view.serial) == COG_OK);
+            if (!queued && r->app->provider_active && r->app->text_len != 0U) {
+                assert(cog_runtime_submit(r, "first", 5U, true) == COG_OK);
+                assert(cog_runtime_submit(r, "second", 6U, true) == COG_OK);
+                queued = true;
+            }
+            if (!started) {
+                assert(cog_runtime_submit(r, "start", 5U, false) == COG_OK);
+                started = true;
+            }
+        }
+        cog_mock_state_t state;
+        assert(cog_mock_provider_state(r->app->provider, &state) == COG_OK);
+        if (state.send_count == 2U && !checked) {
+            const cog_provider_request_t *req = state.last_request;
+            assert(queued && req->message_count == 4U);
+            assert(strcmp(req->messages[0].content, "start") == 0);
+            assert(req->messages[1].role == COG_MESSAGE_ROLE_ASSISTANT);
+            assert(strcmp(req->messages[2].content, "first") == 0);
+            assert(strcmp(req->messages[3].content, "second") == 0);
+            checked = true;
+        }
+        if (checked && !r->app->active && !r->shutdown)
+            assert(cog_runtime_shutdown(r) == COG_OK);
+        cog_runtime_step_t step;
+        cog_result_t rc = cog_runtime_step(r, &step);
+        assert(rc == COG_OK || rc == COG_ERROR_AGAIN);
+        done = step.done;
+    }
+    assert(checked && done);
+    assert(cog_runtime_close(&r, COG_OK) == COG_OK);
+}
+
 static void close_before_begin(void) {
   static const cog_mock_script_t script = {0};
   static const cog_model_t model = {.id = "fixture"};
@@ -594,6 +647,7 @@ int main(int argc, char **argv) {
     return 0;
   }
   stream_without_terminal();
+  queued_turn_batch();
   close_before_begin();
   pinned_resume();
   coordinated_close();

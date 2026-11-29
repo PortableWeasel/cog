@@ -254,6 +254,37 @@ static cog_result_t accept_delta(cog_cli_app_t *app, cog_state_t *next)
     if (d->kind == COG_PROVIDER_DELTA_TOOL_END) { call->ended = true; return COG_OK; }
     return COG_ERROR_PROTOCOL;
 }
+/* The owner is single-threaded. Taking the ordered slot list here fixes
+ * membership before appending any message or invoking the provider. */
+cog_result_t cli_append_ready_inputs(cog_cli_app_t *app, cli_input_t *wake, size_t *appended)
+{
+    cli_input_t *slots[CLI_INPUTS];
+    cog_turn_event_t batch[CLI_INPUTS];
+    size_t count = 0U;
+    *appended = 0U;
+    for (size_t i = 0U; i < CLI_INPUTS; ++i) {
+        cli_input_t *slot = &app->inputs[i];
+        if (!slot->used || (!slot->queued && slot != wake)) continue;
+        size_t pos = count;
+        while (pos > 0U && slots[pos - 1U]->order > slot->order) {
+            slots[pos] = slots[pos - 1U];
+            --pos;
+        }
+        slots[pos] = slot;
+        ++count;
+    }
+    if (count == 0U) return COG_OK;
+    for (size_t i = 0U; i < count; ++i) {
+        const cli_input_t *slot = slots[i];
+        batch[i] = (cog_turn_event_t){COG_TURN_USER, 0U, slot->order, slot->text, slot->length};
+    }
+    cog_result_t rc = cog_session_append_turn_events(app->session, batch, count);
+    if (rc != COG_OK) return rc;
+    for (size_t i = 0U; i < count; ++i) slots[i]->used = false;
+    *appended = count;
+    return COG_OK;
+}
+
 static cog_handler_result_t input(cog_core_t *core, const cog_event_t *event)
 {
     cog_cli_app_t *app = cog_core_user(core);
@@ -293,8 +324,14 @@ static cog_handler_result_t input(cog_core_t *core, const cog_event_t *event)
         if (safe == NULL) { r.status = COG_ERROR_INVALID_STATE; return r; }
         r.status = cog_session_fork(app->session, safe, &fork);
         if (r.status == COG_OK) r.status = cog_session_add_message(app->session, fork, &message, NULL);
+    } else if (app->runtime_owner != NULL && slot != NULL) {
+        size_t appended;
+        r.status = cli_append_ready_inputs(app, slot, &appended);
     } else r.status = cog_session_append(app->session, &message, NULL);
-    if (slot != NULL) slot->used = false;
+    if (slot != NULL) {
+        if (r.status == COG_OK) slot->used = false;
+        else slot->queued = true;
+    }
     if (r.status != COG_OK) return r;
     app->display_sequence++;
     app->continuation_required = false;
@@ -581,14 +618,15 @@ cog_result_t cog_cli_service(void *arg, uint64_t now, uint64_t *deadline)
     }
     if (!app->active && !app->event_queued && !app->shutdown) {
         cli_input_t *oldest = NULL;
-        bool outstanding = false, authorized = false;
+        bool outstanding = false, authorized = false, wake_pending = false;
         for (size_t i = 0U; i < CLI_INPUTS; i++) if (app->inputs[i].used) {
             outstanding = true;
+            if (!app->inputs[i].queued) wake_pending = true;
             if (app->inputs[i].continuation_authorized) authorized = true;
             if (app->inputs[i].queued && (!app->continuation_required || app->inputs[i].continuation_authorized) && (oldest == NULL || app->inputs[i].order < oldest->order))
                 oldest = &app->inputs[i];
         }
-        if (oldest != NULL) {
+        if (oldest != NULL && (app->runtime_owner == NULL || !wake_pending)) {
             cog_event_t event = {.id = COG_EVENT_USER_INPUT, .kind = COG_EVENT_USER_INPUT,
                 .payload = oldest->text, .payload_len = oldest->length};
             rc = cog_core_enqueue(app->core, &event);

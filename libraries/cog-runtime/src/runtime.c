@@ -733,6 +733,7 @@ cog_result_t cog_runtime_submit(cog_runtime_t *r, const char *text,
       used++;
   if (used >= r->config.limits.max_queued_inputs)
     return COG_ERROR_OVERFLOW;
+  if (!r->app->continuation_required && (used != 0U || r->app->active)) queue = true;
   return queue ? cog_cli_app_queue(r->app, text, bytes)
                : cog_cli_app_submit(r->app, text, bytes);
 }

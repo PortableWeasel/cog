@@ -123,6 +123,7 @@ struct cog_cli_app {
     char line[4096];
     size_t line_length;
 };
+cog_result_t cli_append_ready_inputs(cog_cli_app_t *app, cli_input_t *wake, size_t *appended);
 const cog_dispatch_entry_t *cog_cli_dispatch_table(size_t *count);
 cog_result_t cog_cli_service(void *arg, uint64_t now, uint64_t *deadline);
 /** Failed repeated ASK prompt write/flush returns IO; never consumes a later
