@@ -130,6 +130,7 @@ static void queued_turn_batch(bool switch_provider)
     const cog_endpoint_t endpoint = {.name = "fixture", .vtable = &cog_mock_provider_vtable,
         .models = &models, .implementation_config = &script, .generation = 1U};
     cog_runtime_config_t c = config(&endpoint);
+    if (switch_provider) c.session.max_turn_events = 8U;
     cog_endpoint_t replacement = endpoint;
     replacement.name = "second";
     replacement.generation = 2U;
@@ -570,6 +571,7 @@ static void background_job_round(bool cancel)
   c.tools.binding_count = 2U;
   c.tools.user = workspace;
   c.session.max_tool_jobs = 2U;
+  if (!cancel) c.session.max_turn_events = 16U;
   c.session.max_tool_job_output_bytes = 64U;
   c.background_job_timeout_ms = 15000U;
   cog_runtime_t *runtime = NULL;
@@ -634,7 +636,7 @@ static void background_job_round(bool cancel)
         assert(gate >= 0 && close(gate) == 0 && close(root) == 0);
       }
       released = true;
-    } else if (released && submitted == 2U && step.input_ready && !step.publication_pending) {
+    } else if (cancel && released && submitted == 2U && step.input_ready && !step.publication_pending) {
       cog_tool_job_record_t job;
       assert(cog_runtime_job(runtime,1U,&job) == COG_OK);
       if (job.state == COG_TOOL_JOB_FINISHED) {
@@ -647,7 +649,7 @@ static void background_job_round(bool cancel)
     if (final && lookup) assert(cog_runtime_shutdown(runtime) == COG_OK);
     if (!step.done) (void)nanosleep(&(struct timespec){0,1000000L},NULL);
   }
-  assert(step.done && submitted == 3U && receipt && unrelated && lookup && final);
+  assert(step.done && submitted == (cancel ? 3U : 2U) && receipt && unrelated && lookup && final);
   assert(cog_runtime_close(&runtime,COG_OK) == COG_OK);
   assert(cog_workspace_free(workspace) == COG_OK);
 
@@ -657,12 +659,18 @@ static void background_job_round(bool cancel)
   cog_session_snapshot_t saved;
   assert(cog_store_new(&store,&c.store) == COG_OK);
   assert(cog_store_load_ex(store,c.session_id,COG_STORE_LOAD_REPLAY,&session,&report) == COG_OK);
-  assert(report.source_version == COG_STORE_FORMAT_V4 && report.indeterminate_jobs == 0U);
+  assert(report.source_version == (cancel ? COG_STORE_FORMAT_V4 : COG_STORE_FORMAT_V6) && report.indeterminate_jobs == 0U);
   assert(cog_session_snapshot_view(session,&saved) == COG_OK && saved.tool_job_count == 1U);
   const cog_tool_job_record_t *job = &saved.tool_jobs[0];
   assert(job->state == COG_TOOL_JOB_FINISHED && job->outcome != NULL);
   assert(job->outcome->status == (cancel ? COG_ERROR_ABORTED : COG_OK));
   if (!cancel) assert(strcmp(job->outcome->output,"job-output") == 0);
+  if (!cancel) {
+    assert(saved.turn_event_count == 3U);
+    const cog_turn_admission_t *row = &saved.turn_events[2];
+    assert(row->node_id && row->event.kind == COG_TURN_JOB_RESULT && row->event.source_id == 1U);
+    assert(strstr(row->event.text, "job-output") && strstr(row->event.text, "exit_status=0"));
+  }
   size_t launches = 0U, lookups = 0U;
   for (size_t i = 0U; i < saved.node_count; i++) {
     const cog_message_t *msg = saved.nodes[i].message;

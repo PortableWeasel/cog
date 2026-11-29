@@ -320,7 +320,7 @@ static void snapshot(wire_t *w, cog_session_snapshot_t *s)
             s->selected_context_binding_id != 0U;
         for (size_t i = 0U; s->nodes != NULL && i < s->node_count && !context; ++i)
             context = s->nodes[i].context_binding_id != 0U;
-        if (s->turn_event_count) magic[7] = '6';
+        if (s->turn_event_count || s->turn_branch_id) magic[7] = '6';
         else if (s->working_directory != NULL) magic[7] = '5';
         else if (s->tool_job_count != 0U) magic[7] = '4';
         else if (context) magic[7] = '3';
@@ -407,8 +407,9 @@ static void snapshot(wire_t *w, cog_session_snapshot_t *s)
         previous_id = j.id;
     }
     if (magic[7] < '6' || w->error != COG_OK) return;
+    u64(w, &s->turn_branch_id); u64(w, &s->turn_fork_node_id);
     count(w, &s->turn_event_count);
-    if (!s->turn_event_count || (!w->input && !s->turn_events)) { w->error = COG_ERROR_PROTOCOL; return; }
+    if ((!s->turn_event_count && !s->turn_branch_id) || (!w->input && s->turn_event_count && !s->turn_events)) { w->error = COG_ERROR_PROTOCOL; return; }
     cog_turn_admission_t *rows = w->input ? array(w, s->turn_event_count, sizeof(*rows)) : NULL;
     if (w->input) s->turn_events = rows;
     for (size_t i = 0; i < s->turn_event_count && w->error == COG_OK; ++i) {
@@ -463,11 +464,12 @@ static void log_layout(wire_t *w, cog_session_snapshot_t *s)
 {
     /* UINT64_MAX is never a valid node ID. Older layouts start with the
      * active node directly and remain byte-identical for sessions without events. */
-    uint64_t first = s->turn_event_count ? UINT64_MAX : s->active_node_id;
+    uint64_t first = (s->turn_event_count || s->turn_branch_id) ? UINT64_MAX : s->active_node_id;
     u64(w, &first);
     if (first == UINT64_MAX) {
+        u64(w, &s->turn_branch_id); u64(w, &s->turn_fork_node_id);
         log_size(w, &s->turn_event_count);
-        if (!s->turn_event_count) { w->error = COG_ERROR_PROTOCOL; return; }
+        if (!s->turn_event_count && !s->turn_branch_id) { w->error = COG_ERROR_PROTOCOL; return; }
         u64(w, &s->active_node_id);
     } else s->active_node_id = first;
     u64(w, &s->node_id_high_water); u64(w, &s->audit_high_water);

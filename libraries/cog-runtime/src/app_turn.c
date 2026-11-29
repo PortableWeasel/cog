@@ -258,6 +258,12 @@ static cog_result_t accept_delta(cog_cli_app_t *app, cog_state_t *next)
  * membership before appending any message or invoking the provider. */
 cog_result_t cli_append_ready_inputs(cog_cli_app_t *app, cli_input_t *wake, size_t *appended)
 {
+    if (app->runtime_config.session.max_turn_events && app->ready_turn_events) {
+        cog_result_t rc = cog_session_commit_ready_turn_events(app->session, app->turn_branch,
+            app->fork_parent, appended);
+        if (rc == COG_OK) { app->ready_turn_events = 0; app->fork_parent = NULL; }
+        return rc;
+    }
     cli_input_t *slots[CLI_INPUTS];
     cog_turn_event_t batch[CLI_INPUTS];
     size_t count = 0U;
@@ -289,11 +295,14 @@ static cog_handler_result_t input(cog_core_t *core, const cog_event_t *event)
 {
     cog_cli_app_t *app = cog_core_user(core);
     cog_handler_result_t r = {COG_TRANSITION_SELF, COG_OK};
+    const bool inbox = event->id == CLI_EVENT_INBOX;
+    if (inbox) app->event_queued = false;
     cli_input_t *slot = NULL;
     for (size_t i = 0U; i < CLI_INPUTS; i++)
         if (event->payload == app->inputs[i].text && app->inputs[i].used) slot = &app->inputs[i];
     if (app->active || (app->runtime_owner && app->runtime_owner->future_selection) || (app->headless != NULL && (app->headless->publication_pending ||
         app->headless->authority != CLI_AUTH_NORMAL))) {
+        if (inbox) return r;
         if (slot != NULL) slot->queued = true;
         else r.status = cog_cli_app_queue(app, event->payload, event->payload_len);
         return r;
@@ -302,6 +311,7 @@ static cog_handler_result_t input(cog_core_t *core, const cog_event_t *event)
     if (r.status != COG_OK) return r;
     r.status = cog_cli_reload_activate(app);
     if (r.status == COG_ERROR_AGAIN) {
+        if (inbox) { r.status = COG_OK; return r; }
         if (slot != NULL) { slot->queued = true; r.status = COG_OK; }
         else r.status = cog_cli_app_queue(app, event->payload, event->payload_len);
         return r;
@@ -311,7 +321,11 @@ static cog_handler_result_t input(cog_core_t *core, const cog_event_t *event)
     cog_message_t message = {.role = COG_MESSAGE_ROLE_USER, .content = event->payload,
         .content_len = event->payload_len};
     cog_session_node_t *active = cog_session_active(app->session);
-    if (app->fork_parent != NULL) {
+    if (inbox) {
+        if (!app->ready_turn_events || app->continuation_required) return r;
+        size_t appended;
+        r.status = cli_append_ready_inputs(app, NULL, &appended);
+    } else if (app->fork_parent != NULL) {
         r.status = cog_session_add_message(app->session, app->fork_parent, &message, NULL);
         if (r.status == COG_OK) app->fork_parent = NULL;
     } else if (active != NULL && cog_node_data(active)->message->status != COG_MESSAGE_COMPLETE) {
@@ -453,6 +467,7 @@ static const cog_state_t transitions[] = {CLI_IDLE, CLI_MODEL, CLI_BACKOFF, CLI_
 #define ROW(state, event, handler) COG_DISPATCH_ENTRY(state, event, handler, transitions)
 #define COMMON(state) ROW(state, COG_EVENT_USER_INPUT, input), ROW(state, COG_EVENT_CANCEL, cancel), ROW(state, COG_EVENT_SHUTDOWN, cancel), ROW(state, CLI_EVENT_RESUME_POLICY, resume_policy), ROW(state, COG_EVENT_CONFIG_CHANGED, config_changed), ROW(state, CLI_EVENT_PUBLICATION, publication)
 static const cog_dispatch_entry_t cog_cli_dispatch[] = {
+    ROW(CLI_IDLE, CLI_EVENT_INBOX, input),
     COMMON(CLI_IDLE), COMMON(CLI_MODEL), COMMON(CLI_BACKOFF), COMMON(CLI_POLICY), COMMON(CLI_TOOL), COMMON(CLI_PUBLICATION), COMMON(CLI_PREPARE),
     ROW(CLI_MODEL, COG_EVENT_LLM_CHUNK, advance), ROW(CLI_BACKOFF, COG_EVENT_RETRY, advance),
     ROW(CLI_PREPARE, COG_EVENT_TOOL_RESULT, advance),
@@ -617,6 +632,13 @@ cog_result_t cog_cli_service(void *arg, uint64_t now, uint64_t *deadline)
         if (app->tool_done || app->tool_preview_bytes > app->published_tool_bytes) return schedule(app, COG_EVENT_TOOL_RESULT);
     }
     if (!app->active && !app->event_queued && !app->shutdown) {
+        if (state == CLI_IDLE && app->ready_turn_events && !app->continuation_required &&
+            !app->recovery && app->runtime_owner && !app->runtime_owner->future_selection) {
+            cog_event_t event = {.id = CLI_EVENT_INBOX, .kind = COG_EVENT_STATUS_UPDATE};
+            rc = cog_core_enqueue(app->core, &event);
+            if (rc == COG_OK) app->event_queued = true;
+            return rc == COG_ERROR_OVERFLOW ? COG_OK : rc;
+        }
         cli_input_t *oldest = NULL;
         bool outstanding = false, authorized = false, wake_pending = false;
         for (size_t i = 0U; i < CLI_INPUTS; i++) if (app->inputs[i].used) {

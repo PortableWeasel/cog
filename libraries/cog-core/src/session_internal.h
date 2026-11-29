@@ -89,7 +89,7 @@ struct cog_session {
     bool forked;
     cog_tool_job_record_t *jobs;
     cog_tool_output_t *job_outputs;
-    char *job_storage;
+    char *job_storage, *job_event_storage;
     size_t job_count, max_tool_jobs, max_tool_job_output_bytes;
     void *launch_payload; /* Reserved while an intent still needs its result. */
     size_t launch_capacity;
@@ -98,6 +98,7 @@ struct cog_session {
     unsigned char *context_data;
     size_t context_count, context_binding_count;
     char *working_directory;
+    uint64_t turn_branch_id, turn_fork_node_id;
     cog_turn_admission_t *turn_events;
     size_t turn_event_count, max_turn_events;
     size_t max_contexts, max_context_bindings, max_context_bytes, context_bytes;

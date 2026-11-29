@@ -687,6 +687,9 @@ static cog_result_t job_monotonic(const cog_session_snapshot_t *old,
 static cog_result_t monotonic(cog_store_t *s, const cog_session_snapshot_t *old,
     const cog_session_snapshot_t *now, bool recovery, bool append)
 {
+    if (now->turn_branch_id < old->turn_branch_id ||
+        (now->turn_branch_id != old->turn_branch_id && (recovery || !now->turn_fork_node_id)))
+        return COG_ERROR_INVALID_STATE;
     if (now->turn_event_count < old->turn_event_count ||
         (recovery && now->turn_event_count != old->turn_event_count)) return COG_ERROR_INVALID_STATE;
     for (size_t i = 0; i < old->turn_event_count; ++i) {
@@ -1055,7 +1058,7 @@ static cog_result_t file_load_common(cog_store_t *s, const char *id, uint64_t ex
         rc = generation_read(s, dir, g, &m, &v);
         if (rc == COG_OK)
             r.source_version = m.first_transaction != 0U && g >= m.first_transaction ?
-                (v.turn_event_count ? COG_STORE_FORMAT_V6 : v.working_directory != NULL ? COG_STORE_FORMAT_V5 :
+                ((v.turn_event_count || v.turn_branch_id) ? COG_STORE_FORMAT_V6 : v.working_directory != NULL ? COG_STORE_FORMAT_V5 :
                  v.tool_job_count != 0U ? COG_STORE_FORMAT_V4 :
                 (context_history(&v) ? COG_STORE_FORMAT_V3 : COG_STORE_FORMAT_V2)) :
                 (uint32_t)(s->read_buffer[GEN_SIZE + 7U] - '0');
@@ -1099,7 +1102,7 @@ static cog_result_t file_load_common(cog_store_t *s, const char *id, uint64_t ex
                 cfg.max_tool_job_output_bytes = o->output_len;
         }
     }
-    cfg.max_turn_events = v.turn_event_count;
+    cfg.max_turn_events = v.turn_event_count ? v.turn_event_count : (v.turn_branch_id ? 1U : 0U);
     rc = cog_session_restore(out, &cfg, &v);
     if (rc != COG_OK) return rc;
     r.replay_safe = !v.inspection_only && r.indeterminate_jobs == 0U;
@@ -1424,7 +1427,7 @@ static cog_result_t context_capability(const cog_store_t *s, const cog_session_t
     cog_session_snapshot_t snapshot;
     cog_result_t rc = cog_session_snapshot_view(session, &snapshot);
     if (rc != COG_OK) return rc;
-    if (snapshot.turn_event_count && !(s->backend->capabilities & COG_STORE_CAP_TURN_EVENTS))
+    if ((snapshot.turn_event_count || snapshot.turn_branch_id) && !(s->backend->capabilities & COG_STORE_CAP_TURN_EVENTS))
         return COG_ERROR_UNSUPPORTED;
     if (snapshot.working_directory != NULL && (s->backend->capabilities & COG_STORE_CAP_WORKING_DIRECTORY) == 0U)
         return COG_ERROR_UNSUPPORTED;

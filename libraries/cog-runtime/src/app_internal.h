@@ -28,7 +28,7 @@ typedef struct cli_execution_state cli_execution_state_t;
 enum { CLI_IDLE = 0, CLI_MODEL, CLI_BACKOFF, CLI_POLICY, CLI_TOOL,
        CLI_PUBLICATION, CLI_PREPARE };
 enum { CLI_EVENT_RESUME_POLICY = 0x7f00,
-       CLI_EVENT_PUBLICATION = 0x7f01, CLI_EVENT_PREPARE = 0x7f02 };
+       CLI_EVENT_PUBLICATION = 0x7f01, CLI_EVENT_PREPARE = 0x7f02, CLI_EVENT_INBOX = 0x7f03 };
 typedef struct cli_call {
     cog_message_tool_call_t view;
     char id[CLI_ID_BYTES], name[CLI_ID_BYTES];
@@ -119,7 +119,8 @@ struct cog_cli_app {
     cog_cli_display_item_t *display_items;
     cog_session_node_t *assistant, *safe_ancestor, *fork_parent;
     cli_input_t inputs[CLI_INPUTS];
-    uint64_t input_order;
+    uint64_t input_order, turn_branch;
+    size_t ready_turn_events;
     char line[4096];
     size_t line_length;
 };

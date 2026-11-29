@@ -415,6 +415,8 @@ typedef struct cog_session_snapshot {
     const cog_tool_job_record_t *tool_jobs;
     size_t tool_job_count;
     const char *working_directory; /**< Immutable, session-owned. NULL in V1–V4. */
+    uint64_t turn_branch_id; /**< Selected inbox branch; zero for the original path. */
+    uint64_t turn_fork_node_id; /**< Selected ancestor until the first branch input commits. */
     const cog_turn_admission_t *turn_events;
     size_t turn_event_count;
 } cog_session_snapshot_t;
@@ -745,6 +747,10 @@ cog_result_t cog_session_add_message(cog_session_t *session,
 cog_result_t cog_session_append(cog_session_t *session,
                                  const cog_message_t *msg,
                                  cog_session_node_t **out_node);
+
+/** Select an immutable ancestor for a fresh inbox branch. Allocate its
+ * identity even when forking twice at the same node. Checkpoint before use. */
+cog_result_t cog_session_select_turn_fork(cog_session_t *session, cog_session_node_t *parent);
 
 /** Copy an attributed event into the session inbox and return its sequence.
  * A producer retry with identical bytes returns its original sequence. A
