@@ -23,8 +23,11 @@ typedef struct cli_client_request {
     cli_client_request_phase_t phase;
     cog_cli_control_lane_t lane;
     cog_cli_command_kind_t opcode;
+    cog_cli_job_request_t job;
     unsigned char *frame;
     size_t frame_capacity, frame_length;
+    unsigned char *final_body;
+    size_t final_capacity, final_length;
     unsigned char ack[CLI_CLIENT_SMALL_FRAME];
     size_t ack_length;
     uint64_t wire, result_wire, ack_wire, related_agent, assigned_lease, input_serial;
@@ -37,12 +40,12 @@ struct cog_cli_host_client {
     cog_ipc_endpoint_t *endpoint; /**< One explicit reserved endpoint, reused on reconnect. */
     cog_ipc_peer_info_t proof; /**< Captured at one-unit readiness barrier BEFORE further IO. */
     bool authenticated, discovered, have_view, awaiting_resync, in_step, eof;
-    bool stopping, cursor_pending;
+    bool stopping, cursor_pending, job_hello_attempted;
     cli_client_phase_t phase;
     cog_result_t primary, final_input_result;
     uint64_t next_input_serial, last_input_serial;
     uint64_t nonce, lease, runtime, replay_generation, rendered_sequence, gap_last;
-    char session[128]; /**< Discovered once; reconnect refuses another root. */
+    char session[128]; /**< Discovered for the current lease only. */
     uint64_t now_ms, deadline_ms, next_wire[10]; /**< Deadline=min only until phase resolves. */
     uint64_t last_server_wire[10];
     cli_client_request_t hello, requests[2]; /**< COMMAND0,CANCEL1. */

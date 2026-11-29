@@ -287,7 +287,9 @@ static cog_result_t construct(cog_cli_app_t **out, const cog_cli_options_t *inpu
         rc = COG_ERROR_IO; goto fail;
     }
     if (cog_cli_metadata(app)) { *out = app; return COG_OK; }
-    rc = app->runtime_resolved ? COG_OK : cog_cli_reload_init(app);
+    rc = app->runtime_resolved && !(app->runtime_config.background_job_timeout_ms &&
+        app->runtime_config.instruction_mode == COG_RUNTIME_INSTRUCTIONS_DISABLED) ?
+        COG_OK : cog_cli_reload_init(app);
     if (rc != COG_OK) goto fail;
     if (app->opts.backend == COG_CLI_BACKEND_MOCK) {
         rc = cli_build_script(app);

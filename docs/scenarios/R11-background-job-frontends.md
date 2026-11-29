@@ -23,6 +23,11 @@ frame and receipt arenas can retain the worst escaped status JSON, maximum
 approval argument bytes, receipt prefix and envelope overhead. Insufficient
 budget returns LIMIT at construction. The attach client validates its own
 receive, render and retained-command bounds before replacing any view.
+The coordinator constructs the local root through the runtime job bridge.
+It services the helper separately from the foreground execution step and
+holds the slot through terminal checkpoint and release. Staged local return
+restores the job records through the same constructor. Native executors carry
+retained records through checkpoint transfer without the launch/status tools.
 
 ## Input and publication
 
@@ -131,3 +136,10 @@ The `cli-installed-job-recovery` fixture seeds an accepted launch, checks
 that the installed command requires fencing, and recovers the job through
 `/job-reconcile`. Its history comparison checks that the original launch
 receipt survives the job-only repair.
+
+The installed `scenario-R11-detached-jobs` fixture drives a headless server,
+attached controllers and watchers through a relay that can drop individual
+requests, results and acknowledgments. It checks private reply replay, consent
+after detail acknowledgment, watcher visibility, cancellation under receipt
+pressure, detached EOF and shutdown recovery. `scenario-R11-native-handoff`
+exercises the native worker boundary.

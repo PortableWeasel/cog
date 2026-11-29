@@ -35,6 +35,7 @@ typedef enum cli_after_publication {
  * All arrays/bytes reserved with the app, distinct from mutable live text/history.
  */
 typedef struct cli_execution_state {
+    bool shared_job_projection; /**< Redact job-originated tool rows before copying to UI or fabric. */
     cog_cli_execution_kind_t kind;
     cli_drive_phase_t drive;
     cli_execution_authority_t authority;

@@ -7,6 +7,78 @@
 #include <stdlib.h>
 #include <string.h>
 
+cog_result_t cli_runtime_job_primary_new(cog_cli_app_t **out,
+    cog_cli_execution_admission_t *admission)
+{
+    if (admission == NULL) return COG_ERROR_NULL_PTR;
+    cog_cli_configuration_t *resolved = admission->configuration;
+    admission->configuration = NULL;
+    if (out) *out = NULL;
+    const cog_cli_options_t *options = cog_cli_configuration_options(resolved);
+    cog_result_t rc = COG_ERROR_NULL_PTR;
+    if (!options || !out) goto fail;
+    size_t context = options->max_context_bytes;
+    if (context > (SIZE_MAX - 2097152U) / 32U) { rc = COG_ERROR_LIMIT; goto fail; }
+    if (!options->background_job_timeout_ms || !options->workspace_root ||
+        options->backend != COG_CLI_BACKEND_REAL || options->store_mode != COG_CLI_STORE_DURABLE) {
+        rc = COG_ERROR_INVALID_ARG; goto fail;
+    }
+    const cog_provider_limits_t provider_limits = {
+        .request_bytes = context * 4U, .parser_bytes = context * 16U,
+        .writer_bytes = context * 8U, .max_json_depth = 64U, .max_frame_bytes = context,
+        .retained_delta_bytes = context + 65536U, .retained_delta_count = 16U,
+        .max_text_bytes = context, .max_tool_calls = CLI_CALLS, .max_tool_id_bytes = CLI_ID_BYTES,
+        .max_tool_name_bytes = CLI_ID_BYTES, .max_tool_arguments_bytes = CLI_ARGUMENT_BYTES,
+        .max_opaque_bytes = context};
+    rc = cog_cli_configuration_bind(resolved, &cog_openrouter_provider_vtable, NULL, NULL, &provider_limits);
+    if (rc != COG_OK) goto fail;
+    cog_prompt_tool_binding_t tools[7];
+    if (cog_workspace_tools.count > 4U || cog_runtime_delegation_tools.count == 0U) {
+        rc = COG_ERROR_LIMIT; goto fail;
+    }
+    const cog_prompt_tool_policy_t policy = options->tool_policy == COG_CLI_TOOL_POLICY_ALLOW ?
+        COG_PROMPT_TOOL_ALLOW : options->tool_policy == COG_CLI_TOOL_POLICY_ASK ?
+        COG_PROMPT_TOOL_ASK : COG_PROMPT_TOOL_DENY;
+    size_t tool_count = 0U;
+    for (size_t i = 0U; i < cog_workspace_tools.count; ++i)
+        tools[tool_count++] = (cog_prompt_tool_binding_t){&cog_workspace_tools.tools[i], policy};
+    tools[tool_count++] = (cog_prompt_tool_binding_t){&cog_runtime_delegation_tools.tools[0], policy};
+    tools[tool_count++] = (cog_prompt_tool_binding_t){&cog_workspace_start_background_tool, policy};
+    tools[tool_count++] = (cog_prompt_tool_binding_t){&cog_runtime_background_status_tool, policy};
+    const cog_runtime_scope_binding_t scope = {&cog_workspace_start_background_tool, "cwd", "", false};
+    bool fresh = admission->kind == COG_CLI_EXECUTION_ROOT && options->session_action == COG_CLI_SESSION_NEW;
+    const cog_runtime_config_t config = {
+        .mode = fresh ? COG_RUNTIME_NEW : COG_RUNTIME_RESUME,
+        .session_id = admission->session_id ? admission->session_id :
+            fresh ? options->session_id : options->source_session_id,
+        .previous_processes_fenced = options->previous_processes_fenced,
+        .session = {.max_payload_bytes = context * 4U, .working_directory = options->working_directory,
+            .max_tool_jobs = options->max_tool_jobs, .max_tool_job_output_bytes = options->max_tool_job_output_bytes},
+        .store = {.base_dir = options->store_dir, .require_owner = true,
+            .max_record_bytes = context * 32U + 2097152U},
+        .limits = {.max_input_bytes = context, .max_queued_inputs = CLI_INPUTS,
+            .max_view_bytes = context * 16U, .max_context_bytes = context,
+            .max_tool_output_bytes = options->max_tool_output_bytes, .max_instruction_bytes = 1024U,
+            .max_events = 64U, .max_dispatch_per_step = 1U,
+            .max_output_tokens = options->max_output_tokens, .max_tool_rounds = options->max_tool_rounds,
+            .max_turn_ms = options->max_turn_ms, .max_tool_ms = options->max_tool_ms,
+            .max_retries = options->max_retries, .max_retry_elapsed_ms = options->max_retry_elapsed_ms},
+        .provider = {.endpoint = cog_cli_configuration_endpoint(resolved), .model_id = options->model_id},
+        .tools = {.table = &cog_workspace_tools, .bindings = tools, .binding_count = tool_count},
+        .scopes = &scope, .scope_count = 1U,
+        .background_job_timeout_ms = options->background_job_timeout_ms
+    };
+    cog_cli_execution_admission_t authorized = *admission;
+    authorized.configuration = resolved;
+    cog_runtime_t *runtime = NULL;
+    rc = cli_runtime_new_admitted(&runtime, &config, &authorized);
+    if (rc == COG_OK) *out = runtime->app;
+    return rc;
+fail:
+    cog_cli_configuration_free(resolved);
+    return rc;
+}
+
 typedef struct status_query {
     cog_runtime_t *runtime;
     cog_tool_job_id_t id;
@@ -143,9 +215,12 @@ cog_result_t cog_runtime_job(const cog_runtime_t *r,cog_tool_job_id_t id,cog_too
     cog_session_snapshot_t snapshot;
     rc=cog_session_snapshot_view(r->app->session,&snapshot);
     if(rc!=COG_OK)return rc;
-    for(cog_session_node_t *node=cog_session_active(r->app->session);node!=NULL;node=cog_node_parent(node)){
+    const cog_session_node_t *leaf = r->app->fork_parent ? r->app->fork_parent : cog_session_active(r->app->session);
+    const uint64_t binding = r->app->fork_parent ?
+        cog_node_data(r->app->fork_parent)->context_binding_id : snapshot.selected_context_binding_id;
+    for(const cog_session_node_t *node=leaf;node!=NULL;node=cog_node_parent(node)){
         const cog_node_data_t *data=cog_node_data(node);
-        if(data->node_id==job.receipt_node_id && data->context_binding_id==snapshot.selected_context_binding_id){
+        if(data->node_id==job.receipt_node_id && data->context_binding_id==binding){
             *record=job;
             return COG_OK;
         }

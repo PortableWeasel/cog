@@ -88,6 +88,35 @@ cog_result_t cog_cli_execution_new(cog_cli_app_t **out, cog_cli_execution_admiss
     }
     return rc;
 }
+static cog_cli_display_item_t shared_item(cog_cli_app_t *app, cog_cli_display_item_t item)
+{
+    if (!app->headless->shared_job_projection || item.role != COG_MESSAGE_ROLE_TOOL ||
+        item.node_id == 0U) return item;
+    const cog_session_node_t *node = cog_cli_session_node(app, item.node_id);
+    const char *tool = node ? cog_node_data(node)->message->name : NULL;
+    if (tool == NULL) return item;
+    if (strcmp(tool, "background_status") == 0)
+        item.text = "Background job status recorded";
+    else if (strcmp(tool, "start_background") == 0) {
+        static const char prefix[] = "{\"job_id\":\"";
+        static const char suffix[] = "\",\"state\":\"accepted\"}";
+        const size_t start = sizeof(prefix) - 1U, end = sizeof(suffix) - 1U;
+        if (item.text_len == start + 20U + end &&
+            memcmp(item.text, prefix, start) == 0 && memcmp(item.text + start + 20U, suffix, end) == 0) {
+            char token[21];
+            memcpy(token, item.text + start, 20U); token[20] = '\0';
+            cog_tool_job_id_t id;
+            cog_tool_job_record_t job;
+            if (cli_job_token_parse(token, &id) == COG_OK &&
+                cog_session_tool_job(app->session, id, &job) == COG_OK && job.receipt_node_id == item.node_id)
+                return item;
+        }
+        item.text = "Background job launch recorded";
+    } else return item;
+    item.text_len = strlen(item.text);
+    return item;
+}
+
 static cog_result_t capture(cog_cli_app_t *app)
 {
     cli_execution_state_t *h = app->headless;
@@ -97,17 +126,19 @@ static cog_result_t capture(cog_cli_app_t *app)
     if (source.item_count > h->frozen_item_capacity) return COG_ERROR_LIMIT;
     size_t size = strlen(source.session_id) + 1U;
     for (size_t i = 0U; i < source.item_count; ++i) {
-        if (source.items[i].text_len == SIZE_MAX || !cli_wire_add(&size, source.items[i].text_len + 1U))
+        cog_cli_display_item_t item = shared_item(app, source.items[i]);
+        if (item.text_len == SIZE_MAX || !cli_wire_add(&size, item.text_len + 1U))
             return COG_ERROR_LIMIT;
     }
     if (size > h->frozen_text_capacity) return COG_ERROR_LIMIT;
     size_t at = strlen(source.session_id) + 1U;
     memcpy(h->frozen_text, source.session_id, at);
     for (size_t i = 0U; i < source.item_count; ++i) {
-        h->frozen_items[i] = source.items[i];
-        if (source.items[i].text_len != 0U) memcpy(h->frozen_text + at, source.items[i].text, source.items[i].text_len);
+        cog_cli_display_item_t item = shared_item(app, source.items[i]);
+        h->frozen_items[i] = item;
+        if (item.text_len != 0U) memcpy(h->frozen_text + at, item.text, item.text_len);
         h->frozen_items[i].text = h->frozen_text + at;
-        at += source.items[i].text_len; h->frozen_text[at++] = '\0';
+        at += item.text_len; h->frozen_text[at++] = '\0';
     }
     h->frozen = source; h->frozen.session_id = h->frozen_text; h->frozen.items = h->frozen_items;
     return COG_OK;
@@ -181,6 +212,8 @@ cog_result_t cog_cli_execution_begin(cog_cli_app_t *app)
     rc = cog_core_drive_begin(app->core);
     if (rc != COG_OK) return rc;
     h->drive = CLI_DRIVE_BEGUN;
+    if (app->runtime_owner && app->runtime_config.background_job_timeout_ms)
+        app->runtime_owner->begun = true;
     if (child(h)) rc = cog_cli_app_submit(app, h->task, h->task_bytes);
     else if (!app->prompt_submitted) {
         if (app->opts.prompt != NULL) rc = cog_cli_app_submit(app, app->opts.prompt, strlen(app->opts.prompt));
@@ -257,6 +290,7 @@ cog_result_t cog_cli_execution_copy_configuration(const cog_cli_app_t *app,
 }
 static bool quiet(const cog_cli_app_t *app)
 {
+    if (app->runtime_owner && app->runtime_owner->background_id) return false;
     if (app->active || app->provider_active || app->execution != NULL || app->delta_ready || app->event_queued ||
         app->assistant_pending || app->terminal_result_pending || app->resuming_policy || app->recovery ||
         app->future_configuration != NULL || app->retiring_configuration != NULL ||

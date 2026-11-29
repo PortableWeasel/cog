@@ -53,7 +53,8 @@ int main(int argc,char **argv)
     cog_cli_host_runtime_t *host=NULL;cog_result_t primary=COG_OK;bool curl_ready=false,paused_worker=false,expected_timeout=false,cleanup_complete=false;
     CHECK(argc==8); /* executable, CA, URL, workspace, store, socket prefix, mode */
     bool fault=strcmp(argv[7],"handoff-timeout")==0;
-    bool reject=strcmp(argv[7],"limit")==0,move=fault || strcmp(argv[7],"handoff")==0;
+    bool jobs=strcmp(argv[7],"handoff-jobs")==0;
+    bool reject=strcmp(argv[7],"limit")==0,move=jobs || fault || strcmp(argv[7],"handoff")==0;
     bool cancel=strcmp(argv[7],"cancel")==0,cancelled=false;
     CHECK(curl_global_init(CURL_GLOBAL_DEFAULT)==CURLE_OK);curl_ready=true;
     char ui[4096],workers[4096];
@@ -68,6 +69,11 @@ int main(int argc,char **argv)
             COG_CLI_OPT_WORKSPACE|COG_CLI_OPT_STORE_DIR|COG_CLI_OPT_STORE_MODE|COG_CLI_OPT_POLICY|
             COG_CLI_OPT_CONTEXT|COG_CLI_OPT_TOOL_OUTPUT|COG_CLI_OPT_OUTPUT_TOKENS|COG_CLI_OPT_TOOL_ROUNDS|
             COG_CLI_OPT_TURN_MS|COG_CLI_OPT_TOOL_MS|COG_CLI_OPT_RETRIES};
+    if (jobs) {
+        options.background_job_timeout_ms = 15000U;
+        options.max_tool_job_output_bytes = 128U;
+        options.explicit_options |= COG_CLI_OPT_JOB_TIMEOUT | COG_CLI_OPT_JOB_OUTPUT;
+    }
     cog_net_config_t transport={.host_runtime_initialized=true,.dependency_memory=COG_NET_DEPENDENCY_MEMORY_DYNAMIC,
         .max_request_bytes=1024U*1024U,.max_connections=2U,.ca_bundle=argv[2],.connect_timeout_ms=3000U,.stall_timeout_ms=5000U};
     cog_cli_host_runtime_config_t config={.root_options=&options,.net_config=&transport,
@@ -81,7 +87,7 @@ int main(int argc,char **argv)
     while(!host->workers[0].profile_ready && clock_ms()<deadline){primary=advance(host,&done);CHECK(primary==COG_OK&&!done);}
     CHECK(host->workers[0].profile_ready && host->workers[0].native.peer_id!=0U);
     bool native_seen=false;
-    for(unsigned int round=1U;round<=((reject || move || cancel || strcmp(argv[7],"single")==0)?1U:2U);++round){
+    for(unsigned int round=1U;!jobs && round<=((reject || move || cancel || strcmp(argv[7],"single")==0)?1U:2U);++round){
         char task[64],expected[64];
         CHECK(snprintf(task,sizeof(task),"delegate round %u",round)>0);
         if(reject)CHECK(snprintf(expected,sizeof(expected),"PARENT_REFUSED")>0);
@@ -124,9 +130,34 @@ int main(int argc,char **argv)
         }
         CHECK(free_groups);
     }
-    CHECK(reject?!native_seen:native_seen);
+    CHECK(jobs || (reject?!native_seen:native_seen));
     CHECK(!cancel || cancelled);
-    if(move) for(unsigned int i=0U;i<4U;++i) {
+    uint64_t receipt_node = 0U;
+    if (jobs) {
+        cog_cli_app_t *app = host->executors[host->primary_slot].app;
+        CHECK(app != NULL && cog_cli_app_queue(app, "launch for handoff", 18U) == COG_OK);
+        cog_tool_job_record_t record = {0};
+        deadline = clock_ms() + 10000U;
+        while (clock_ms() < deadline) {
+            primary = advance(host, &done); CHECK(primary == COG_OK && !done);
+            if (!app->active && cog_cli_app_job(app, 1U, &record) == COG_OK && record.receipt_node_id) break;
+        }
+        CHECK(record.receipt_node_id && record.outcome == NULL);
+        receipt_node = record.receipt_node_id;
+        cog_store_owner_t before = host->primary_owner;
+        CHECK(cog_cli_handoff_request(host->handoff, host->workers[0].id) == COG_ERROR_AGAIN);
+        CHECK(host->handoff->phase == CLI_HANDOFF_IDLE && !host->admission_frozen &&
+              host->primary_owner.epoch == before.epoch && host->primary_owner.instance_id == before.instance_id);
+        CHECK(cog_cli_app_job_cancel(app, 1U) == COG_OK);
+        deadline = clock_ms() + 6000U;
+        while (clock_ms() < deadline && record.outcome == NULL) {
+            primary = advance(host, &done); CHECK(primary == COG_OK && !done);
+            CHECK(cog_cli_app_job(app, 1U, &record) == COG_OK);
+        }
+        CHECK(record.outcome != NULL && record.outcome->status == COG_ERROR_ABORTED &&
+              record.receipt_node_id == receipt_node);
+    }
+    if(move) for(unsigned int i=0U;i<(jobs ? 2U : 4U);++i) {
         cog_store_owner_t before=host->primary_owner;
         cog_worker_id_t target=i%2U==0U?host->workers[0].id:(cog_worker_id_t){0};
         deadline=clock_ms()+10000U;cog_result_t requested=COG_ERROR_AGAIN;
@@ -181,6 +212,24 @@ int main(int argc,char **argv)
         CHECK(actual.epoch==host->primary_owner.epoch && actual.instance_id==host->primary_owner.instance_id);
         CHECK(i%2U==0U?host->executors[host->primary_slot].app==NULL:host->executors[host->primary_slot].app!=NULL);
         fprintf(stderr,"native handoff %u complete epoch=%llu\n",i+1U,(unsigned long long)actual.epoch);
+    }
+    if (jobs) {
+        cog_cli_app_t *app = host->executors[host->primary_slot].app;
+        cog_tool_job_record_t record = {0};
+        cog_result_t lookup = cog_cli_app_job(app, 1U, &record);
+        if (lookup != COG_OK) {
+            cog_tool_job_record_t stored = {0};
+            cog_result_t restored = cog_session_tool_job(app->session, 1U, &stored);
+            fprintf(stderr, "returned job lookup=%d stored=%d timeout=%u epoch=%llu receipt=%llu\n",
+                (int)lookup, (int)restored, app->runtime_config.background_job_timeout_ms,
+                (unsigned long long)host->primary_owner.epoch, (unsigned long long)stored.receipt_node_id);
+        }
+        CHECK(lookup == COG_OK && record.receipt_node_id == receipt_node &&
+              record.outcome != NULL && record.outcome->status == COG_ERROR_ABORTED);
+        CHECK(cog_cli_app_fork(app, 1U) == COG_OK);
+        CHECK(cog_cli_app_job(app, 1U, &record) == COG_ERROR_NOT_FOUND &&
+              cog_cli_app_job_cancel(app, 1U) == COG_ERROR_NOT_FOUND &&
+              cog_cli_app_job(app, UINT64_MAX, &record) == COG_ERROR_NOT_FOUND);
     }
 finish:
     if(host!=NULL){

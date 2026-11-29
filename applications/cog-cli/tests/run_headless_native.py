@@ -37,7 +37,18 @@ def main():
                     names = {tool["function"]["name"] for tool in request["tools"]}
                     messages = request["messages"]
                     task = [message["content"] for message in messages if message["role"] == "user"][-1]
-                    if "delegate" in names:
+                    if mode == "handoff-jobs":
+                        assert task == "launch for handoff"
+                        assert {"start_background", "background_status"} <= names
+                        if messages[-1]["role"] == "tool":
+                            assert json.loads(messages[-1]["content"])["state"] == "accepted"
+                            delta, finish = {"content": "Job accepted"}, "stop"
+                        else:
+                            arguments = {"command": "printf carry-through; while :; do sleep 0.02; done"}
+                            delta = {"tool_calls": [{"index": 0, "id": "job-handoff", "type": "function",
+                                "function": {"name": "start_background", "arguments": json.dumps(arguments)}}]}
+                            finish = "tool_calls"
+                    elif "delegate" in names:
                         round_number = int(task.split()[-1])
                         if messages[-1]["role"] == "tool":
                             print("parent TOOL result:", messages[-1]["content"], flush=True)
@@ -107,7 +118,7 @@ def main():
                 str(workspace), str(root / "store"), str(root / "ipc"), mode], env=env, start_new_session=True)
             status = process.wait(timeout=140 if mode.startswith("handoff") else 65)
             assert status == 0, (status, errors, len(requests))
-            assert len(requests) == (2 if mode == "limit" else 5 if mode == "cancel" else 6 if mode in ["single", "handoff", "handoff-timeout"] else 12) and not errors, (len(requests), errors)
+            assert len(requests) == (2 if mode in ("limit", "handoff-jobs") else 5 if mode == "cancel" else 6 if mode in ["single", "handoff", "handoff-timeout"] else 12) and not errors, (len(requests), errors)
         finally:
             release_native.set()
             if process is not None:

@@ -60,8 +60,13 @@ cog_result_t cli_tools_binding(const cog_cli_app_t *app, const char *name,
             }
             const cog_tool_table_t *job_table=cli_runtime_job_table(b->descriptor);
             if(job_table!=NULL){
+                const cli_execution_state_t *execution = app->headless;
+                const bool primary = execution == NULL ||
+                    (execution->authority == CLI_AUTH_NORMAL &&
+                     (execution->kind == COG_CLI_EXECUTION_ROOT ||
+                      (execution->kind == COG_CLI_EXECUTION_STAGED && execution->activation_accepted)));
                 if(app->runtime_owner==NULL || app->runtime_config.background_job_timeout_ms==0U ||
-                   (app->headless!=NULL && app->headless->kind!=COG_CLI_EXECUTION_ROOT))
+                   !primary)
                     return COG_ERROR_NOT_FOUND;
                 if(user!=NULL)*user=b->descriptor==&cog_runtime_background_status_tool ?
                     (void *)app->runtime_owner : configured->user != NULL ? configured->user : app->workspace;

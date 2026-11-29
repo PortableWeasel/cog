@@ -108,7 +108,11 @@ static cog_result_t worker_instruction_execution(cog_cli_worker_host_t *worker,
     cog_cli_app_t **out,cog_cli_execution_admission_t *admission)
 {
     const cog_cli_instruction_capsule_t *capsule=cli_configuration_instruction_capsule(admission->configuration);
-    if(capsule==NULL || capsule->length==0U) return cog_cli_execution_new(out,admission);
+    if(capsule==NULL || capsule->length==0U) {
+        cog_result_t rc = cog_cli_execution_new(out,admission);
+        if (rc == COG_OK) (*out)->headless->shared_job_projection = true;
+        return rc;
+    }
     worker_instruction_profile_t p;
     cog_result_t rc=worker_instruction_restore(worker,admission->configuration,&p);
     const cog_cli_options_t *o=cog_cli_configuration_options(admission->configuration);
@@ -151,7 +155,10 @@ static cog_result_t worker_instruction_execution(cog_cli_worker_host_t *worker,
         cog_runtime_t *runtime=NULL;
         rc=cli_runtime_new_admitted(&runtime,&config,admission);
         admission->configuration=NULL;
-        if(rc==COG_OK) *out=runtime->app;
+        if(rc==COG_OK) {
+            *out=runtime->app;
+            (*out)->headless->shared_job_projection = true;
+        }
     }
     (void)cog_instruction_snapshot_free(p.snapshot);
     if(rc!=COG_OK) { cog_cli_configuration_free(admission->configuration);admission->configuration=NULL; }

@@ -72,6 +72,20 @@ cog_result_t cli_host_plan(const cog_cli_host_runtime_config_t *config,
      * largest body; PROFILE credentials never occupy a generic lane cache. */
     p.lane_frame_bytes[COG_CLI_LANE_COMMAND - 1U] = p.task_bytes;
     if (!cli_wire_add(&p.lane_frame_bytes[0], 512U)) return COG_ERROR_LIMIT;
+    p.ordinary_command_records = p.command_records;
+    if (resolved->background_job_timeout_ms != 0U) {
+        size_t bytes, reservations;
+        if (!host_product(resolved->max_tool_job_output_bytes, COG_CLI_JOB_ESCAPE_BYTES, &bytes) ||
+            !cli_wire_add(&bytes, COG_CLI_JOB_STATUS_OVERHEAD))
+            return COG_ERROR_LIMIT;
+        if (bytes < CLI_ARGUMENT_BYTES) bytes = CLI_ARGUMENT_BYTES;
+        p.job_reply_bytes = bytes;
+        if (!cli_wire_add(&p.job_reply_bytes, 512U) || p.job_reply_bytes > p.projection_bytes ||
+            !cli_wire_add(&p.command_records, 2U * p.clients) ||
+            !host_product(p.command_records, p.job_reply_bytes, &reservations) ||
+            !cli_wire_add(&p.nonsecret_bytes, reservations))
+            return COG_ERROR_LIMIT;
+    }
     p.lane_frame_bytes[COG_CLI_LANE_UPDATE - 1U] = p.status_bytes + p.result_bytes + 512U;
     p.lane_frame_bytes[COG_CLI_LANE_VIEW - 1U] = p.projection_bytes + 512U;
     p.lane_frame_bytes[COG_CLI_LANE_POLICY - 1U] = 1024U;
@@ -544,25 +558,42 @@ static cli_control_lane_t *host_client_lane(cog_cli_host_runtime_t *r,
         CLI_HOST_LANES + (size_t)lane - 1U];
 }
 
+static cog_result_t host_ui_result_body(cog_cli_host_runtime_t *r,
+    cog_cli_control_lane_t lane, uint64_t answer, uint64_t lease,
+    cog_result_t outcome, uint8_t state, const cog_cli_job_reply_t *private,
+    cli_host_bytes_t *out, uint64_t *wire)
+{
+    if (r->next_nonce == 0U || r->next_nonce == UINT64_MAX) return COG_ERROR_LIMIT;
+    unsigned char fixed[21];
+    unsigned char *body = private ? r->projection_scratch.data : fixed;
+    cli_wire_writer_t w = {body, 0U, true};
+    cli_wire_put(&w, (uint32_t)outcome, 4U); cli_wire_put(&w, state, 1U);
+    cli_wire_put(&w, 0U, 8U); cli_wire_put(&w, lease, 8U);
+    if (private) {
+        size_t suffix;
+        cog_result_t rc = cog_cli_job_reply_encode(private, body + w.used,
+            r->projection_scratch.capacity - w.used, &suffix);
+        if (rc != COG_OK) return rc;
+        w.used += suffix;
+    }
+    const cog_cli_control_message_t message = {.kind = COG_CLI_CONTROL_COMMAND_RESULT,
+        .lane = lane, .runtime_incarnation = r->runtime_incarnation,
+        .sender_incarnation = r->runtime_incarnation, .wire_id = r->next_nonce,
+        .reply_to = answer, .session_id = r->primary_session,
+        .payload = body, .payload_len = w.used};
+    size_t length;
+    cog_result_t rc = cog_cli_control_encode(&message, out->data, out->capacity, &length);
+    if (private) memset(body, 0, w.used);
+    if (rc != COG_OK) return rc;
+    out->length = length; *wire = r->next_nonce++;
+    return COG_OK;
+}
+
 static cog_result_t host_ui_result(cog_cli_host_runtime_t *r,
     cog_cli_control_lane_t lane, uint64_t answer, uint64_t lease,
     cog_result_t outcome, cli_host_bytes_t *out, uint64_t *wire)
 {
-    if (r->next_nonce == 0U || r->next_nonce == UINT64_MAX) return COG_ERROR_LIMIT;
-    unsigned char body[21];
-    cli_wire_writer_t w = {body, 0U, true};
-    cli_wire_put(&w, (uint32_t)outcome, 4U); cli_wire_put(&w, 2U, 1U);
-    cli_wire_put(&w, 0U, 8U); cli_wire_put(&w, lease, 8U);
-    cog_cli_control_message_t message = {.kind = COG_CLI_CONTROL_COMMAND_RESULT,
-        .lane = lane, .runtime_incarnation = r->runtime_incarnation,
-        .sender_incarnation = r->runtime_incarnation, .wire_id = r->next_nonce,
-        .reply_to = answer, .session_id = r->primary_session,
-        .payload = body, .payload_len = sizeof(body)};
-    size_t length;
-    cog_result_t rc = cog_cli_control_encode(&message, out->data, out->capacity, &length);
-    if (rc != COG_OK) return rc;
-    out->length = length; *wire = r->next_nonce++;
-    return COG_OK;
+    return host_ui_result_body(r, lane, answer, lease, outcome, 2U, NULL, out, wire);
 }
 
 static bool host_bytes_equal(const cli_host_bytes_t *bytes, const void *frame, size_t length)
@@ -579,6 +610,146 @@ static cog_result_t host_client_queue(cli_client_record_t *client, const cli_hos
     return COG_OK;
 }
 
+static cog_result_t host_client_command_queue(cli_client_record_t *client, cli_command_record_t *record)
+{
+    if (client->job_control && record->reply_peer == client->peer) return COG_ERROR_AGAIN;
+    cog_result_t rc = host_client_queue(client, &record->reply);
+    if (rc == COG_OK) record->reply_peer = client->peer;
+    return rc;
+}
+
+static cog_result_t host_ui_refusal(cog_cli_host_runtime_t *r, cog_peer_id_t peer,
+    const cog_cli_control_message_t *request, cog_result_t outcome, uint8_t state)
+{
+    unsigned char bytes[512];
+    cli_host_bytes_t frame = {.data = bytes, .capacity = sizeof(bytes)};
+    uint64_t wire;
+    cog_result_t rc = host_ui_result_body(r, request->lane, request->wire_id, 0U,
+        outcome, state, NULL, &frame, &wire);
+    if (rc != COG_OK) return rc;
+    cog_ipc_message_t message = {frame.data, frame.length, frame.capacity};
+    return cog_ipc_send_to_peer(cog_core_ipc(r->control_core), peer, &message);
+}
+
+static cog_result_t host_ui_retired(cog_cli_host_runtime_t *r, cog_peer_id_t peer,
+    const cog_cli_control_message_t *request)
+{
+    return host_ui_refusal(r, peer, request, COG_ERROR_DENIED, COG_CLI_JOB_LEASE_RETIRED);
+}
+
+static bool host_same_controller(const cli_client_record_t *client, const cog_event_ipc_t *event)
+{
+    return client->proof.user_id == event->peer_info.user_id &&
+        client->proof.process_id == event->peer_info.process_id &&
+        client->proof.group_id == event->peer_info.group_id;
+}
+
+static bool host_policy_equal(const cog_cli_policy_view_t *a, const cog_cli_policy_view_t *b);
+
+static cog_cli_app_t *host_job_app(const cog_cli_host_runtime_t *r)
+{
+    const cli_executor_slot_t *slot = &r->executors[r->primary_slot];
+    cog_cli_app_t *app = slot->app;
+    if (!app || !slot->started || slot->owner_peer || !app->runtime_owner ||
+        !app->runtime_config.background_job_timeout_ms || !app->guard ||
+        app->headless->authority != CLI_AUTH_NORMAL ||
+        !host_owner_equal(r->primary_owner, app->headless->expected_owner))
+        return NULL;
+    return app;
+}
+
+static uint64_t host_job_binding(cog_cli_app_t *app)
+{
+    if (app->fork_parent) return cog_node_data(app->fork_parent)->context_binding_id;
+    cog_session_snapshot_t snapshot;
+    return cog_session_snapshot_view(app->session, &snapshot) == COG_OK ?
+        snapshot.selected_context_binding_id : UINT64_MAX;
+}
+
+static cog_result_t host_job_detail(const cog_cli_host_runtime_t *r, cog_cli_app_t *app,
+    const cog_cli_projection_view_t *view, uint64_t nonce, cli_job_proposal_t *out,
+    const cog_message_tool_call_t **call)
+{
+    if (view->policy_count != 1U || view->policies[0].nonce != nonce || !app || app->shutdown ||
+        app->cancelling || app->tool_index >= app->call_count || app->assistant == NULL)
+        return COG_ERROR_NOT_FOUND;
+    uint64_t serial;
+    cog_cli_policy_view_t policy;
+    cog_result_t rc = cog_cli_execution_copy_policy(app, &serial, &policy);
+    if (rc != COG_OK || strcmp(policy.tool_name, "start_background") != 0 ||
+        !host_policy_equal(&policy, view->policies) || r->now_ms >= policy.deadline_ms ||
+        policy.call_ordinal != app->tool_index) return COG_ERROR_NOT_FOUND;
+    const cog_message_tool_call_t *proposal = &app->call_views[app->tool_index];
+    cog_tool_execution_state_t phase;
+    if (strcmp(proposal->name, "start_background") != 0 ||
+        cog_session_tool_state(app->session, app->assistant, proposal->id, &phase) != COG_OK ||
+        phase != COG_TOOL_EXECUTION_PROPOSED) return COG_ERROR_NOT_FOUND;
+    const uint64_t binding = host_job_binding(app);
+    if (binding == UINT64_MAX) return COG_ERROR_INVALID_STATE;
+    *out = (cli_job_proposal_t){.nonce = nonce, .serial = serial, .assistant = policy.assistant_node,
+        .generation = policy.configuration_generation, .deadline = policy.deadline_ms,
+        .binding = binding, .ordinal = policy.call_ordinal, .owner = r->primary_owner};
+    if (call) *call = proposal;
+    return COG_OK;
+}
+
+static bool host_job_same_proposal(const cli_job_proposal_t *a, const cli_job_proposal_t *b)
+{
+    return a->nonce == b->nonce && a->serial == b->serial && a->assistant == b->assistant &&
+        a->generation == b->generation && a->deadline == b->deadline && a->binding == b->binding &&
+        a->ordinal == b->ordinal && host_owner_equal(a->owner, b->owner);
+}
+
+static bool host_job_current(cog_cli_host_runtime_t *r, const cli_client_record_t *client,
+    const cli_command_record_t *record)
+{
+    if (!client->controller || !client->job_control || !host_owner_equal(record->owner, r->primary_owner) ||
+        r->admission_frozen) return false;
+    cog_cli_app_t *app = host_job_app(r);
+    if (!app || record->job_binding != host_job_binding(app)) return false;
+    if (record->job.opcode == COG_CLI_JOB_APPROVAL_DETAIL) {
+        cog_cli_projection_view_t view;
+        cli_job_proposal_t proposal;
+        return cog_cli_projection_snapshot(r->projection, &view) == COG_OK &&
+            host_job_detail(r, app, &view, record->job.key, &proposal, NULL) == COG_OK &&
+            host_job_same_proposal(&record->job_proposal, &proposal);
+    }
+    cog_tool_job_record_t current;
+    return cog_cli_app_job(app, record->job.key, &current) == COG_OK &&
+        record->job_receipt_node == current.receipt_node_id;
+}
+
+static void host_job_wipe(cli_command_record_t *record)
+{
+    memset(record->reply.data, 0, record->reply.length);
+    record->reply.length = 0U;
+    record->phase = CLI_COMMAND_FREE;
+    record->job = (cog_cli_job_request_t){0};
+}
+
+static void host_job_retire(cog_cli_host_runtime_t *r, cli_client_record_t *client)
+{
+    for (size_t i = 0U; i < r->bounds.command_records; ++i) {
+        cli_command_record_t *record = &r->commands[i];
+        if (record->lease != client->logical_lease) continue;
+        if (record->job.opcode) host_job_wipe(record);
+        else record->phase = CLI_COMMAND_FREE;
+    }
+    client->acknowledged_job_detail = (cli_job_proposal_t){0};
+    client->controller = false;
+    client->job_lease_retired = true;
+    client->send.length = 0U;
+}
+
+static cog_result_t host_job_reject(cog_cli_host_runtime_t *r, cli_client_record_t *client,
+    const cog_cli_control_message_t *request)
+{
+    host_job_retire(r, client);
+    uint64_t wire;
+    return host_ui_result_body(r, request->lane, request->wire_id, 0U, COG_ERROR_DENIED,
+        COG_CLI_JOB_LEASE_RETIRED, NULL, &client->send, &wire);
+}
+
 static cog_result_t host_ui_hello(cog_cli_host_runtime_t *r, const cog_event_ipc_t *event,
     const cog_cli_control_message_t *message)
 {
@@ -587,38 +758,68 @@ static cog_result_t host_ui_hello(cog_cli_host_runtime_t *r, const cog_event_ipc
     cli_wire_reader_t reader = {message->payload, message->payload_len, 0U, true};
     uint64_t version = cli_wire_get(&reader, 1U), role = cli_wire_get(&reader, 1U);
     uint64_t generation = cli_wire_get(&reader, 8U), sequence = cli_wire_get(&reader, 8U);
-    if (version != 1U || (role != 1U && role != 2U)) return COG_ERROR_PROTOCOL;
+    const bool job_control = version == COG_CLI_UI_HELLO_JOBS;
+    if ((!job_control && version != COG_CLI_UI_HELLO_LEGACY) || (role != 1U && role != 2U))
+        return COG_ERROR_PROTOCOL;
+    if (job_control && (role != 1U || r->bounds.job_reply_bytes == 0U))
+        return host_ui_refusal(r, event->peer, message,
+            role != 1U ? COG_ERROR_DENIED : COG_ERROR_UNSUPPORTED, 2U);
     cog_cli_projection_view_t view;
     cog_result_t rc = cog_cli_projection_snapshot(r->projection, &view);
     if (rc != COG_OK) return rc;
     bool initial = message->runtime_incarnation == 0U && message->session_id[0] == '\0';
     if (!initial && (message->runtime_incarnation != r->runtime_incarnation ||
-        strcmp(message->session_id, r->primary_session) != 0)) return COG_ERROR_INVALID_STATE;
-    cli_client_record_t *client = NULL, *vacant = NULL;
+        strcmp(message->session_id, r->primary_session) != 0))
+        return job_control ? host_ui_retired(r, event->peer, message) : COG_ERROR_INVALID_STATE;
+    cli_client_record_t *client = NULL, *vacant = NULL, *retired = NULL;
     bool controller = false;
     for (size_t i = 0U; i < r->bounds.clients; ++i) {
         cli_client_record_t *c = &r->clients[i];
         if (!c->used) { if (vacant == NULL) vacant = c; continue; }
         if (c->controller && (c->connected || r->now_ms < c->controller_until_ms)) controller = true;
+        if (job_control && initial && c->job_lease_retired && !c->connected &&
+            host_same_controller(c, event)) retired = c;
         if ((initial && c->hello.initial_nonce == message->sender_incarnation) ||
             (!initial && c->logical_lease == message->sender_incarnation)) client = c;
     }
     if (client != NULL) {
-        if (client->connected && client->peer != event->peer) return COG_ERROR_DENIED;
+        if (client->job_control != job_control || (job_control && !host_same_controller(client, event)))
+            return job_control ? host_ui_refusal(r, event->peer, message, COG_ERROR_DENIED, 2U) : COG_ERROR_DENIED;
+        if (job_control && (!client->controller ||
+            (!client->connected && r->now_ms >= client->controller_until_ms))) {
+            host_job_retire(r, client);
+            return host_ui_retired(r, event->peer, message);
+        }
+        if (client->connected && client->peer != event->peer && !job_control) return COG_ERROR_DENIED;
+        if (job_control && !initial) {
+            for (size_t i = 0U; i < r->bounds.command_records; ++i) {
+                const cli_command_record_t *record = &r->commands[i];
+                if (record->lease == client->logical_lease && record->job.opcode &&
+                    record->phase == CLI_COMMAND_FINAL && record->result == COG_OK &&
+                    !host_job_current(r, client, record)) {
+                    host_job_retire(r, client);
+                    return host_ui_retired(r, event->peer, message);
+                }
+            }
+        }
         cli_client_hello_record_t *h = &client->hello;
         if (h->request_wire == message->wire_id && h->request_sender == message->sender_incarnation) {
             if (!host_bytes_equal(&h->original, event->msg_payload, event->msg_payload_len))
                 return COG_ERROR_PROTOCOL;
+            if (client->peer != event->peer) client->send.length = 0U;
             client->peer = event->peer; client->proof = event->peer_info; client->connected = true;
             return host_client_queue(client, &h->reply);
         }
         if (initial || !h->acknowledged || message->wire_id <= h->retired_through ||
             message->wire_id <= h->request_wire) return COG_ERROR_INVALID_STATE;
     } else {
-        if (!initial) return COG_ERROR_NOT_FOUND;
+        if (!initial) return job_control ? host_ui_retired(r, event->peer, message) : COG_ERROR_NOT_FOUND;
+        if (job_control && controller) return host_ui_refusal(r, event->peer, message, COG_ERROR_DENIED, 2U);
+        if (vacant == NULL) vacant = retired;
         if (vacant == NULL || r->next_client_lease == 0U ||
             r->next_client_lease == UINT64_MAX) return COG_ERROR_LIMIT;
         client = vacant;
+        client->used = false;
     }
     cli_client_hello_record_t *h = &client->hello;
     if (event->msg_payload_len > h->original.capacity || r->next_nonce > UINT64_MAX - 16U)
@@ -648,6 +849,9 @@ static cog_result_t host_ui_hello(cog_cli_host_runtime_t *r, const cog_event_ipc
         client->controller_until_ms = 0U;
         client->used = true; client->logical_lease = r->next_client_lease++;
         client->controller = role == 1U && !controller;
+        client->job_control = job_control;
+        client->job_lease_retired = false;
+        client->acknowledged_job_detail = (cli_job_proposal_t){0};
         h->initial_nonce = message->sender_incarnation;
     }
     h->retired_through = new_lease ? 0U :
@@ -657,6 +861,7 @@ static cog_result_t host_ui_hello(cog_cli_host_runtime_t *r, const cog_event_ipc
     h->request_sender = message->sender_incarnation; h->request_wire = message->wire_id;
     h->result_wire = wire; h->pending = true; h->final_valid = true; h->acknowledged = false;
     h->ack_wire = 0U; h->ack_result_wire = 0U; h->ack_reply.length = 0U;
+    if (client->peer != event->peer) client->send.length = 0U;
     client->peer = event->peer; client->proof = event->peer_info; client->connected = true;
     client->rendered_generation = generation; client->rendered_sequence = sequence;
     client->queued_sequence = sequence;
@@ -701,6 +906,12 @@ static cog_result_t host_ui_ack(cog_cli_host_runtime_t *r, cli_client_record_t *
             command->result_wire != m->reply_to) continue;
         if (command->original.length < 6U || command->original.data[5] != (unsigned char)m->lane)
             return COG_ERROR_PROTOCOL;
+        if (command->job.opcode) {
+            if (command->reply_peer == 0U) return COG_ERROR_INVALID_STATE;
+            if (command->result == COG_OK && !host_job_current(r, client, command)) {
+                return host_job_reject(r, client, m);
+            }
+        }
         if (event->msg_payload_len > lane->final_original.capacity) return COG_ERROR_LIMIT;
         uint64_t wire;
         cog_result_t rc = host_ui_result(r, m->lane, m->wire_id, 0U, COG_OK, &lane->final_reply, &wire);
@@ -709,7 +920,11 @@ static cog_result_t host_ui_ack(cog_cli_host_runtime_t *r, cli_client_record_t *
         lane->final_original.length = event->msg_payload_len;
         lane->final_valid = true; lane->final_answered_wire = m->wire_id; lane->final_reply_wire = wire;
         if (command->request_wire > lane->retired_through) lane->retired_through = command->request_wire;
-        command->phase = CLI_COMMAND_FREE;
+        if (command->job.opcode) {
+            if (command->result == COG_OK && command->job.opcode == COG_CLI_JOB_APPROVAL_DETAIL)
+                client->acknowledged_job_detail = command->job_proposal;
+            host_job_wipe(command);
+        } else command->phase = CLI_COMMAND_FREE;
         rc = host_client_queue(client, &lane->final_reply);
         lane->pending_valid = rc == COG_ERROR_AGAIN;
         return rc;
@@ -722,54 +937,93 @@ static cog_result_t host_ui_command(cog_cli_host_runtime_t *r, cli_client_record
 {
     if (m->reply_to != 0U || (m->lane != COG_CLI_LANE_COMMAND && m->lane != COG_CLI_LANE_CANCEL))
         return COG_ERROR_PROTOCOL;
+    const unsigned char *payload = m->payload;
+    const bool job_command = m->payload_len != 0U && payload[0] >= COG_CLI_JOB_QUERY &&
+        payload[0] <= COG_CLI_JOB_APPROVAL_DETAIL;
+    cog_cli_job_request_t job = {0};
+    if (job_command) {
+        cog_result_t parsed = cog_cli_job_request_decode(payload, m->payload_len, &job);
+        if (parsed != COG_OK) return parsed;
+        if ((job.opcode == COG_CLI_JOB_CANCEL) != (m->lane == COG_CLI_LANE_CANCEL))
+            return COG_ERROR_PROTOCOL;
+    }
     cli_command_record_t *vacant = NULL;
     for (size_t i = 0U; i < r->bounds.command_records; ++i) {
         cli_command_record_t *record = &r->commands[i];
-        if (record->phase == CLI_COMMAND_FREE) { if (vacant == NULL) vacant = record; continue; }
+        if (record->phase == CLI_COMMAND_FREE) {
+            if (vacant == NULL && (r->bounds.job_reply_bytes == 0U ||
+                i < r->bounds.ordinary_command_records)) vacant = record;
+            continue;
+        }
         if (record->lease == client->logical_lease && record->request_wire == m->wire_id) {
             if (record->original.length < 6U) return COG_ERROR_PROTOCOL;
             if (record->original.data[5] != (unsigned char)m->lane) continue;
             if (!host_bytes_equal(&record->original, event->msg_payload, event->msg_payload_len))
                 return COG_ERROR_PROTOCOL;
-            return record->phase == CLI_COMMAND_FINAL ? host_client_queue(client, &record->reply) : COG_ERROR_AGAIN;
+            if (record->job.opcode) {
+                record->job_reply_pending = true;
+                return COG_OK;
+            }
+            record->reply_peer = 0U;
+            return record->phase == CLI_COMMAND_FINAL ?
+                host_client_command_queue(client, record) : COG_ERROR_AGAIN;
         }
     }
     cli_control_lane_t *lane = host_client_lane(r, client, m->lane);
     if (m->wire_id <= lane->retired_through) return COG_ERROR_INVALID_STATE;
-    if (vacant == NULL || event->msg_payload_len > vacant->original.capacity ||
-        r->next_nonce > UINT64_MAX - 16U) return COG_ERROR_LIMIT;
-    cog_cli_command_t command;
+    bool capacity_refusal = vacant == NULL;
+    if (job_command && r->bounds.job_reply_bytes != 0U) {
+        size_t index = r->bounds.ordinary_command_records + 2U * (size_t)(client - r->clients);
+        if (job.opcode == COG_CLI_JOB_CANCEL) {
+            vacant = &r->commands[index];
+            capacity_refusal = false;
+        } else if (capacity_refusal) vacant = &r->commands[index + 1U];
+    }
+    if (vacant == NULL || vacant->phase != CLI_COMMAND_FREE ||
+        event->msg_payload_len > vacant->original.capacity || r->next_nonce > UINT64_MAX - 16U)
+        return job_command ? host_ui_refusal(r, event->peer, m, COG_ERROR_LIMIT, 2U) : COG_ERROR_LIMIT;
+    cog_cli_command_t command = {0};
     size_t required;
-    cog_result_t rc = cog_cli_command_decode(m->payload, m->payload_len, &command,
-        vacant->decoded_storage.data, vacant->decoded_storage.capacity, &required);
-    if (rc != COG_OK) return rc;
-    if ((command.kind == COG_CLI_COMMAND_CANCEL) != (m->lane == COG_CLI_LANE_CANCEL))
-        return COG_ERROR_PROTOCOL;
+    cog_result_t rc;
+    if (!job_command) {
+        rc = cog_cli_command_decode(m->payload, m->payload_len, &command,
+            vacant->decoded_storage.data, vacant->decoded_storage.capacity, &required);
+        if (rc != COG_OK) return rc;
+        if ((command.kind == COG_CLI_COMMAND_CANCEL) != (m->lane == COG_CLI_LANE_CANCEL))
+            return COG_ERROR_PROTOCOL;
+    }
+    const bool resync = !job_command && command.kind == COG_CLI_COMMAND_RESYNC;
+    const uint64_t generation = job_command ? job.observed_generation : command.observed_generation;
+    const uint64_t sequence = job_command ? job.observed_sequence : command.observed_sequence;
     cog_cli_projection_view_t view;
     rc = cog_cli_projection_snapshot(r->projection, &view);
     if (rc != COG_OK) return rc;
     cog_result_t refusal = COG_OK;
     if (!client->hello.acknowledged) refusal = COG_ERROR_INVALID_STATE;
-    else if (command.kind != COG_CLI_COMMAND_RESYNC && !client->controller) refusal = COG_ERROR_DENIED;
-    else if (command.kind != COG_CLI_COMMAND_RESYNC &&
-        (client->awaiting_resync || client->rendered_generation != command.observed_generation ||
-         client->rendered_sequence < command.observed_sequence ||
-         command.observed_generation != view.display.generation ||
-         command.observed_sequence != view.display.through_sequence)) refusal = COG_ERROR_INVALID_STATE;
-    else if (command.kind != COG_CLI_COMMAND_RESYNC && (r->admission_frozen || r->shutdown))
+    else if (!resync && !client->controller) refusal = COG_ERROR_DENIED;
+    else if (job_command && !client->job_control) refusal = COG_ERROR_UNSUPPORTED;
+    else if (!resync &&
+        (client->awaiting_resync || client->rendered_generation != generation ||
+         client->rendered_sequence < sequence || generation != view.display.generation ||
+         sequence != view.display.through_sequence)) refusal = COG_ERROR_INVALID_STATE;
+    else if (!resync && (r->admission_frozen || r->shutdown))
         refusal = COG_ERROR_ABORTED;
+    else if (capacity_refusal) refusal = COG_ERROR_LIMIT;
     memcpy(vacant->original.data, event->msg_payload, event->msg_payload_len);
     vacant->original.length = event->msg_payload_len;
     vacant->lease = client->logical_lease; vacant->request_wire = m->wire_id;
-    vacant->observed_generation = command.observed_generation;
-    vacant->observed_sequence = command.observed_sequence; vacant->nonce = command.nonce;
+    vacant->observed_generation = generation;
+    vacant->observed_sequence = sequence; vacant->nonce = command.nonce;
     vacant->owner = r->primary_owner; vacant->result = refusal;
+    vacant->job = job;
+    vacant->reply_peer = 0U;
+    vacant->job_reply_pending = job_command;
     vacant->phase = CLI_COMMAND_COPIED;
     if (refusal != COG_OK) {
         rc = host_ui_result(r, m->lane, m->wire_id, 0U, refusal, &vacant->reply, &vacant->result_wire);
         if (rc != COG_OK) return rc;
         vacant->phase = CLI_COMMAND_FINAL;
-        return host_client_queue(client, &vacant->reply);
+        return job_command ? COG_OK : host_client_command_queue(client, vacant);
     }
     return COG_OK;
 }
@@ -792,8 +1046,12 @@ static cog_result_t host_ui_ingress(cog_cli_host_runtime_t *r, const cog_event_i
     cli_client_record_t *client = NULL;
     for (size_t i = 0U; i < r->bounds.clients; ++i)
         if (r->clients[i].used && r->clients[i].logical_lease == m.sender_incarnation &&
-            r->clients[i].connected && r->clients[i].peer == event->peer) client = &r->clients[i];
+            r->clients[i].peer == event->peer) client = &r->clients[i];
     if (client == NULL) return COG_ERROR_NOT_FOUND;
+    if (client->job_lease_retired &&
+        (m.kind == COG_CLI_CONTROL_UI_COMMAND || m.kind == COG_CLI_CONTROL_COMMAND_ACK))
+        return host_ui_retired(r, event->peer, &m);
+    if (!client->connected) return COG_ERROR_NOT_FOUND;
     switch (m.kind) {
     case COG_CLI_CONTROL_UI_COMMAND: return host_ui_command(r, client, event, &m);
     case COG_CLI_CONTROL_COMMAND_ACK: return host_ui_ack(r, client, event, &m);
@@ -962,7 +1220,8 @@ static cog_result_t host_allocations(cog_cli_host_runtime_t *r, const cog_cli_op
     }
     for (size_t i = 0U; i < r->bounds.command_records; ++i) {
         HOST_BUFFER(r->commands[i].original, command); HOST_BUFFER(r->commands[i].decoded_storage, command);
-        HOST_BUFFER(r->commands[i].reply, 512U);
+        HOST_BUFFER(r->commands[i].reply, r->bounds.job_reply_bytes ?
+            r->bounds.job_reply_bytes : 512U);
     }
     for (size_t i = 0U; i < r->bounds.streams; ++i) {
         size_t lane = i % CLI_HOST_LANES;
@@ -1174,9 +1433,6 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
         cog_cli_configuration_new(&resolved, config->root_options, 1U);
     if (rc != COG_OK) return rc;
     const cog_cli_options_t *options = cog_cli_configuration_options(resolved);
-    if (config->runtime_config == NULL && options->background_job_timeout_ms != 0U) {
-        cog_cli_configuration_free(resolved); return COG_ERROR_UNSUPPORTED;
-    }
     if (options->store_mode != COG_CLI_STORE_DURABLE ||
         (options->session_action != COG_CLI_SESSION_NEW && options->session_action != COG_CLI_SESSION_RESUME &&
          options->session_action != COG_CLI_SESSION_FORK)) {
@@ -1262,14 +1518,18 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
         .configuration = resolved, .configuration_generation = r->active_configuration, .observer = root->observer,
         .runtime_config = config->runtime_config, .runtime_owner=config->runtime_owner};
     resolved = NULL;
-    rc = cog_cli_execution_new(&root->app, &admission); if (rc != COG_OK) goto fail;
+    const bool jobs = options->background_job_timeout_ms != 0U;
+    rc = jobs ? cli_runtime_job_primary_new(&root->app, &admission) :
+        cog_cli_execution_new(&root->app, &admission);
+    if (rc != COG_OK) goto fail;
+    root->app->headless->shared_job_projection = !config->headless;
     root->phase = CLI_SLOT_PREPARED; root->kind = COG_CLI_EXECUTION_ROOT;
     root->runtime = r->runtime_incarnation; root->configuration_generation = r->active_configuration;
     const char *sid = cog_session_id(root->app->session);
     if (sid == NULL || strlen(sid) >= sizeof(r->primary_session)) { rc = COG_ERROR_LIMIT; goto fail; }
     strcpy(r->primary_session, sid); strcpy(root->session, sid);
     cog_store_config_t store = {.base_dir = r->canonical_store, .require_owner = true,
-        .max_record_bytes = options->max_context_bytes * 32U + 65536U};
+        .max_record_bytes = options->max_context_bytes * 32U + (jobs ? 2097152U : 65536U)};
     if(config->runtime_config != NULL) store=config->runtime_config->store;
     rc = cog_store_new(&r->catalog, &store); if (rc != COG_OK) goto fail;
     cog_store_checkpoint_t checkpoint;
@@ -2159,29 +2419,103 @@ static cog_result_t host_ui_frame(cog_cli_host_runtime_t *r, cli_client_record_t
     if (rc == COG_OK) { client->send.length = required; ++r->next_nonce; }
     return rc;
 }
+static cog_result_t host_client_send(cog_cli_host_runtime_t *r, cli_client_record_t *client,
+    const cli_host_bytes_t *frame)
+{
+    const cog_ipc_message_t message = {frame->data, frame->length, frame->capacity};
+    cog_result_t rc = cog_ipc_send_to_peer(cog_core_ipc(r->control_core), client->peer, &message);
+    if (rc == COG_ERROR_NOT_FOUND || rc == COG_ERROR_IO) {
+        client->connected = false;
+        client->controller_until_ms = r->now_ms + r->fixed.controller_reconnect_ms;
+        client->receipts_until_ms = r->now_ms + r->fixed.client_receipt_ms;
+        client->send.length = 0U;
+        return COG_ERROR_AGAIN;
+    }
+    return rc;
+}
+
+static cog_result_t host_client_job_slice(cog_cli_host_runtime_t *r, cli_client_record_t *client)
+{
+    cli_command_record_t *selected = NULL;
+    for (size_t i = 0U; i < r->bounds.command_records; ++i) {
+        cli_command_record_t *record = &r->commands[i];
+        if (record->phase != CLI_COMMAND_FINAL || record->lease != client->logical_lease ||
+            !record->job.opcode || (!record->job_reply_pending && record->reply_peer == client->peer))
+            continue;
+        selected = record;
+        if (record->job.opcode == COG_CLI_JOB_CANCEL) break;
+    }
+    if (selected == NULL) return COG_ERROR_NOT_FOUND;
+    if (selected->result == COG_OK && !host_job_current(r, client, selected)) {
+        /* No successful private result survives a changed owner, context or
+         * proposal. A refusal carries no retained bytes. */
+        const cog_cli_control_lane_t lane = selected->job.opcode == COG_CLI_JOB_CANCEL ?
+            COG_CLI_LANE_CANCEL : COG_CLI_LANE_COMMAND;
+        const uint64_t request = selected->request_wire;
+        cog_cli_control_message_t identity = {.lane = lane, .wire_id = request};
+        return host_job_reject(r, client, &identity);
+    }
+    cog_result_t rc = host_client_send(r, client, &selected->reply);
+    if (rc == COG_OK) {
+        selected->reply_peer = client->peer;
+        selected->job_reply_pending = false;
+    }
+    return rc;
+}
+
+static bool host_client_job_ready(const cli_client_record_t *client)
+{
+    const cli_host_bytes_t *send = &client->send;
+    return client->job_control && !client->job_lease_retired && client->hello.acknowledged &&
+        !client->hello.pending && (send->length == 0U ||
+        (!host_bytes_equal(&client->hello.reply, send->data, send->length) &&
+         !host_bytes_equal(&client->hello.ack_reply, send->data, send->length)));
+}
+
 static cog_result_t host_client_slice(cog_cli_host_runtime_t *r, cli_client_record_t *client)
 {
     if (!client->used) return COG_ERROR_AGAIN;
     if (!client->connected) {
-        if (r->now_ms >= client->controller_until_ms) client->controller = false;
+        if (client->controller && r->now_ms >= client->controller_until_ms) {
+            if (client->job_control) host_job_retire(r, client);
+            else client->controller = false;
+        }
         if (r->now_ms >= client->receipts_until_ms) {
             for (size_t i = 0U; i < r->bounds.command_records; ++i)
-                if (r->commands[i].lease == client->logical_lease) r->commands[i].phase = CLI_COMMAND_FREE;
+                if (r->commands[i].lease == client->logical_lease) {
+                    if (r->commands[i].job.opcode) host_job_wipe(&r->commands[i]);
+                    else r->commands[i].phase = CLI_COMMAND_FREE;
+                }
             client->used = false; client->controller = false;
         }
         return COG_ERROR_AGAIN;
     }
+    const bool jobs_ready = host_client_job_ready(client);
+    if (jobs_ready) {
+        cli_control_lane_t *cancel = host_client_lane(r, client, COG_CLI_LANE_CANCEL);
+        if (cancel->pending_valid) {
+            cog_result_t rc = host_client_send(r, client, &cancel->final_reply);
+            if (rc == COG_OK) cancel->pending_valid = false;
+            return rc;
+        }
+        cog_result_t rc = host_client_job_slice(r, client);
+        if (rc != COG_ERROR_NOT_FOUND) return rc;
+    }
     if (client->send.length != 0U) {
-        cog_ipc_message_t message = {.data = client->send.data, .len = client->send.length,
-            .capacity = client->send.capacity};
-        cog_result_t rc = cog_ipc_send_to_peer(cog_core_ipc(r->control_core), client->peer, &message);
-        if (rc == COG_OK) client->send.length = 0U;
-        if (rc == COG_ERROR_NOT_FOUND || rc == COG_ERROR_IO) {
-            client->connected = false; client->controller_until_ms = r->now_ms + r->fixed.controller_reconnect_ms;
-            client->receipts_until_ms = r->now_ms + r->fixed.client_receipt_ms;
-            client->send.length = 0U; return COG_ERROR_AGAIN;
+        cog_result_t rc = host_client_send(r, client, &client->send);
+        if (rc == COG_OK) {
+            client->send.length = 0U;
+            if (client->job_lease_retired) {
+                client->connected = false;
+                client->receipts_until_ms = r->now_ms + r->fixed.client_receipt_ms;
+            }
         }
         return rc;
+    }
+    if (client->job_lease_retired) {
+        client->connected = false;
+        client->receipts_until_ms = r->now_ms + r->fixed.client_receipt_ms;
+        return COG_OK;
     }
     /* Consuming an ACK retires the command record, so its retained response
      * must survive a full client send slot independently of that record. */
@@ -2199,6 +2533,10 @@ static cog_result_t host_client_slice(cog_cli_host_runtime_t *r, cli_client_reco
         return rc;
     }
     if (!client->hello.acknowledged) return host_client_queue(client, &client->hello.reply);
+    if (!jobs_ready) {
+        cog_result_t jobs = host_client_job_slice(r, client);
+        if (jobs != COG_ERROR_NOT_FOUND) return jobs;
+    }
     if (client->resync.length != 0U) {
         cog_result_t rc = host_ui_frame(r, client, COG_CLI_CONTROL_RESYNC_VIEW,
             client->resync.data, client->resync.length);
@@ -2389,14 +2727,66 @@ static cog_result_t host_forwarded_slice(cog_cli_host_runtime_t *r, cli_executor
     return COG_OK;
 }
 
+static cog_result_t host_job_command_slice(cog_cli_host_runtime_t *r, cli_client_record_t *client,
+    cli_command_record_t *record)
+{
+    if (record->phase != CLI_COMMAND_COPIED || client == NULL || !client->connected ||
+        !client->hello.acknowledged) return COG_ERROR_AGAIN;
+    const cog_cli_job_request_t *job = &record->job;
+    const cog_cli_control_lane_t lane = job->opcode == COG_CLI_JOB_CANCEL ?
+        COG_CLI_LANE_CANCEL : COG_CLI_LANE_COMMAND;
+    cog_cli_projection_view_t view;
+    cog_result_t outcome = cog_cli_projection_snapshot(r->projection, &view);
+    if (outcome != COG_OK) return outcome;
+    cog_cli_app_t *app = NULL;
+    if (!client->controller || !client->job_control) outcome = COG_ERROR_DENIED;
+    else if (r->admission_frozen || r->shutdown || !host_owner_equal(record->owner, r->primary_owner) ||
+        job->observed_generation != view.display.generation || job->observed_sequence != view.display.through_sequence)
+        outcome = COG_ERROR_INVALID_STATE;
+    else if ((app = host_job_app(r)) == NULL) outcome = COG_ERROR_NOT_FOUND;
+
+    cog_cli_job_reply_t reply = {.opcode = job->opcode, .key = job->key};
+    bool rendered_status = false;
+    if (outcome == COG_OK) {
+        record->job_binding = host_job_binding(app);
+        if (record->job_binding == UINT64_MAX) outcome = COG_ERROR_INVALID_STATE;
+        else if (job->opcode == COG_CLI_JOB_APPROVAL_DETAIL) {
+            const cog_message_tool_call_t *call;
+            outcome = host_job_detail(r, app, &view, job->key, &record->job_proposal, &call);
+            if (outcome == COG_OK) { reply.text = call->arguments; reply.bytes = call->arguments_len; }
+        } else {
+            cog_tool_job_record_t snapshot;
+            outcome = cog_cli_app_job(app, job->key, &snapshot);
+            if (outcome == COG_OK) {
+                record->job_receipt_node = snapshot.receipt_node_id;
+                if (job->opcode == COG_CLI_JOB_CANCEL) outcome = cog_cli_app_job_cancel(app, job->key);
+                else {
+                    reply.text = (const char *)r->ingress.data;
+                    outcome = cli_job_status_json(&snapshot, (char *)r->ingress.data, r->ingress.capacity, &reply.bytes);
+                    rendered_status = true;
+                }
+            }
+        }
+    }
+    cog_result_t rc = host_ui_result_body(r, lane, record->request_wire, 0U, outcome, 2U,
+        outcome == COG_OK && reply.text ? &reply : NULL, &record->reply, &record->result_wire);
+    if (rendered_status) memset(r->ingress.data, 0, reply.bytes ? reply.bytes + 1U : r->bounds.job_reply_bytes);
+    if (rc != COG_OK) return rc;
+    record->phase = CLI_COMMAND_FINAL;
+    record->result = outcome;
+    return COG_OK;
+}
+
 static cog_result_t host_command_slice(cog_cli_host_runtime_t *r, cli_command_record_t *record)
 {
     if (record->phase == CLI_COMMAND_FREE) return COG_ERROR_AGAIN;
     cli_client_record_t *client = NULL;
     for (size_t i = 0U; i < r->bounds.clients; ++i)
         if (r->clients[i].used && r->clients[i].logical_lease == record->lease) client = &r->clients[i];
+    if (record->job.opcode) return host_job_command_slice(r, client, record);
     if (record->phase == CLI_COMMAND_FINAL)
-        return client != NULL && client->connected ? host_client_queue(client, &record->reply) : COG_ERROR_AGAIN;
+        return client != NULL && client->connected && !client->job_lease_retired ?
+            host_client_command_queue(client, record) : COG_ERROR_AGAIN;
     cog_cli_control_message_t envelope;
     size_t required;
     cog_result_t rc = cog_cli_control_decode(record->original.data, record->original.length,
@@ -2451,6 +2841,13 @@ static cog_result_t host_command_slice(cog_cli_host_runtime_t *r, cli_command_re
                 outcome = cog_cli_execution_copy_policy(root->app, &executor_serial, &policy);
                 if (outcome == COG_OK && (view.policy_count != 1U || view.policies[0].nonce != command.nonce ||
                     !host_policy_equal(&policy, view.policies))) outcome = COG_ERROR_INVALID_STATE;
+                if (outcome == COG_OK && command.decision == 2U && strcmp(policy.tool_name, "start_background") == 0) {
+                    cli_job_proposal_t current;
+                    if (!client->job_control ||
+                        host_job_detail(r, host_job_app(r), &view, command.nonce, &current, NULL) != COG_OK ||
+                        !host_job_same_proposal(&client->acknowledged_job_detail, &current))
+                        outcome = COG_ERROR_DENIED;
+                }
                 if (outcome == COG_OK) {
                     /* Consume the visible decision before owner admission. */
                     cog_cli_projection_view_t consumed = view; consumed.policy_count = 0U; consumed.policies = NULL;
@@ -2460,6 +2857,8 @@ static cog_result_t host_command_slice(cog_cli_host_runtime_t *r, cli_command_re
             } else if (command.kind == COG_CLI_COMMAND_CONTINUE || command.kind == COG_CLI_COMMAND_FORK)
                 executor_serial = root->app->headless->committed_serial;
             if (outcome == COG_OK) outcome = cog_cli_execution_apply_command(root->app, &command, record->owner, executor_serial);
+            if (outcome == COG_OK && command.kind == COG_CLI_COMMAND_POLICY)
+                client->acknowledged_job_detail = (cli_job_proposal_t){0};
         } else outcome = host_forward_command(r, root, record, &command);
         if (outcome == COG_ERROR_AGAIN || outcome == COG_ERROR_OVERFLOW) return COG_ERROR_AGAIN;
         if (held->used && !held->forward_committed && held->lease == record->lease &&
@@ -2477,7 +2876,8 @@ static cog_result_t host_command_slice(cog_cli_host_runtime_t *r, cli_command_re
         &record->reply, &record->result_wire);
     if (rc != COG_OK) return rc;
     record->phase = CLI_COMMAND_FINAL;
-    return client != NULL && client->connected ? host_client_queue(client, &record->reply) : COG_OK;
+    return client != NULL && client->connected && !client->job_lease_retired ?
+        host_client_command_queue(client, record) : COG_OK;
 }
 
 static cog_result_t host_remote_child_slice(cog_cli_host_runtime_t *r, cli_executor_slot_t *slot)
@@ -3210,7 +3610,28 @@ cog_result_t cog_cli_host_runtime_step(cog_cli_host_runtime_t *r,
                 host_fail(r,cli_runtime_instruction_progress(slot->app->runtime_owner));
             }
             cog_core_step_info_t execution_info = {0};
-            rc = cog_cli_execution_step(slot->app, &execution_info);
+            cog_runtime_t *jobs = primary && r->fixed.runtime_config == NULL &&
+                slot->app->runtime_config.background_job_timeout_ms ? slot->app->runtime_owner : NULL;
+            uint64_t job_deadline = UINT64_MAX;
+            cog_result_t job_rc = COG_OK;
+            rc = COG_OK;
+            if (jobs) {
+                if (r->shutdown) jobs->shutdown = true;
+                job_rc = cli_runtime_job_service(jobs, &job_deadline);
+                if (job_rc != COG_OK) cog_cli_app_stop(slot->app);
+            }
+            if (jobs && jobs->foreground_done)
+                execution_info = (cog_core_step_info_t){0U, true, UINT64_MAX, 1U};
+            else rc = cog_cli_execution_step(slot->app, &execution_info);
+            if (jobs) {
+                jobs->foreground_done = execution_info.done;
+                if (jobs->background_execution) {
+                    execution_info.done = false;
+                    if (execution_info.max_wait_ms > 1U) execution_info.max_wait_ms = 1U;
+                    if (job_deadline < execution_info.next_deadline_ms) execution_info.next_deadline_ms = job_deadline;
+                }
+                if (job_rc != COG_OK) rc = job_rc;
+            }
             host_step_merge(r, &out, &execution_info);
             if (rc != COG_OK && rc != COG_ERROR_AGAIN) {
                 slot->primary = host_first(slot->primary, rc); slot->cancel_latched = true;

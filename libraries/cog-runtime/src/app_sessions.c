@@ -70,6 +70,15 @@ static cog_result_t restore_capacity(cog_cli_app_t *app, cog_session_t *loaded)
     cog_result_t rc = cog_session_snapshot_view(loaded, &view);
     if (rc != COG_OK) return rc;
     cog_session_config_t config = session_config(app, view.session_id);
+    if (!app->runtime_resolved && view.tool_job_count != 0U) {
+        config.max_tool_jobs = view.tool_job_count;
+        config.max_tool_job_output_bytes = 1U;
+        for (size_t i = 0U; i < view.tool_job_count; ++i) {
+            const cog_tool_output_t *outcome = view.tool_jobs[i].outcome;
+            if (outcome && outcome->output_len > config.max_tool_job_output_bytes)
+                config.max_tool_job_output_bytes = outcome->output_len;
+        }
+    }
     return cog_session_restore(&app->session, &config, &view);
 }
 static cog_result_t admit(cog_cli_app_t *app, cog_store_owner_t old,
@@ -368,6 +377,7 @@ cog_session_node_t *cog_cli_session_node(cog_cli_app_t *app, uint64_t id)
 cog_result_t cog_cli_app_fork(cog_cli_app_t *app, uint64_t node_id)
 {
     if (app == NULL) return COG_ERROR_NULL_PTR;
+    if (app->runtime_owner && app->runtime_owner->background_id) return COG_ERROR_AGAIN;
     if (app->reload_in_progress) return COG_ERROR_INVALID_STATE;
     if (app->reload_cleanup_error != COG_OK) return COG_ERROR_INDETERMINATE;
     if (app->observation_error != COG_OK) return COG_ERROR_INDETERMINATE;

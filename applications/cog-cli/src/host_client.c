@@ -25,6 +25,16 @@ static cog_result_t client_clock(cog_cli_host_client_t *c)
     c->now_ms = now;
     return COG_OK;
 }
+static cog_result_t client_nonce(cog_cli_host_client_t *c)
+{
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return COG_ERROR_IO;
+    ssize_t got;
+    do { got = read(fd, &c->nonce, sizeof(c->nonce)); } while (got < 0 && errno == EINTR);
+    int closed = close(fd);
+    return got == (ssize_t)sizeof(c->nonce) && closed == 0 && c->nonce != 0U ?
+        COG_OK : COG_ERROR_IO;
+}
 static cog_result_t deadline(cog_cli_host_client_t *c)
 {
     if (c->now_ms > UINT64_MAX - c->fixed.reconnect_ms) return COG_ERROR_LIMIT;
@@ -153,6 +163,8 @@ static cog_result_t request(cog_cli_host_client_t *c, cli_client_request_t *r,
     r->ack_wire = wire + 1U; r->result_wire = 0U; r->frame_length = size;
     r->ack_length = 0U; r->sent = false; r->ack_sent = false;
     r->result = COG_OK; r->assigned_lease = 0U; r->related_agent = 0U;
+    if (r->final_length != 0U) memset(r->final_body, 0, r->final_length);
+    r->job = (cog_cli_job_request_t){0}; r->final_length = 0U;
     c->next_wire[index] = r->ack_wire;
     return COG_OK;
 }
@@ -161,7 +173,8 @@ static cog_result_t hello(cog_cli_host_client_t *c)
     if (pending(&c->hello)) { c->hello.sent = false; c->hello.ack_sent = false; return COG_OK; }
     unsigned char body[18];
     cli_wire_writer_t w = {body, 0U, true};
-    cli_wire_put(&w, 1U, 1U); cli_wire_put(&w, c->fixed.watch ? 2U : 1U, 1U);
+    cli_wire_put(&w, c->fixed.job_control ? COG_CLI_UI_HELLO_JOBS : COG_CLI_UI_HELLO_LEGACY, 1U);
+    cli_wire_put(&w, c->fixed.watch ? 2U : 1U, 1U);
     cli_wire_put(&w, c->replay_generation, 8U); cli_wire_put(&w, c->rendered_sequence, 8U);
     return request(c, &c->hello, COG_CLI_CONTROL_UI_HELLO, COG_CLI_LANE_COMMAND, body, sizeof(body));
 }
@@ -175,6 +188,7 @@ static cog_result_t send_request(cog_cli_host_client_t *c, cli_client_request_t 
         final ? r->ack_length : r->frame_length, final ? sizeof(r->ack) : r->frame_capacity};
     cog_result_t rc = cog_ipc_endpoint_send(c->endpoint, &m);
     if (rc == COG_OK) *sent = true;
+    if (rc == COG_OK && r == &c->hello && c->fixed.job_control) c->job_hello_attempted = true;
     return rc;
 }
 static cog_result_t command(cog_cli_host_client_t *c, const cog_cli_command_t *cmd, uint64_t serial)
@@ -190,21 +204,86 @@ static cog_result_t command(cog_cli_host_client_t *c, const cog_cli_command_t *c
     if (rc == COG_OK) { r->opcode = cmd->kind; r->input_serial = serial; }
     return rc;
 }
+
+static cog_result_t job_command(cog_cli_host_client_t *c, const cog_cli_job_request_t *job, uint64_t serial)
+{
+    const bool cancel = job->opcode == COG_CLI_JOB_CANCEL;
+    cli_client_request_t *r = &c->requests[cancel ? 1U : 0U];
+    unsigned char bytes[COG_CLI_JOB_REQUEST_BYTES];
+    size_t size;
+    cog_result_t rc = cog_cli_job_request_encode(job, bytes, sizeof(bytes), &size);
+    if (rc == COG_OK)
+        rc = request(c, r, COG_CLI_CONTROL_UI_COMMAND,
+            cancel ? COG_CLI_LANE_CANCEL : COG_CLI_LANE_COMMAND, bytes, size);
+    if (rc == COG_OK) {
+        r->job = *job;
+        r->input_serial = serial;
+    }
+    return rc;
+}
+
+static cog_result_t render_job(cog_cli_host_client_t *c, const cli_client_request_t *r,
+    const cog_cli_job_reply_t *reply)
+{
+    c->render_length = 0U;
+    const bool status = reply->opcode == COG_CLI_JOB_QUERY;
+    if (!format(c, "{\"type\":\"%s\",\"input\":\"%" PRIu64 "\",",
+            status ? "job-status" : "job-approval", r->input_serial) ||
+        (status ? !format(c, "\"token\":\"job-%016" PRIx64 "\",", reply->key) :
+            !format(c, "\"nonce\":\"%" PRIu64 "\",", reply->key)) ||
+        !format(c, "\"data\":") || !quoted(c, reply->text, reply->bytes) ||
+        !format(c, "}\n")) return COG_ERROR_LIMIT;
+    return output(c, c->render, c->render_length);
+}
+
+static cog_result_t reconnect(cog_cli_host_client_t *c);
+
+static cog_result_t retire_lease(cog_cli_host_client_t *c)
+{
+    for (size_t i = 0U; i < 2U; ++i) {
+        cli_client_request_t *r = &c->requests[i];
+        if (pending(r) && r->input_serial != 0U) {
+            const bool mutation = r->job.opcode == COG_CLI_JOB_CANCEL || r->job.opcode == 0U;
+            const cog_result_t outcome = mutation ? COG_ERROR_INDETERMINATE : COG_ERROR_DENIED;
+            cog_result_t rc = metadata(c, outcome, r->input_serial);
+            if (rc != COG_OK) return rc;
+            if (r->input_serial == c->last_input_serial) c->final_input_result = outcome;
+        }
+        if (r->final_length != 0U) memset(r->final_body, 0, r->final_length);
+        r->final_length = 0U;
+        r->phase = CLI_CLIENT_REQUEST_FREE;
+    }
+    c->hello.phase = CLI_CLIENT_REQUEST_FREE;
+    c->discovered = false; c->have_view = false; c->awaiting_resync = false;
+    c->session[0] = '\0'; c->runtime = 0U; c->lease = 0U;
+    c->gap_last = 0U; c->replay_generation = 0U; c->rendered_sequence = 0U;
+    c->line_length = 0U; c->input_cursor = 0U; c->input_length = 0U;
+    memset(c->next_wire, 0, sizeof(c->next_wire));
+    if (c->stopping) return COG_OK;
+    c->deadline_ms = 0U;
+    cog_result_t rc = client_nonce(c);
+    return rc == COG_OK ? reconnect(c) : rc;
+}
+
 static cog_result_t result(cog_cli_host_client_t *c, const cog_cli_control_message_t *m)
 {
-    if (m->payload_len != 21U) return COG_ERROR_PROTOCOL;
+    if (m->payload_len < 21U) return COG_ERROR_PROTOCOL;
     cli_wire_reader_t reader = {m->payload, m->payload_len, 0U, true};
     cog_result_t code = cli_wire_signed(cli_wire_get(&reader, 4U));
     uint64_t state = cli_wire_get(&reader, 1U);
     uint64_t related = cli_wire_get(&reader, 8U), assigned = cli_wire_get(&reader, 8U);
-    if (!cli_wire_result(code) || (state != 1U && state != 2U)) return COG_ERROR_PROTOCOL;
+    const bool retired = state == COG_CLI_JOB_LEASE_RETIRED && c->fixed.job_control &&
+        code == COG_ERROR_DENIED && related == 0U && assigned == 0U && m->payload_len == 21U;
+    if (!cli_wire_result(code) || (state != 1U && state != 2U && !retired)) return COG_ERROR_PROTOCOL;
     cli_client_request_t *r = NULL;
     cli_client_request_t *slots[3] = {&c->hello, &c->requests[0], &c->requests[1]};
     for (size_t i = 0U; i < 3U; ++i)
         if (slots[i]->phase != CLI_CLIENT_REQUEST_FREE && slots[i]->lane == m->lane &&
             (m->reply_to == slots[i]->wire || m->reply_to == slots[i]->ack_wire)) r = slots[i];
     if (r == NULL) return COG_OK; /* No stale response grants authority. */
+    if (retired) return c->discovered && pending(r) ? retire_lease(c) : COG_ERROR_PROTOCOL;
     if (m->reply_to == r->ack_wire) {
+        if (m->payload_len != 21U) return COG_ERROR_PROTOCOL;
         if (r->phase == CLI_CLIENT_REQUEST_ACKED) return COG_OK;
         if (r->phase != CLI_CLIENT_REQUEST_FINAL || state != 2U ||
             code != COG_OK || related != 0U || assigned != 0U) return COG_ERROR_PROTOCOL;
@@ -212,17 +291,32 @@ static cog_result_t result(cog_cli_host_client_t *c, const cog_cli_control_messa
         return COG_OK;
     }
     if (state == 1U) {
-        if (assigned != 0U || (r == &c->hello)) return COG_ERROR_PROTOCOL;
+        if (m->payload_len != 21U || assigned != 0U || (r == &c->hello) || r->job.opcode)
+            return COG_ERROR_PROTOCOL;
         return COG_OK;
     }
     if (r->phase != CLI_CLIENT_REQUEST_PENDING) {
         if (m->wire_id != r->result_wire || code != r->result ||
             related != r->related_agent || assigned != r->assigned_lease) return COG_ERROR_PROTOCOL;
+        if (r->job.opcode && (m->payload_len != r->final_length ||
+            memcmp(m->payload, r->final_body, r->final_length) != 0)) return COG_ERROR_PROTOCOL;
+        if (!r->job.opcode && m->payload_len != 21U) return COG_ERROR_PROTOCOL;
         if (r->phase == CLI_CLIENT_REQUEST_FINAL) r->ack_sent = false;
         return COG_OK;
     }
+    const bool suffix = r->job.opcode && r->job.opcode != COG_CLI_JOB_CANCEL && code == COG_OK;
+    cog_cli_job_reply_t private_reply = {0};
+    if (r->job.opcode && (m->payload_len > r->final_capacity || related != 0U || assigned != 0U))
+        return COG_ERROR_PROTOCOL;
+    if (suffix) {
+        const unsigned char *body = m->payload;
+        if (cog_cli_job_reply_decode(body + 21U, m->payload_len - 21U, &private_reply) != COG_OK ||
+            private_reply.opcode != r->job.opcode || private_reply.key != r->job.key)
+            return COG_ERROR_PROTOCOL;
+    } else if (m->payload_len != 21U) return COG_ERROR_PROTOCOL;
     if (r == &c->hello) {
-        if (code != COG_OK) return unknown(c) ? COG_ERROR_INDETERMINATE : code;
+        if (code != COG_OK)
+            return unknown(c) && !c->fixed.job_control ? COG_ERROR_INDETERMINATE : code;
         if (assigned == 0U || related != 0U || (c->discovered && assigned != c->lease))
             return COG_ERROR_PROTOCOL;
         if (!c->discovered) {
@@ -235,6 +329,14 @@ static cog_result_t result(cog_cli_host_client_t *c, const cog_cli_control_messa
     size_t size = 0U;
     cog_result_t rc = cog_cli_control_encode(&ack, r->ack, sizeof(r->ack), &size);
     if (rc != COG_OK) return rc;
+    if (suffix) {
+        rc = render_job(c, r, &private_reply);
+        if (rc != COG_OK) return rc;
+    }
+    if (r->job.opcode) {
+        memcpy(r->final_body, m->payload, m->payload_len);
+        r->final_length = m->payload_len;
+    }
     r->result = code; r->related_agent = related; r->assigned_lease = assigned;
     r->result_wire = m->wire_id; r->phase = CLI_CLIENT_REQUEST_FINAL;
     r->ack_length = size; r->ack_sent = false;
@@ -298,8 +400,12 @@ static cog_result_t receive_frame(cog_cli_host_client_t *c, size_t length)
     if (m.worker.incarnation != 0U || m.worker.number != 0U || m.owner_peer != 0U ||
         m.agent_id != 0U || m.execution_epoch != 0U ||
         m.sender_incarnation != m.runtime_incarnation) return COG_ERROR_PROTOCOL;
-    if (c->discovered && (m.runtime_incarnation != c->runtime || strcmp(m.session_id, c->session) != 0))
-        return unknown(c) ? COG_ERROR_INDETERMINATE : COG_ERROR_PROTOCOL;
+    if (c->discovered && (m.runtime_incarnation != c->runtime || strcmp(m.session_id, c->session) != 0)) {
+        if (!c->fixed.job_control || !pending(&c->hello) || m.kind != COG_CLI_CONTROL_COMMAND_RESULT ||
+            m.lane != COG_CLI_LANE_COMMAND || m.reply_to != c->hello.wire || m.payload_len != 21U ||
+            ((const unsigned char *)m.payload)[4] != COG_CLI_JOB_LEASE_RETIRED)
+            return unknown(c) ? COG_ERROR_INDETERMINATE : COG_ERROR_PROTOCOL;
+    }
     if (!c->discovered && (m.kind != COG_CLI_CONTROL_COMMAND_RESULT ||
         m.reply_to != c->hello.wire || m.lane != COG_CLI_LANE_COMMAND)) return COG_ERROR_PROTOCOL;
     if (m.kind == COG_CLI_CONTROL_COMMAND_RESULT) return result(c, &m);
@@ -341,6 +447,26 @@ static bool number(char **text, uint64_t *value)
     if (*s != '\0' && *s != ' ') return false;
     *value = n; *text = s;
     return true;
+}
+static cog_result_t parse_job(cog_cli_host_client_t *c, cog_cli_job_request_t *job)
+{
+    char *s = c->line;
+    if (strncmp(s, "/job-", 5U) != 0) return COG_ERROR_NOT_FOUND;
+    if (c->fixed.watch) return COG_ERROR_DENIED;
+    if (!c->fixed.job_control) return COG_ERROR_UNSUPPORTED;
+    if (strncmp(s, "/job-status ", 12U) == 0) {
+        job->opcode = COG_CLI_JOB_QUERY;
+        s += 12U;
+    } else if (strncmp(s, "/job-cancel ", 12U) == 0) {
+        job->opcode = COG_CLI_JOB_CANCEL;
+        s += 12U;
+    } else if (strncmp(s, "/job-approval ", 14U) == 0) {
+        job->opcode = COG_CLI_JOB_APPROVAL_DETAIL;
+        s += 14U;
+        while (*s == '0') ++s;
+        return number(&s, &job->key) && *s == '\0' ? COG_OK : COG_ERROR_INVALID_ARG;
+    } else return COG_ERROR_INVALID_ARG;
+    return cli_job_token_parse(s, &job->key);
 }
 static cog_result_t parse(cog_cli_host_client_t *c, cog_cli_command_t *cmd, bool *local)
 {
@@ -401,10 +527,15 @@ static cog_result_t line(cog_cli_host_client_t *c)
     cog_cli_command_t cmd = {0};
     cmd.observed_generation = c->line_generation; cmd.observed_sequence = c->line_sequence;
     bool local = false;
-    cog_result_t rc = parse(c, &cmd, &local);
-    if (rc == COG_OK && !local) {
-        if (c->fixed.watch && cmd.kind != COG_CLI_COMMAND_RESYNC) rc = COG_ERROR_DENIED;
-        else rc = command(c, &cmd, input_serial);
+    cog_cli_job_request_t job = {.observed_generation = c->line_generation, .observed_sequence = c->line_sequence};
+    cog_result_t rc = parse_job(c, &job);
+    if (rc == COG_OK) rc = job_command(c, &job, input_serial);
+    else if (rc == COG_ERROR_NOT_FOUND) {
+        rc = parse(c, &cmd, &local);
+        if (rc == COG_OK && !local) {
+            if (c->fixed.watch && cmd.kind != COG_CLI_COMMAND_RESYNC) rc = COG_ERROR_DENIED;
+            else rc = command(c, &cmd, input_serial);
+        }
     }
     if (rc == COG_ERROR_AGAIN) return rc; /* Retain bytes and first-byte anchor. */
     c->last_input_serial = input_serial; c->next_input_serial = input_serial;
@@ -567,7 +698,8 @@ cog_result_t cog_cli_host_client_step(cog_cli_host_client_t *c, cog_cli_host_run
         !pending(&c->requests[1]) && !pending(&c->hello)) {
         rc = finish(c, c->final_input_result);
     } else if (rc == COG_OK && c->deadline_ms != 0U && c->now_ms >= c->deadline_ms) {
-        rc = unknown(c) ? COG_ERROR_INDETERMINATE : COG_ERROR_IO;
+        rc = unknown(c) ? COG_ERROR_INDETERMINATE :
+            c->job_hello_attempted && !c->discovered ? COG_ERROR_UNSUPPORTED : COG_ERROR_IO;
     }
     if (rc != COG_OK) (void)finish(c, rc);
     info->done = c->phase == CLI_CLIENT_DONE;
@@ -600,6 +732,7 @@ cog_result_t cog_cli_host_client_close(cog_cli_host_client_t **client, cog_resul
     for (size_t i = 0U; i < 2U; ++i) {
         free(c->banks[i].items); free(c->banks[i].text); free(c->banks[i].wire);
         free(c->requests[i].frame);
+        free(c->requests[i].final_body);
     }
     free(c->receive); free(c->envelope_storage); free(c->replay_storage);
     free(c->command_body); free(c->render); free(c);
@@ -615,7 +748,8 @@ cog_result_t cog_cli_host_client_new(cog_cli_host_client_t **out,
     size_t path = strlen(config->socket_path);
     if (path == 0U || path >= sizeof(((struct sockaddr_un *)0)->sun_path) ||
         config->input_fd < -1 || config->signal_fd < -1 || config->projection_bytes == 0U ||
-        config->projection_bytes > 16U * 1024U * 1024U || config->reconnect_ms > 30000U)
+        config->projection_bytes > 16U * 1024U * 1024U || config->reconnect_ms > 30000U ||
+        (config->watch && config->job_control))
         return COG_ERROR_INVALID_ARG;
     cog_cli_host_client_t *c = calloc(1U, sizeof(*c));
     if (c == NULL) return COG_ERROR_NOMEM;
@@ -624,10 +758,14 @@ cog_result_t cog_cli_host_client_new(cog_cli_host_client_t **out,
     if (c->fixed.output == NULL) c->fixed.output = stdout;
     if (c->fixed.diagnostic == NULL) c->fixed.diagnostic = stderr;
     if (c->fixed.reconnect_ms == 0U) c->fixed.reconnect_ms = 3000U;
-    c->frame_capacity = (config->projection_bytes > CLI_CLIENT_LINE_BYTES ? config->projection_bytes : CLI_CLIENT_LINE_BYTES) + 512U;
+    size_t largest = config->projection_bytes > CLI_CLIENT_LINE_BYTES ? config->projection_bytes : CLI_CLIENT_LINE_BYTES;
+    const size_t private_body = COG_CLI_JOB_MAX_OUTPUT_BYTES * COG_CLI_JOB_ESCAPE_BYTES +
+        COG_CLI_JOB_STATUS_OVERHEAD + COG_CLI_JOB_REPLY_PREFIX_BYTES + 21U;
+    if (config->job_control && largest < private_body) largest = private_body;
+    c->frame_capacity = largest + 512U;
     c->envelope_capacity = c->frame_capacity; c->replay_capacity = c->frame_capacity;
     c->command_capacity = CLI_CLIENT_LINE_BYTES + 512U;
-    c->render_capacity = 6U * config->projection_bytes + 16384U;
+    c->render_capacity = 6U * largest + 16384U;
     c->item_capacity = config->projection_bytes / 14U;
     c->receive = malloc(c->frame_capacity); c->envelope_storage = malloc(c->envelope_capacity);
     c->replay_storage = malloc(c->replay_capacity); c->command_body = malloc(c->command_capacity);
@@ -640,14 +778,16 @@ cog_result_t cog_cli_host_client_new(cog_cli_host_client_t **out,
         c->banks[i].items = calloc(c->item_capacity == 0U ? 1U : c->item_capacity, sizeof(*c->banks[i].items));
         c->banks[i].text = malloc(config->projection_bytes); c->banks[i].wire = malloc(config->projection_bytes);
         c->requests[i].frame = malloc(c->frame_capacity); c->requests[i].frame_capacity = c->frame_capacity;
+        if (config->job_control) {
+            c->requests[i].final_body = malloc(private_body);
+            c->requests[i].final_capacity = private_body;
+            if (c->requests[i].final_body == NULL) goto fail;
+        }
         if (c->banks[i].items == NULL || c->banks[i].text == NULL || c->banks[i].wire == NULL ||
             c->requests[i].frame == NULL) goto fail;
     }
-    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) { rc = COG_ERROR_IO; goto fail; }
-    ssize_t got = read(fd, &c->nonce, sizeof(c->nonce));
-    int closed = close(fd);
-    if (got != (ssize_t)sizeof(c->nonce) || closed != 0 || c->nonce == 0U) { rc = COG_ERROR_IO; goto fail; }
+    rc = client_nonce(c);
+    if (rc != COG_OK) goto fail;
     cog_ipc_endpoint_config_t ep = {0};
     ep.max_frame_bytes = c->frame_capacity; ep.receive_frames = 2U; ep.send_frames = 4U;
     ep.service_quantum = 4U; ep.max_routes = 1U; ep.connect_timeout_ms = c->fixed.reconnect_ms;
