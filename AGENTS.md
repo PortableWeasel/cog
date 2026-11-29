@@ -9,6 +9,12 @@ Think `pi` / `opencode`, but compiled and embeddable.
 `cog-cli` have C11 implementations. Public headers remain the contract, and
 `pocs/` contains standalone reference proofs rather than library code.
 
+## Scoped development guidance
+
+Read the `AGENTS.md` files along the path from this root to the code you change. For example, a settings change uses the [library conventions](libraries/AGENTS.md) and [cog-config guide](libraries/cog-config/AGENTS.md). A command change also uses the [CLI guide](applications/cog-cli/AGENTS.md) and its [acceptance test guide](applications/cog-cli/tests/AGENTS.md).
+
+The [Cog development skill](.agents/skills/cog-development/SKILL.md) covers common changes and the checks that exercise them. For hosts using Cog’s instruction reader, supply `.agents/skills` as the skill root.
+
 ## The header-first method
 
 We design the entire system as public headers before writing any implementation.
