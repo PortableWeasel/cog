@@ -848,7 +848,13 @@ cog_result_t cog_runtime_view(const cog_runtime_t *owner,
     bytes += old.items[i].text_len;
     r->items[i] = (cog_runtime_view_item_t){
         old.items[i].node_id, old.items[i].role, old.items[i].status,
-        old.items[i].text, old.items[i].text_len};
+        old.items[i].text, old.items[i].text_len, {0}};
+    if (r->config.session.max_turn_events && old.items[i].node_id && old.items[i].role == COG_MESSAGE_ROLE_USER) {
+      const cog_session_node_t *node = cog_cli_session_node(r->app, old.items[i].node_id);
+      const cog_message_t *m = node ? cog_node_data(node)->message : NULL;
+      if (m && m->name && strlen(m->name) < sizeof(r->items[i].source))
+        memcpy(r->items[i].source, m->name, strlen(m->name) + 1U);
+    }
   }
   cog_instruction_manifest_t manifest = {0};
   if (r->instructions != NULL) {
@@ -948,15 +954,23 @@ cog_result_t cog_runtime_answer(cog_runtime_t *r,
   return cog_cli_execution_apply_command(
       r->app, &command, r->app->headless->expected_owner, p->serial);
 }
-cog_result_t cog_runtime_fork(cog_runtime_t *r, uint64_t node_id) {
+static cog_result_t select_branch(cog_runtime_t *r, uint64_t node_id, bool resume) {
   if (r == NULL)
     return COG_ERROR_NULL_PTR;
   if (r->background_id!=0U || (r->app->headless != NULL && r->app->headless->publication_pending) ||
       r->future_provider!=NULL || r->control_change!=NULL || r->instruction_job!=NULL)
     return COG_ERROR_AGAIN;
+  if (resume) {
+    cog_session_snapshot_t state;
+    uint64_t branch;
+    cog_result_t check = cog_session_snapshot_view(r->app->session, &state);
+    if (check == COG_OK) check = cog_session_suspended_branch(&state, node_id, &branch);
+    if (check != COG_OK) return check;
+  }
   cog_result_t rc = cog_cli_app_fork(r->app, node_id);
   if (rc == COG_OK && r->config.session.max_turn_events) {
-    rc = cog_session_select_turn_fork(r->app->session, r->app->fork_parent);
+    rc = resume ? cog_session_resume_turn_branch(r->app->session, r->app->fork_parent) :
+        cog_session_select_turn_fork(r->app->session, r->app->fork_parent);
     if (rc == COG_OK) rc = cog_cli_save(r->app);
     if (rc != COG_OK) { r->app->recovery = true; return rc; }
     cog_session_snapshot_t state;
@@ -964,12 +978,21 @@ cog_result_t cog_runtime_fork(cog_runtime_t *r, uint64_t node_id) {
     if (rc != COG_OK) return rc;
     r->app->turn_branch = state.turn_branch_id;
     r->app->ready_turn_events = 0;
+    for (size_t i = 0; i < state.turn_event_count; ++i)
+      if (!state.turn_events[i].node_id && state.turn_events[i].branch_id == state.turn_branch_id)
+        ++r->app->ready_turn_events;
     r->app->turn_prepared = r->app->turn_uncertain = false;
     r->app->continuation_required = false;
   }
   if (rc == COG_OK && r->instructions != NULL)
     rc = current_snapshot(r);
   return rc;
+}
+cog_result_t cog_runtime_fork(cog_runtime_t *r, uint64_t node_id) {
+  return select_branch(r, node_id, false);
+}
+cog_result_t cog_runtime_resume_branch(cog_runtime_t *r, uint64_t node_id) {
+  return select_branch(r, node_id, true);
 }
 cog_result_t cog_runtime_set_disabled_tools(cog_runtime_t *r,
     const cog_tool_t *const *tools, size_t count) {

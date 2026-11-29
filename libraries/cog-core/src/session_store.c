@@ -706,9 +706,15 @@ static cog_result_t monotonic(cog_store_t *s, const cog_session_snapshot_t *old,
             if (!closed) return COG_ERROR_INVALID_STATE;
         }
     }
-    if (now->turn_branch_id < old->turn_branch_id ||
-        (now->turn_branch_id != old->turn_branch_id && (recovery || !now->turn_fork_node_id)))
-        return COG_ERROR_INVALID_STATE;
+    if (now->turn_branch_id != old->turn_branch_id) {
+        uint64_t high = old->turn_branch_id, suspended;
+        for (size_t i = 0; i < old->turn_event_count; ++i)
+            if (old->turn_events[i].branch_id > high) high = old->turn_events[i].branch_id;
+        if (recovery || !now->turn_fork_node_id) return COG_ERROR_INVALID_STATE;
+        if (now->turn_branch_id <= high &&
+            (cog_session_suspended_branch(old, now->turn_fork_node_id, &suspended) != COG_OK ||
+             suspended != now->turn_branch_id)) return COG_ERROR_INVALID_STATE;
+    }
     if (now->turn_event_count < old->turn_event_count ||
         (recovery && now->turn_event_count != old->turn_event_count)) return COG_ERROR_INVALID_STATE;
     for (size_t i = 0; i < old->turn_event_count; ++i) {

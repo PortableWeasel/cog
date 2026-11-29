@@ -213,7 +213,7 @@ static void resume_inbox_dispatch(bool started)
     cog_runtime_t *r = NULL;
     assert(cog_runtime_new(&r, &c) == COG_OK);
     assert(cog_runtime_begin(r) == COG_OK);
-    bool sent = false, recovered = false;
+    bool sent = false, recovered = false, resumed = false;
     cog_runtime_step_t step = {0};
     for (unsigned i = 0; i < 1000 && !step.done; ++i) {
         cog_runtime_view_t view;
@@ -239,7 +239,19 @@ static void resume_inbox_dispatch(bool started)
             assert(!strcmp(req->messages[2].name, "child-2-message"));
             recovered = true;
         }
-        if (sent && recovered && step.input_ready) assert(cog_runtime_shutdown(r) == COG_OK);
+        if (sent && recovered && step.input_ready && !step.publication_pending) {
+            if (started && !resumed) {
+                assert(cog_runtime_resume_branch(r, 1) == COG_OK);
+                resumed = true;
+            } else if (!started || provider.send_count == 2) {
+                if (started) {
+                    assert(req->message_count == 2 && !strcmp(req->messages[0].content, "sealed"));
+                    assert(!strcmp(req->messages[1].content, "later"));
+                    assert(!strcmp(req->messages[1].name, "child-2-message"));
+                }
+                assert(cog_runtime_shutdown(r) == COG_OK);
+            }
+        }
     }
     assert(sent && recovered && step.done);
     assert(cog_runtime_close(&r, COG_OK) == COG_OK);

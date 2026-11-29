@@ -758,6 +758,14 @@ cog_result_t cog_session_start_turn_request(cog_session_t *session);
 /** Select an immutable ancestor for a fresh inbox branch. Allocate its
  * identity even when forking twice at the same node. Checkpoint before use. */
 cog_result_t cog_session_select_turn_fork(cog_session_t *session, cog_session_node_t *parent);
+/** Identify the suspended inbox with pending inputs at this exact branch tip.
+ * Returns NOT_FOUND for a historical prefix, a selected branch or an empty inbox. */
+cog_result_t cog_session_suspended_branch(const cog_session_snapshot_t *snapshot,
+    uint64_t node_id, uint64_t *branch_id);
+/** Resume a suspended branch at its validated tip. Existing admitted keys and
+ * immutable node IDs retain their original branch and sequence. */
+cog_result_t cog_session_resume_turn_branch(cog_session_t *session, cog_session_node_t *tip);
+
 
 /** Reserve one result descriptor and its maximum text size before launching
  * a child. The reservation consumes no admission sequence. Matching admission

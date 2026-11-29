@@ -687,6 +687,24 @@ cog_result_t cog_session_select_turn_fork(cog_session_t *s, cog_session_node_t *
     return rc;
 }
 
+cog_result_t cog_session_resume_turn_branch(cog_session_t *s, cog_session_node_t *tip)
+{
+    if (!s || !tip) return COG_ERROR_NULL_PTR;
+    if (!s->max_turn_events) return COG_ERROR_UNSUPPORTED;
+    cog_session_snapshot_t state;
+    uint64_t branch;
+    cog_result_t rc = cog_session_snapshot_view(s, &state);
+    if (rc == COG_OK) rc = cog_session_suspended_branch(&state, tip->data.node_id, &branch);
+    if (rc == COG_OK) rc = cog_session_fork(s, tip, NULL);
+    if (rc == COG_OK) {
+        s->turn_branch_id = branch;
+        s->turn_fork_node_id = tip->data.node_id;
+        s->turn_request_node_id = 0;
+        s->turn_request_started = false;
+    }
+    return rc;
+}
+
 static bool same_turn_key(const cog_turn_admission_t *entry, uint64_t branch, const cog_turn_event_t *e)
 {
     return entry->branch_id == branch && entry->event.kind == e->kind &&
@@ -1827,6 +1845,47 @@ static cog_result_t snapshot_jobs(const cog_session_snapshot_t *s)
     return COG_OK;
 }
 
+cog_result_t cog_session_suspended_branch(const cog_session_snapshot_t *s,
+    uint64_t id, uint64_t *branch_id)
+{
+    if (!s || !branch_id) return COG_ERROR_NULL_PTR;
+    const cog_node_data_t *tip = snapshot_node(s, id);
+    if (!tip || !tip->message || tip->message->status != COG_MESSAGE_COMPLETE ||
+        tip->message->tool_call_count) return COG_ERROR_NOT_FOUND;
+    /* A later committed input on this branch is authoritative even if the
+     * operator has selected an earlier node that is shared with a fork. */
+    uint64_t branch = 0;
+    for (const cog_node_data_t *node = tip; node; node = snapshot_node(s, node->parent_id)) {
+        bool found = false;
+        for (size_t i = 0; i < s->turn_event_count; ++i) {
+            if (s->turn_events[i].node_id != node->node_id) continue;
+            branch = s->turn_events[i].branch_id;
+            found = true;
+            break;
+        }
+        if (found || !node->parent_id || node->parent_id >= node->node_id) break;
+    }
+    if (branch == s->turn_branch_id) return COG_ERROR_NOT_FOUND;
+    bool pending = false;
+    for (size_t i = 0; i < s->turn_event_count; ++i) {
+        const cog_turn_admission_t *row = &s->turn_events[i];
+        if (row->branch_id != branch) continue;
+        if (!row->node_id) pending = true;
+        else if (!snapshot_path(s, id, row->node_id)) return COG_ERROR_NOT_FOUND;
+    }
+    if (!pending) return COG_ERROR_NOT_FOUND;
+    for (size_t i = 0; i < s->node_count; ++i) {
+        if (s->nodes[i].parent_id != id) continue;
+        bool other_branch = false;
+        for (size_t j = 0; j < s->turn_event_count; ++j)
+            if (s->turn_events[j].node_id == s->nodes[i].node_id &&
+                s->turn_events[j].branch_id != branch) other_branch = true;
+        if (!other_branch) return COG_ERROR_NOT_FOUND;
+    }
+    *branch_id = branch;
+    return COG_OK;
+}
+
 cog_result_t cog_session_snapshot_validate(const cog_session_snapshot_t *s)
 {
     if (s == NULL || s->session_id == NULL) return COG_ERROR_NULL_PTR;
@@ -1837,7 +1896,7 @@ cog_result_t cog_session_snapshot_validate(const cog_session_snapshot_t *s)
     if ((s->turn_request_started && !s->turn_request_node_id) ||
         (s->turn_request_node_id && (s->turn_fork_node_id || s->turn_request_node_id != s->active_node_id)))
         return COG_ERROR_PROTOCOL;
-    if (s->turn_fork_node_id && (!s->turn_branch_id || !snapshot_node(s,s->turn_fork_node_id)))
+    if (s->turn_fork_node_id && !snapshot_node(s,s->turn_fork_node_id))
         return COG_ERROR_PROTOCOL;
     if (s->turn_event_count && !s->turn_events) return COG_ERROR_PROTOCOL;
     for (size_t i = 0U; i < s->turn_event_count; ++i) {

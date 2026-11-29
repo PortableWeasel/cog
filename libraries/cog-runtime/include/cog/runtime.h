@@ -268,6 +268,7 @@ typedef struct cog_runtime_view_item {
     cog_message_status_t status;
     const char *text;
     size_t text_bytes;
+    char source[COG_TURN_EVENT_NAME_BYTES]; /**< Attributed inbox producer, empty for ordinary input. */
 } cog_runtime_view_item_t;
 /** @brief Approval identity; echo exact copied fields when answering. */
 typedef struct cog_runtime_policy {
@@ -439,6 +440,10 @@ cog_result_t cog_runtime_select_provider(cog_runtime_t *runtime,
  * unsafe/offline; INDETERMINATE. No ancestor rewrite or new branch until fresh input.
  */
 cog_result_t cog_runtime_fork(cog_runtime_t *runtime, uint64_t node_id);
+/** Explicitly resume delivery of retained inputs on the branch ending at node_id.
+ * Uses the same idle owner and safety checks as cog_runtime_fork. */
+cog_result_t cog_runtime_resume_branch(cog_runtime_t *runtime, uint64_t node_id);
+
 /** @brief Recovery-only operator reconciliation, never executes tools.
  * @param[in,out] runtime RECOVER owner. @param[in] node_id Exact assistant ID.
  * @param[in] call_id Exact call. @param[in] outcome Verified SUCCEEDED/FAILED/
