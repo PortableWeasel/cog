@@ -107,7 +107,7 @@ contracts. The tree, instruction reader, and runtime lifecycle use existing APIs
 | Two editors start from one revision. Editor A commits, then editor B commits. | B's stale base is detected under the writer lock. A's values remain committed. B can inspect or revert its own edits. |
 | An editor deletes a provider or prompt that a profile still references. | Validation rejects the commit. The old revision remains readable and the editor can repair its candidate. Updating the references and deleting the record in one candidate can succeed. |
 | Two provider connections select the same API record. An editor stages an unknown revision or deletes the referenced API record. | With the supported revision, each connection keeps its own URL and credential reference and uses the same compiled adapter. The invalid edit fails validation before credential resolution or provider traffic. |
-| Two profiles use the same OpenAI base URL, credential reference and model but select Chat Completions and Responses through different connections. | Each profile resolves its selected contract, request route and prompt template. A profile switch follows runtime reload and rejects any incompatible retained continuation before sending. |
+| Two profiles use the same OpenAI base URL, credential reference and model but select Chat Completions and the proposed Responses contract through different connections. | The compiled Chat Completions profile resolves its route and template. Responses returns UNSUPPORTED before credential lookup while its adapter remains proposed. A supported profile switch rejects incompatible retained continuation before sending. |
 | A write fails before rename, or the directory sync fails after rename. | Readers see a complete revision. The former preserves the old revision. The latter reports indeterminate durability and requires a fresh read before retry. |
 | CLI and another embedder start from the same committed profile. | Both resolve the same adapter, model and prompt. Credential bytes are present only in their runtime host memory. Legacy CLI configuration still uses its existing precedence and validation. |
 | A runtime applies a settings revision with a missing prompt file or credential, or an incompatible model/template. | Preparation fails before a provider send. The previous active generation and instruction binding remain usable. |
@@ -162,6 +162,14 @@ before a permitted file effect. The terminal drives the runtime and
 acknowledges its local views. An unsolicited call outside the role's grant
 produces a denied tool result. `--resume` restores the saved text, tools and
 agent identity. `--adopt-legacy` explicitly requests initial context adoption.
+
+The relocated `integration-installed-runtime-only` consumer commits a
+replacement model and prompt during the old provider's streaming response.
+The fixture rejects a missing source and an incompatible provider/snapshot
+pair before connection, then calls `cog_runtime_reload` with a matching pair.
+It observes both IDs activate together at safe idle. The next request uses
+the replacement model and prompt, and compatible resume restores the new
+checkpoint after the replacement prompt file is removed.
 
 A standalone chat can resume the same instruction-free durable session using a
 different saved profile. Rebuild the wire request from complete core messages,

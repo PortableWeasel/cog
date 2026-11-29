@@ -54,6 +54,7 @@ with tempfile.TemporaryDirectory(prefix="runtime-installed-", dir=build) as temp
     settings.mkdir()
     (settings / "prompts").mkdir()
     (settings / "prompts" / "operator.md").write_text("Operator policy.\n")
+    (settings / "prompts" / "replacement.md").write_text("Replacement policy.\n")
     (settings / "prompts" / "link.md").symlink_to("operator.md")
     (settings / "agents").mkdir()
     (settings / "agents" / "reviewer.md").write_text(
@@ -71,13 +72,19 @@ with tempfile.TemporaryDirectory(prefix="runtime-installed-", dir=build) as temp
         "providers.local.credential-ref = env:COG_FIXTURE_SECRET\n"
         "providers.local.models.operator.id = operator/v1\n"
         "providers.local.models.operator.defaults = bounded\n"
+        "providers.local.models.replacement.id = operator/v2\n"
         "models.defaults.bounded.parallel-tool-calls = false\n"
         "providers.future.api = future\n"
+        "providers.future.base-url = http://127.0.0.1:8080/v1\n"
+        "providers.future.credential-ref = env:COG_FIXTURE_SECRET\n"
         "profiles.future.provider = future\n"
+        "profiles.future.model = operator/v1\n"
         "profiles.dev.provider = local\n"
         "profiles.dev.model = operator\n"
         "profiles.dev.system-prompt = operator\n"
         "prompts.operator.file = prompts/operator.md\n"
+        "prompts.replacement.file = prompts/replacement.md\n"
+        "prompts.absent.file = prompts/absent.md\n"
         "profiles.selected = dev\n"
         "agents.reviewer.instructions = agents/reviewer.md\n"
         "agents.reviewer.preferred-profiles = dev future\n"

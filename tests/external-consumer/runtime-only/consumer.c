@@ -2,6 +2,7 @@
 #include <cog/runtime.h>
 #include <cog/runtime_instructions.h>
 #include <cog/provider_vtable.h>
+#include <cog/chat_completions.h>
 #include <cog/settings.h>
 #include <cog/workspace.h>
 #include <stddef.h>
@@ -13,7 +14,8 @@
 typedef struct external_provider {
     cog_provider_t base;
     const cog_endpoint_t *endpoint;
-    bool live, active, text_pending, clock_set, retained;
+    bool live, active, text_pending, clock_set, retained, hold_finish;
+    const char *expected_prompt;
     uint64_t now, sequence;
     size_t connects, sends, preflights;
     cog_provider_request_t accepted;
@@ -39,11 +41,19 @@ static cog_result_t external_preflight(cog_provider_t *base, const cog_provider_
 {
     external_provider_t *p = (external_provider_t *)base; ++p->preflights;
     if (p->active) return COG_ERROR_INVALID_STATE;
-    if (strcmp(r->model_id, "external") != 0) return COG_ERROR_NOT_FOUND;
+    if (cog_endpoint_model_lookup(p->endpoint, r->model_id, NULL) != COG_OK)
+        return COG_ERROR_NOT_FOUND;
     if (r->configuration_generation != p->endpoint->generation) return COG_ERROR_INVALID_ARG;
-    if (stage == COG_PROVIDER_PREFLIGHT_PENDING_TOOLS || r->tools_json != NULL || r->message_count > 1U)
+    if (stage == COG_PROVIDER_PREFLIGHT_PENDING_TOOLS || r->tools_json != NULL)
         return COG_ERROR_UNSUPPORTED;
     if (r->message_count == 0U) return COG_OK;
+    if (p->expected_prompt) {
+        if (r->messages[0].role != COG_MESSAGE_ROLE_SYSTEM ||
+            !r->messages[0].content || !strstr(r->messages[0].content, p->expected_prompt))
+            return COG_ERROR_PROTOCOL;
+        return COG_OK;
+    }
+    if (r->message_count > 1U) return COG_ERROR_UNSUPPORTED;
     const cog_message_t *m = &r->messages[0];
     if (m->role != COG_MESSAGE_ROLE_USER || m->name != NULL || m->opaque_count != 0U ||
         m->tool_call_count != 0U || m->usage.currency != NULL) return COG_ERROR_UNSUPPORTED;
@@ -54,11 +64,15 @@ static cog_result_t external_send(cog_provider_t *base, const cog_provider_reque
     external_provider_t *p = (external_provider_t *)base;
     cog_result_t rc = external_preflight(base, r, COG_PROVIDER_PREFLIGHT_COMPLETE);
     if (rc != COG_OK) return rc;
+    if (!r->message_count || strlen(r->model_id) >= sizeof(p->model)) return COG_ERROR_LIMIT;
+    const cog_message_t *message = &r->messages[r->message_count - 1U];
+    if (message->role != COG_MESSAGE_ROLE_USER || message->content_len >= sizeof(p->text))
+        return COG_ERROR_INVALID_ARG;
     strcpy(p->model, r->model_id);
-    if (r->messages[0].content_len != 0U) memcpy(p->text, r->messages[0].content, r->messages[0].content_len);
-    p->text[r->messages[0].content_len] = '\0';
+    if (message->content_len != 0U) memcpy(p->text, message->content, message->content_len);
+    p->text[message->content_len] = '\0';
     p->accepted = *r; p->accepted.model_id = p->model;
-    p->accepted_message = r->messages[0]; p->accepted_message.content = p->text;
+    p->accepted_message = *message; p->accepted_message.content = p->text;
     p->accepted_message.tool_calls = NULL; p->accepted_message.opaque = NULL;
     p->accepted.messages = &p->accepted_message;
     ++p->sends; p->active = p->text_pending = true; p->sequence = 0U; p->retained = false;
@@ -74,6 +88,7 @@ static cog_result_t external_cancel(cog_provider_t *base)
 {
     external_provider_t *p = (external_provider_t *)base;
     if (p->active) {
+        p->hold_finish = false;
         if (!p->retained) p->text_pending = false;
         p->error = (cog_provider_error_t){.code = COG_ERROR_ABORTED,
         .message = "external cancelled", .kind = COG_PROVIDER_ERROR_CANCELLED,
@@ -95,6 +110,7 @@ static cog_result_t external_next(cog_provider_t *base, cog_provider_delta_t *ou
             .sequence = ++p->sequence, .data = storage, .data_len = 8U};
         p->text_pending = p->retained = false; return COG_OK;
     }
+    if (p->hold_finish) return COG_ERROR_AGAIN;
     *required = 0U;
     *out = (cog_provider_delta_t){.kind = COG_PROVIDER_DELTA_FINISH, .sequence = ++p->sequence,
         .outcome = p->error.code, .finish_reason = p->error.code == COG_OK ? COG_FINISH_REASON_STOP : COG_FINISH_REASON_CANCELLED};
@@ -185,9 +201,168 @@ static void check_settings(const char *directory)
     check_settings_snapshot(directory, &agent);
 }
 
+static cog_result_t settings_snapshot(cog_instruction_snapshot_t **out, const char *directory,
+    const cog_settings_profile_t *profile, const cog_runtime_config_t *config, uint64_t id)
+{
+    const cog_runtime_settings_sources_t sources = {.directory = directory,
+        .system_prompt_file = profile->system_prompt_file, .catalog_generation = id,
+        .reader_limits = {1U, 256U, 4096U, 8192U, 1U, 8U, 16U, 1024U}};
+    const cog_provider_prompt_template_t *format = config->provider.prompt_template;
+    const cog_instruction_selection_t selection = {.snapshot_id = id,
+        .workspace_root_id = "workspace", .scope = "", .model_id = profile->model,
+        .provider_connection = profile->provider_name,
+        .template_id = format->id, .template_revision = format->revision,
+        .max_context_bytes = config->limits.max_context_bytes,
+        .max_output_tokens = config->limits.max_output_tokens,
+        .max_tool_rounds = config->limits.max_tool_rounds};
+    return cog_runtime_settings_snapshot_new(out, &sources, &config->instruction_limits, &selection);
+}
+
+static cog_runtime_step_t step_runtime(cog_runtime_t *runtime)
+{
+    cog_runtime_step_t step;
+    cog_result_t rc = cog_runtime_step(runtime, &step);
+    CHECK(rc == COG_OK || rc == COG_ERROR_AGAIN);
+    return step;
+}
+
+static void drain_runtime(cog_runtime_t **runtime)
+{
+    CHECK(cog_runtime_shutdown(*runtime) == COG_OK);
+    bool done = false;
+    for (size_t i = 0U; i < 10000U && !done; ++i)
+        done = step_runtime(*runtime).done;
+    CHECK(done);
+    CHECK(cog_runtime_close(runtime, COG_OK) == COG_OK && *runtime == NULL);
+}
+
+static void check_paired_reload(const char *directory)
+{
+    cog_settings_profile_t old_profile, future_profile;
+    CHECK(cog_settings_resolve_profile(directory, "dev", NULL, &old_profile) == COG_OK);
+    external_provider_t old = {.expected_prompt = "Operator policy.", .hold_finish = true};
+    external_provider_t next = {.expected_prompt = "Replacement policy."};
+    const external_provider_config_t old_binding = {&old}, next_binding = {&next};
+    const cog_model_t old_model = {.id = old_profile.model, .capabilities = COG_MODEL_CAPABILITY_STREAMING};
+    const cog_model_table_t old_models = {&old_model, 1U};
+    const cog_endpoint_t old_endpoint = {.name = old_profile.provider_name, .vtable = &provider_ops,
+        .models = &old_models, .implementation_config = &old_binding, .generation = 1U};
+    cog_provider_prompt_template_t format = cog_chat_completions_prompt_template;
+    format.provider = &provider_ops;
+    cog_runtime_config_t config = {.session_id = "settings-reload",
+        .instruction_mode = COG_RUNTIME_INSTRUCTIONS_PINNED, .workspace_root_id = "workspace",
+        .store = {.base_dir = directory, .require_owner = true},
+        .session = {.max_nodes = 32U, .max_payload_bytes = 262144U, .max_tool_calls_per_message = 4U,
+            .max_contexts = 4U, .max_context_bindings = 8U, .max_context_bytes = 65536U},
+        .limits = {4096U, 4U, 1048576U, 65536U, 4096U, 16384U, 64U, 1U,
+            128U, 4U, 10000U, 1000U, 0U, 1000U},
+        .instruction_limits = {4U, 4U, 256U, 4096U, 1024U, 32768U, 8U, 8U, 4U, 4U},
+        .provider = {.endpoint = &old_endpoint, .model_id = old_profile.model,
+            .prompt_template = &format, .compiler_limits = {33U, 8U, 8U, 32U, 65536U, 262144U, 65536U}}};
+    cog_instruction_snapshot_t *first = NULL, *replacement = NULL;
+    CHECK(settings_snapshot(&first, directory, &old_profile, &config, 1U) == COG_OK);
+    config.instructions = first;
+    cog_runtime_t *runtime = NULL;
+    CHECK(cog_runtime_new(&runtime, &config) == COG_OK);
+    CHECK(cog_runtime_begin(runtime) == COG_OK);
+    cog_runtime_view_t view;
+    CHECK(cog_runtime_view(runtime, &view) == COG_OK && view.active_generation == 1U);
+    CHECK(cog_runtime_ack(runtime, view.serial) == COG_OK);
+    CHECK(cog_runtime_submit(runtime, "old turn", 8U, false) == COG_OK);
+    bool partial = false;
+    for (size_t i = 0U; i < 10000U && !partial; ++i) {
+        CHECK(!step_runtime(runtime).done);
+        cog_result_t rc = cog_runtime_view(runtime, &view);
+        if (rc == COG_ERROR_AGAIN) continue;
+        CHECK(rc == COG_OK);
+        for (size_t j = 0U; j < view.item_count; ++j)
+            partial |= view.items[j].role == COG_MESSAGE_ROLE_ASSISTANT && view.items[j].text_bytes == 8U;
+        CHECK(cog_runtime_ack(runtime, view.serial) == COG_OK);
+    }
+    CHECK(partial && old.active && old.sends == 1U && strcmp(old.model, "operator/v1") == 0);
+
+    cog_settings_t *editor = NULL;
+    CHECK(cog_settings_open(&editor, directory, "reload-test") == COG_OK);
+    CHECK(cog_settings_delete(editor, "profiles.future") == COG_OK);
+    CHECK(cog_settings_delete(editor, "providers.future") == COG_OK);
+    CHECK(cog_settings_delete(editor, "apis.future") == COG_OK);
+    CHECK(cog_settings_set(editor, "agents.reviewer.preferred-profiles", "dev") == COG_OK);
+    CHECK(cog_settings_set(editor, "profiles.dev.model", "replacement") == COG_OK);
+    CHECK(cog_settings_set(editor, "profiles.dev.system-prompt", "absent") == COG_OK);
+    CHECK(cog_settings_commit(editor) == COG_OK);
+    CHECK(cog_settings_resolve_profile(directory, "dev", NULL, &future_profile) == COG_OK);
+    CHECK(settings_snapshot(&replacement, directory, &future_profile, &config, 2U) == COG_ERROR_NOT_FOUND);
+    CHECK(!replacement && old.active && next.connects == 0U);
+    CHECK(cog_settings_set(editor, "profiles.dev.system-prompt", "replacement") == COG_OK);
+    CHECK(cog_settings_commit(editor) == COG_OK);
+    cog_settings_close(editor);
+    CHECK(cog_settings_resolve_profile(directory, "dev", NULL, &future_profile) == COG_OK);
+    CHECK(settings_snapshot(&replacement, directory, &future_profile, &config, 2U) == COG_OK);
+    const cog_model_t next_model = {.id = future_profile.model, .capabilities = COG_MODEL_CAPABILITY_STREAMING};
+    const cog_model_table_t next_models = {&next_model, 1U};
+    const cog_endpoint_t next_endpoint = {.name = future_profile.provider_name, .vtable = &provider_ops,
+        .models = &next_models, .implementation_config = &next_binding, .generation = 2U};
+    cog_runtime_provider_config_t published = config.provider;
+    published.endpoint = &next_endpoint;
+    published.model_id = future_profile.model;
+    CHECK(cog_runtime_reload(runtime, &published, first) == COG_ERROR_UNSUPPORTED);
+    CHECK(old.active && next.connects == 0U);
+    CHECK(cog_runtime_reload(runtime, &published, replacement) == COG_OK);
+    CHECK(old.active && next.sends == 0U);
+    old.hold_finish = false;
+    bool paired = false;
+    for (size_t i = 0U; i < 10000U && !paired; ++i) {
+        CHECK(!step_runtime(runtime).done);
+        cog_result_t rc = cog_runtime_view(runtime, &view);
+        if (rc == COG_ERROR_AGAIN) continue;
+        CHECK(rc == COG_OK);
+        CHECK(view.active_generation == view.instruction_snapshot_id);
+        paired = view.active_generation == 2U;
+        CHECK(cog_runtime_ack(runtime, view.serial) == COG_OK);
+    }
+    CHECK(paired && !old.live && next.sends == 0U);
+    CHECK(cog_runtime_submit(runtime, "new turn", 8U, false) == COG_OK);
+    for (size_t i = 0U; i < 10000U && next.sends == 0U; ++i) {
+        CHECK(!step_runtime(runtime).done);
+        cog_result_t rc = cog_runtime_view(runtime, &view);
+        if (rc == COG_OK) CHECK(cog_runtime_ack(runtime, view.serial) == COG_OK);
+        else CHECK(rc == COG_ERROR_AGAIN);
+    }
+    CHECK(next.sends == 1U && strcmp(next.model, "operator/v2") == 0);
+    bool idle = false;
+    for (size_t i = 0U; i < 10000U && !idle; ++i) {
+        const cog_runtime_step_t step = step_runtime(runtime);
+        CHECK(!step.done);
+        cog_result_t rc = cog_runtime_view(runtime, &view);
+        if (rc == COG_OK) CHECK(cog_runtime_ack(runtime, view.serial) == COG_OK);
+        else CHECK(rc == COG_ERROR_AGAIN);
+        idle = step.input_ready && !next.active;
+    }
+    CHECK(idle);
+    drain_runtime(&runtime);
+    char prompt_path[4096];
+    int bytes = snprintf(prompt_path, sizeof(prompt_path), "%s/%s", directory, future_profile.system_prompt_file);
+    CHECK(bytes > 0 && (size_t)bytes < sizeof(prompt_path));
+    CHECK(remove(prompt_path) == 0);
+    config.mode = COG_RUNTIME_RESUME;
+    config.instructions = NULL;
+    config.provider = published;
+    cog_result_t reopened = cog_runtime_new(&runtime, &config);
+    if (reopened != COG_OK) fprintf(stderr, "settings resume returned %d\n", (int)reopened);
+    CHECK(reopened == COG_OK);
+    CHECK(cog_runtime_begin(runtime) == COG_OK);
+    CHECK(cog_runtime_view(runtime, &view) == COG_OK);
+    CHECK(view.active_generation == 2U && view.instruction_snapshot_id == 2U);
+    CHECK(cog_runtime_ack(runtime, view.serial) == COG_OK);
+    drain_runtime(&runtime);
+    cog_instruction_snapshot_free(replacement);
+    cog_instruction_snapshot_free(first);
+}
+
 int main(int argc, char **argv) {
     CHECK(argc == 2);
     check_settings(argv[1]);
+    check_paired_reload(argv[1]);
     external_provider_t state = {0};
     const external_provider_config_t binding = {&state};
     static const cog_model_t model = {.id="external", .name="external", .capabilities=COG_MODEL_CAPABILITY_STREAMING};
