@@ -628,4 +628,5 @@ set_tests_properties(cli-config-commands PROPERTIES TIMEOUT 60 LABELS "scenario"
 
 add_test(NAME cli-chat-completions-history COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/run_chat_completions.py ${PROJECT_BINARY_DIR})
-set_tests_properties(cli-chat-completions-history PROPERTIES TIMEOUT 60 LABELS "scenario")
+set_tests_properties(cli-chat-completions-history PROPERTIES TIMEOUT 90 LABELS "scenario"
+    RESOURCE_LOCK cog-native-scenarios)

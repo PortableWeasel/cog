@@ -42,12 +42,16 @@ static bool public_value(const char *arg)
         if (flag_match(arg, simple[i])) return true;
     return false;
 }
-static cog_result_t host_bad(int *exit_code)
+static cog_result_t host_usage_error(int *exit_code, const char *message)
 {
     *exit_code = 2;
-    if (fputs("cog-cli: invalid host options; use --help\n", stderr) == EOF ||
+    if (fputs(message, stderr) == EOF ||
         fflush(stderr) != 0) return COG_ERROR_IO;
     return COG_ERROR_ABORTED;
+}
+static cog_result_t host_bad(int *exit_code)
+{
+    return host_usage_error(exit_code, "cog-cli: invalid host options; use --help\n");
 }
 static bool decimal(const char *s, uint64_t maximum, uint64_t *value)
 {
@@ -195,10 +199,12 @@ static cog_result_t host_finish(cog_cli_host_options_t *o, uint32_t seen,
     if (interactive || sockets != 1U || o->application.socket_path == NULL ||
         o->application.store_mode == COG_CLI_STORE_DISABLED ||
         o->application.session_action == COG_CLI_SESSION_LIST ||
-        o->application.session_action == COG_CLI_SESSION_RECOVER ||
-        (o->runtime.workers == 0U ? o->runtime.worker_socket != NULL :
-            o->runtime.worker_socket == NULL || strcmp(o->runtime.worker_socket, o->application.socket_path) == 0))
+        o->application.session_action == COG_CLI_SESSION_RECOVER)
         return host_bad(exit_code);
+    if ((o->runtime.workers == 0U) != (o->runtime.worker_socket == NULL))
+        return host_usage_error(exit_code, "cog-cli: use --workers N and --worker-socket PATH together for native dispatch\n");
+    if (o->runtime.worker_socket && strcmp(o->runtime.worker_socket, o->application.socket_path) == 0)
+        return host_usage_error(exit_code, "cog-cli: --socket and --worker-socket require distinct paths\n");
     o->application.interactive = false;
     o->runtime.ui_socket = o->application.socket_path;
     o->application.socket_path = NULL;

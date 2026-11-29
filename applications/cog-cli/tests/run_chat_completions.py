@@ -213,6 +213,9 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                   "--child-tools", "read", "--children", "2", "--child-requests", "64", *common]
         assert "--worker-socket" in run("--help")
         run(*native, "--profile", "unknown-profile", ok=False)
+        bad_socket = subprocess.run([cli, "--headless", "--socket", ui, "--workers", "1"],
+                                    env=env, text=True, capture_output=True, timeout=5)
+        assert bad_socket.returncode == 2 and "--worker-socket" in bad_socket.stderr
         before = len(requests)
         views = root / "controller.out"
 
