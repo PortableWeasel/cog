@@ -208,9 +208,15 @@ int main(int argc, char **argv)
         rc = cog_cli_terminal_recover(candidate, signal_fd);
         goto done;
     }
-    if (pinned || effective->background_job_timeout_ms != 0U) {
+    bool local_children = host_options.profile && real && effective->workspace_root &&
+        effective->store_mode == COG_CLI_STORE_DURABLE &&
+        effective->tool_policy != COG_CLI_TOOL_POLICY_DENY &&
+        (effective->session_action == COG_CLI_SESSION_NEW ||
+         effective->session_action == COG_CLI_SESSION_RESUME) &&
+        effective->background_job_timeout_ms == 0U;
+    if (pinned || local_children || effective->background_job_timeout_ms != 0U) {
         rc = cog_cli_terminal_run_saved(candidate, &selection, host_options.agent,
-            host_options.adopt_legacy, net, observer, signal_fd);
+            host_options.adopt_legacy, local_children, net, observer, signal_fd);
         goto done;
     }
     cog_cli_configuration_free(candidate); candidate = NULL;

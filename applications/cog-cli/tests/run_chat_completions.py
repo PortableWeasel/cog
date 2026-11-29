@@ -23,6 +23,9 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                     "-addext", "subjectAltName=DNS:localhost"], check=True, capture_output=True)
     (root / "sample.txt").write_text("fixture history")
     requests = []
+    durable_reply = "A durable child reply. " * 240
+    durable_pages = []
+    child_sessions = {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -45,6 +48,76 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 finish = "tool_calls"
             if len(requests) == 3:
                 delta["reasoning"] = "private fixture continuation"
+            if req["messages"][-1].get("content") == "Delegate a greeting":
+                assert "delegate" in {entry["function"]["name"] for entry in req["tools"]}
+                delta = {"tool_calls": [{"index": 0, "id": "delegate_greeting", "type": "function",
+                         "function": {"name": "delegate", "arguments": json.dumps({
+                             "tasks": [{"task": "Give the fixture greeting"}]})}}]}
+                finish = "tool_calls"
+            if req["messages"][-1].get("content") == "Give the fixture greeting":
+                assert "delegate" not in {entry["function"]["name"] for entry in req.get("tools", [])}
+                delta["content"] = "Hello from the child"
+            if req["messages"][-1].get("tool_call_id") == "delegate_greeting":
+                assert "Hello from the child" in req["messages"][-1]["content"], req["messages"][-1]
+                child_sessions["unrelated"] = json.loads(req["messages"][-1]["content"].split("\n", 1)[1])["members"][0]["session"]
+                delta["content"] = "The child greeted us"
+            last = req["messages"][-1]
+            if last.get("content") == "Delegate a scope refusal":
+                delta = {"tool_calls": [{"index": 0, "id": "delegate_scope", "type": "function",
+                         "function": {"name": "delegate", "arguments": json.dumps({"tasks": [
+                             {"task": "Search the fixture as a directory"},
+                             {"task": "Give the fixture greeting"}]})}}]}
+                finish = "tool_calls"
+            if last.get("content") == "Search the fixture as a directory":
+                delta = {"tool_calls": [{"index": 0, "id": "bad_search", "type": "function",
+                         "function": {"name": "search", "arguments":
+                                      '{"path":"sample.txt","pattern":"fixture"}'}}]}
+                finish = "tool_calls"
+            if last.get("tool_call_id") == "bad_search":
+                assert "status=denied" in last["content"], last
+                assert "side_effects_possible=false" in last["content"], last
+                delta["content"] = "Recovered from refused search"
+            if last.get("tool_call_id") == "delegate_scope":
+                members = json.loads(last["content"].split("\n", 1)[1])["members"]
+                assert [m["status"] for m in members] == [2, 2], members
+                assert [m["result"] for m in members] == [
+                    "Recovered from refused search", "Hello from the child"]
+                delta["content"] = "Both children finished"
+            if last.get("content") == "Delegate a long reply":
+                delta = {"tool_calls": [{"index": 0, "id": "delegate_long", "type": "function",
+                         "function": {"name": "delegate", "arguments":
+                                      '{"tasks":[{"task":"Give the durable fixture reply"}]}'}}]}
+                finish = "tool_calls"
+            if last.get("content") == "Give the durable fixture reply":
+                assert "read_child_result" not in {entry["function"]["name"] for entry in req.get("tools", [])}
+                delta["content"] = durable_reply
+            if last.get("tool_call_id") == "delegate_long":
+                member = json.loads(last["content"].split("\n", 1)[1])["members"][0]
+                assert member["status"] == 2 and "read_child_result" in member["result"], member
+                child_sessions["durable"] = member["session"]
+                delta["content"] = "The child reply is durable"
+            query = None
+            if last.get("content") == "Read the saved child reply":
+                assert "read_child_result" in {entry["function"]["name"] for entry in req["tools"]}
+                query = ("page_one", {"session_id": child_sessions["durable"]})
+            if last.get("tool_call_id") == "page_one":
+                status, header, page = last["content"].split("\n", 2)
+                assert "status=ok; truncated=true" in status
+                durable_pages.append(page)
+                query = ("page_two", {"session_id": child_sessions["durable"], "offset": header.split("=")[1]})
+            if last.get("tool_call_id") == "page_two":
+                status, header, page = last["content"].split("\n", 2)
+                assert "status=ok; truncated=false" in status and header == "next_offset=end"
+                durable_pages.append(page)
+                query = ("unrelated_child", {"session_id": child_sessions["unrelated"]})
+            if last.get("tool_call_id") == "unrelated_child":
+                assert "status=not-found" in last["content"], last
+                delta["content"] = "Recovered the saved child reply"
+            if query is not None:
+                call_id, arguments = query
+                delta = {"tool_calls": [{"index": 0, "id": call_id, "type": "function",
+                         "function": {"name": "read_child_result", "arguments": json.dumps(arguments)}}]}
+                finish = "tool_calls"
             if req["messages"][-1].get("content") == "Review the team fixture":
                 delta = {"tool_calls": [
                     {"index": 0, "id": "allowed_read", "type": "function",
@@ -160,6 +233,8 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         for path, value in {
             "profiles.pinned.provider": "local", "profiles.pinned.model": "coder",
             "profiles.pinned.system-prompt": "house", "prompts.house.file": "rules.md",
+            "profiles.router-pinned.provider": "router", "profiles.router-pinned.model": "coder",
+            "profiles.router-pinned.system-prompt": "house",
             "agents.reviewer.preferred-profiles": "pinned local",
             "agents.reviewer.instructions": "agents/reviewer.md",
         }.items():
@@ -197,8 +272,48 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
             "--prompt", "Apply the saved rule")
         assert len(requests) == before + 1
         assert "The pinned host rule." in requests[-1][0]["messages"][0]["content"]
+        before = len(requests)
+        assert run("--profile", "pinned", *common, "--session", "greeting",
+                   "--prompt", "Delegate a greeting") == "The child greeted us\n"
+        assert len(requests) == before + 3
+        assert "The pinned host rule." in requests[before + 1][0]["messages"][0]["content"]
+
+        before = len(requests)
+        greeting_out = root / "greeting-stdout"
+        greeting_err = root / "greeting-stderr"
+        with greeting_out.open("w") as out, greeting_err.open("w") as err:
+            process = subprocess.Popen([cli, "--profile", "router-pinned", *common,
+                                        "--tool-policy", "ask", "--session", "ask-greeting",
+                                        "--prompt", "Delegate a greeting", "--interactive"],
+                                       env=env, stdin=subprocess.PIPE, stdout=out, stderr=err, text=True)
+            try:
+                approval = wait_for(greeting_err, "Type allow or deny:", process)
+                assert "Allow tool delegate" in approval
+                assert len(requests) == before + 1
+                process.stdin.write("allow\n")
+                process.stdin.flush()
+                wait_for(greeting_out, "The child greeted us", process)
+                process.stdin.write("/quit\n")
+                process.stdin.flush()
+                assert process.wait(timeout=8) == 0, greeting_err.read_text()
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+        assert len(requests) == before + 3
+        assert all(request["model"] == "router/model.v1" and auth == "Bearer first"
+                   for request, auth, _ in requests[before:])
+        assert "The pinned host rule." in requests[before + 1][0]["messages"][0]["content"]
+        assert run("--profile", "router-pinned", *common, "--session", "scope-refusal",
+                   "--prompt", "Delegate a scope refusal") == "Both children finished\n"
+        retrieval = ["--profile", "router-pinned", *common, "--max-tool-output-bytes", "16384"]
+        assert run(*retrieval, "--session", "durable-reply",
+                   "--prompt", "Delegate a long reply") == "The child reply is durable\n"
         system.unlink()
         role.unlink()
+        assert run(*retrieval, "--resume", "durable-reply",
+                   "--prompt", "Read the saved child reply") == "Recovered the saved child reply\n"
+        assert "".join(durable_pages) == durable_reply
         run("--agent", "reviewer", *common, "--resume", "review", "--prompt", "Review again")
         resumed = requests[-1][0]
         assert resumed["messages"][0] == initial["messages"][0]

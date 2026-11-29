@@ -22,6 +22,7 @@ struct cog_runtime {
   size_t offline_job_capacity;
   bool foreground_done, job_save_failed;
   cog_cli_host_runtime_t *host;
+  cog_cli_configuration_t *coordinated_root;
   bool host_root_owner; /**< Root facade owns host construction even before host
     output publication; host teardown closes its app without freeing facade. */
   cog_runtime_workers_t workers;
@@ -78,6 +79,12 @@ struct cog_runtime {
   bool scope_refused;
   cog_result_t scope_refusal;
 };
+
+/** Standalone parent capability derived from an effective delegate grant.
+ * Read bounded pages of a durable reply only when the active parent branch
+ * contains a delegate result naming that child. No child execution or writes. */
+extern const cog_tool_t cli_runtime_child_result_tool;
+extern const cog_tool_table_t cli_runtime_child_result_tools;
 struct cog_runtime_instruction_change {
   cog_runtime_t *runtime;
   cog_instruction_snapshot_t *snapshot;
@@ -112,6 +119,8 @@ cog_result_t cli_runtime_compile(cog_cli_app_t *app,
                                  cog_provider_request_t *request);
 cog_result_t cli_runtime_scope(cog_cli_app_t *app,
                                const cog_message_tool_call_t *call);
+/** Advance instruction resolution. A denied or missing tool scope is retained
+ * for the originating tool call to report before any effect. */
 cog_result_t cli_runtime_instruction_progress(cog_runtime_t *runtime);
 cog_result_t cli_runtime_cache_publish(cog_runtime_t *runtime,
                                        cog_instruction_snapshot_t **snapshot);

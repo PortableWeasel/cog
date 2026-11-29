@@ -24,6 +24,12 @@ static cog_prompt_tool_policy_t runtime_policy(const cog_cli_app_t *app,
     const char *name)
 {
     cog_runtime_t *r=app->runtime_owner;
+    if (strcmp(name, cli_runtime_child_result_tool.name) == 0) {
+        if (r == NULL || r->coordinated_root == NULL ||
+            cli_runtime_tool_disabled(r, &cog_runtime_delegation_tools.tools[0]))
+            return COG_PROMPT_TOOL_DENY;
+        name = cog_runtime_delegation_tools.tools[0].name;
+    }
     if(r!=NULL && r->instructions!=NULL){
         cog_instruction_manifest_t manifest;
         if(cog_instruction_snapshot_view(r->instructions,&manifest)!=COG_OK)
@@ -44,6 +50,12 @@ cog_result_t cli_tools_binding(const cog_cli_app_t *app, const char *name,
 {
     if (app == NULL || name == NULL || table == NULL) return COG_ERROR_NULL_PTR;
     if(app->runtime_resolved){
+        if (strcmp(name, cli_runtime_child_result_tool.name) == 0) {
+            if (runtime_policy(app, name) == COG_PROMPT_TOOL_DENY) return COG_ERROR_NOT_FOUND;
+            if (user != NULL) *user = (void *)app;
+            *table = &cli_runtime_child_result_tools;
+            return COG_OK;
+        }
         const cog_runtime_tool_config_t *configured=&app->runtime_config.tools;
         for(size_t i=0U;i<configured->binding_count;i++){
             const cog_prompt_tool_binding_t *b=&configured->bindings[i];

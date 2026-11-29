@@ -745,9 +745,12 @@ cog_result_t cli_runtime_instruction_progress(cog_runtime_t *r) {
   cog_result_t rc = resolve_step(j);
   if (rc == COG_ERROR_AGAIN)
     return COG_OK;
-  if (rc == COG_OK && j->candidate != NULL && r->background_id != 0U && j->kind == JOB_SCOPE) {
+  const bool background_conflict = rc == COG_OK && j->candidate != NULL &&
+      r->background_id != 0U;
+  if (j->kind == JOB_SCOPE &&
+      (rc == COG_ERROR_DENIED || rc == COG_ERROR_NOT_FOUND || background_conflict)) {
     r->scope_refused = true;
-    r->scope_refusal = COG_ERROR_DENIED;
+    r->scope_refusal = background_conflict ? COG_ERROR_DENIED : rc;
     r->instruction_job = NULL;
     cog_instruction_snapshot_free(j->candidate);
     j->candidate = NULL;
@@ -837,6 +840,8 @@ cog_result_t cli_runtime_scope(cog_cli_app_t *app,
                                const cog_message_tool_call_t *call) {
   cog_runtime_t *r = app->runtime_owner;
   if (r == NULL || r->instructions == NULL)
+    return COG_OK;
+  if (r->coordinated_root != NULL && strcmp(call->name, cli_runtime_child_result_tool.name) == 0)
     return COG_OK;
   const cog_tool_t *descriptor = NULL;
   for (size_t i = 0U; i < r->config.tools.binding_count; i++)

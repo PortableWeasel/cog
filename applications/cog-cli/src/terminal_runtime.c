@@ -76,7 +76,7 @@ static cog_result_t saved_directory(const cog_runtime_config_t *config, char *pa
 
 cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     const cog_cli_saved_selection_t *saved, const char *agent, bool adopt_legacy,
-    cog_net_ctx_t *net, cog_cli_observer_t *observer, int signal_fd)
+    bool local_children, cog_net_ctx_t *net, cog_cli_observer_t *observer, int signal_fd)
 {
     const cog_cli_options_t *options = cog_cli_configuration_options(startup);
     const size_t context = options->max_context_bytes;
@@ -124,7 +124,7 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     char root[4096], directory[4096], owner_directory[4096];
     const cog_instruction_source_root_t workspace = {config.workspace_root_id, root};
     const cog_instruction_source_config_t reader = {&workspace, 1U, reader_limits};
-    cog_prompt_tool_binding_t bindings[6];
+    cog_prompt_tool_binding_t bindings[7];
     cog_runtime_scope_binding_t scopes[5];
     cog_result_t rc = COG_OK;
     if (options->workspace_root) {
@@ -163,6 +163,9 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
             config.scopes = scopes;
             config.scope_count = cog_workspace_tools.count;
         }
+        if (local_children)
+            bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){
+                &cog_runtime_delegation_tools.tools[0], policy};
         if (jobs) {
             bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_workspace_start_background_tool, policy};
             bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_runtime_background_status_tool, policy};
@@ -196,8 +199,13 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
         if (rc != COG_OK) goto done;
         config.instructions = snapshot;
     }
+    const cog_net_config_t child_net = {.host_runtime_initialized = true,
+        .dependency_memory = COG_NET_DEPENDENCY_MEMORY_DYNAMIC,
+        .max_request_bytes = context * 8U, .max_connections = 4U,
+        .ca_bundle = saved->profile.ca_bundle[0] ? saved->profile.ca_bundle : NULL};
     const cog_cli_execution_admission_t admission = {
-        .kind = COG_CLI_EXECUTION_ROOT, .configuration = configuration, .observer = observer};
+        .kind = COG_CLI_EXECUTION_ROOT, .configuration = configuration, .observer = observer,
+        .local_child_net = local_children ? &child_net : NULL};
     rc = cli_runtime_new_admitted(&runtime, &config, &admission);
     configuration = NULL; /* The admitted app owns this configuration. */
     if (rc == COG_OK && pinned && !fresh && !adopt_legacy) {

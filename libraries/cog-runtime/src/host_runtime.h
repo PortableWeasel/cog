@@ -44,6 +44,11 @@ typedef struct cog_cli_host_runtime_config {
        profile. observer/user must be NULL; each executor owns its observation
        bridge beyond provider/net teardown. No curl global init/cleanup here. */
     cog_runtime_t *runtime_owner; /**< Constructor-only owner for root admission. */
+    const cog_cli_configuration_t *resolved_root; /**< Optional constructor-only
+       resolved standalone root to clone. Requires a runtime config, no workers
+       and no UI socket. Its bound provider stays borrowed through host close. */
+    struct cog_cli_observer *resolved_observer; /**< Optional borrowed root observer,
+       valid through host close when resolved_root is supplied. */
     bool headless; /**< Explicit embedded host: no UI endpoint or automatic root-view ACK. */
     const cog_runtime_config_t *runtime_config; /**< Borrowed constructor override for resolved root admission; NULL for legacy host. */
     const char *ui_socket; /**< Required unless headless, then must be NULL. Copied local Unix path. One UI endpoint

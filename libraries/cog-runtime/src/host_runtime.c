@@ -7,6 +7,8 @@
 #include "resource_owner.h"
 #include "app_internal.h"
 #include "codec_internal.h"
+#include <cog/chat_completions.h>
+#include <cog/openrouter.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -1423,12 +1425,18 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
         (config->workers != 0U && (config->worker_socket == NULL || config->executable == NULL ||
          config->executable[0] != '/' || (config->ui_socket != NULL && strcmp(config->worker_socket, config->ui_socket) == 0))))
         return COG_ERROR_INVALID_ARG;
+    if (config->resolved_root != NULL &&
+        (!config->headless || config->runtime_config == NULL || config->workers != 0U))
+        return COG_ERROR_INVALID_ARG;
     if (config->signal_fd >= 0) {
         int flags = fcntl(config->signal_fd, F_GETFL);
         if (flags < 0 || (flags & O_NONBLOCK) == 0) return COG_ERROR_INVALID_ARG;
     }
     cog_cli_configuration_t *resolved = NULL;
-    cog_result_t rc = config->runtime_config != NULL ?
+    cog_result_t rc = config->resolved_root != NULL ?
+        cog_cli_configuration_clone_new(&resolved, config->resolved_root,
+            cog_cli_configuration_options(config->resolved_root)->net) :
+        config->runtime_config != NULL ?
         cli_configuration_runtime_new(&resolved, config->runtime_config) :
         cog_cli_configuration_new(&resolved, config->root_options, 1U);
     if (rc != COG_OK) return rc;
@@ -1448,6 +1456,7 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
     if (r == NULL) { cog_cli_configuration_free(resolved); return COG_ERROR_NOMEM; }
     r->workspace_directory_fd = -1; r->store_directory_fd = -1;
     r->bounds = bounds; r->fixed = *config; r->fixed.root_options = NULL;
+    r->fixed.resolved_root = NULL; r->fixed.resolved_observer = NULL;
     r->fixed.children = bounds.children; r->fixed.ui_clients = bounds.clients;
     r->fixed.controller_reconnect_ms = config->controller_reconnect_ms == 0U ? 3000U : config->controller_reconnect_ms;
     r->fixed.client_receipt_ms = config->client_receipt_ms == 0U ? 30000U : config->client_receipt_ms;
@@ -1477,7 +1486,8 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
         if (rc != COG_OK) goto fail;
     }
     cli_executor_slot_t *root = &r->executors[0];
-    if (options->backend == COG_CLI_BACKEND_REAL && (config->runtime_config == NULL || config->workers != 0U)) {
+    if (options->backend == COG_CLI_BACKEND_REAL &&
+        (config->runtime_config == NULL || config->workers != 0U || config->resolved_root != NULL)) {
         if (config->net_config == NULL || config->net_config->observer != NULL ||
             config->net_config->observer_user != NULL || !config->net_config->host_runtime_initialized) {
             rc = COG_ERROR_INVALID_ARG; goto fail;
@@ -1515,7 +1525,8 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
     if (rc != COG_OK) goto fail;
     options = cog_cli_configuration_options(r->current_mirror);
     cog_cli_execution_admission_t admission = {.kind = COG_CLI_EXECUTION_ROOT,
-        .configuration = resolved, .configuration_generation = r->active_configuration, .observer = root->observer,
+        .configuration = resolved, .configuration_generation = r->active_configuration,
+        .observer = config->resolved_root != NULL ? config->resolved_observer : root->observer,
         .runtime_config = config->runtime_config, .runtime_owner=config->runtime_owner};
     resolved = NULL;
     const bool jobs = options->background_job_timeout_ms != 0U;
@@ -1871,8 +1882,30 @@ static cog_result_t host_local_admit(cog_cli_host_runtime_t *r, cli_executor_slo
                     child_bindings[i].policy=COG_PROMPT_TOOL_DENY;
         }
         child_config.tools.bindings=child_bindings;
-        rc=cog_cli_configuration_clone_new(&admission.configuration,parent->configuration,NULL);
-        if(rc!=COG_OK){free(child_bindings);return rc;}
+        if (owner->coordinated_root != NULL) {
+            rc = host_transport(r, slot);
+            admission.observer = slot->observer;
+        }
+        if (rc == COG_OK)
+            rc = cog_cli_configuration_clone_new(&admission.configuration, parent->configuration, slot->net);
+        if (rc == COG_OK && owner->coordinated_root != NULL) {
+            const cog_endpoint_t *endpoint = owner->config.provider.endpoint;
+            const cog_provider_limits_t *limits = endpoint->vtable == &cog_chat_completions_provider_vtable ?
+                &((const cog_chat_completions_config_t *)endpoint->implementation_config)->limits :
+                &((const cog_openrouter_config_t *)endpoint->implementation_config)->limits;
+            rc = cog_cli_configuration_bind(admission.configuration, &cog_openrouter_provider_vtable,
+                NULL, NULL, limits);
+            if (rc == COG_OK) {
+                slot->local_endpoint = *cog_cli_configuration_endpoint(admission.configuration);
+                slot->local_endpoint.name = endpoint->name;
+                child_config.provider.endpoint = &slot->local_endpoint;
+            }
+        }
+        if (rc != COG_OK) {
+            cog_cli_configuration_free(admission.configuration);
+            free(child_bindings);
+            return rc;
+        }
         cog_runtime_t *child_owner=NULL;
         rc=cli_runtime_new_admitted(&child_owner,&child_config,&admission);
         free(child_bindings);
@@ -1959,8 +1992,13 @@ static cog_result_t host_local_terminal(cog_cli_host_runtime_t *r, cli_executor_
     cli_group_record_t *group = host_slot_group(r, slot);
     if (group == NULL) return COG_ERROR_INVALID_STATE;
     if (length > group->result_payload_cap) {
-        status = COG_AGENT_STATUS_FAILED; outcome = COG_ERROR_LIMIT;
-        text = "result exceeds negotiated capture; inspect durable child session"; length = strlen(text);
+        if (r->instruction_owner != NULL && r->instruction_owner->coordinated_root != NULL) {
+            text = "Reply stored in the durable child session. Use read_child_result with this member's session ID.";
+        } else {
+            status = COG_AGENT_STATUS_FAILED; outcome = COG_ERROR_LIMIT;
+            text = "result exceeds negotiated capture; inspect durable child session";
+        }
+        length = strlen(text);
     }
     if (outcome == COG_ERROR_INDETERMINATE) slot->effects_uncertain = true;
     cog_result_t rc = host_local_update(r, slot, status, outcome, text, length);

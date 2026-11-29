@@ -11,7 +11,7 @@
  */
 cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     const cog_cli_saved_selection_t *selection, const char *agent, bool adopt_legacy,
-    cog_net_ctx_t *net, cog_cli_observer_t *observer, int signal_fd);
+    bool local_children, cog_net_ctx_t *net, cog_cli_observer_t *observer, int signal_fd);
 
 /** Attach terminal presentation and drive a locally owned runtime to drain. */
 cog_result_t cog_cli_terminal_drive(cog_runtime_t *runtime, bool interactive,
