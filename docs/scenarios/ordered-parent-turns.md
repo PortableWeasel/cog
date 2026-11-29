@@ -5,7 +5,7 @@ baseline uses queued user inputs, synchronous delegation and polled job status.
 
 ## First pass, follow the send
 
-The host opens a session with a working directory. The initial provider request
+The host opens a session with a working directory, provider connection and model. The initial provider request
 uses the selected context snapshot (host, workspace from root to scope, role,
 skill metadata, activated skills, selected resources, tool guidance), then the
 user's message. The provider owns a copy once send succeeds.
@@ -48,3 +48,22 @@ history through its selected node and its context. Selecting a point between two
 received messages creates a new path there; the original batch stays intact.
 Suspended old-branch events require resuming that branch. A child cannot supply
 a new destination branch, source identity or authorization in message content.
+
+
+## Change the provider or model during a stream
+
+Session A starts on connection X with model M. Session B uses its own selection.
+While A streams, the user selects model N on X, or selects connection Y and a
+compatible model. Accept the selection independently of UI receipts and display
+the requested selection alongside the active one. A’s current request and its
+response retain X/M. Any child already running retains its own selection.
+
+At the next request boundary, validate the candidate against the exact committed
+history, correlated tool results, instruction snapshot and effective tool set.
+Publish a successful change before dispatching the next ready batch. The first
+request on the new selection includes each ready event once in acceptance order.
+An incompatible candidate reports an actionable error and preserves the previous
+selection and the pending events. Record the nonsecret connection, model and
+generation used for each dispatch so inspecting old responses, resuming A and
+forking before the change recover the appropriate selection. B stays on its own
+provider and model throughout. Tracked in db42f91.
