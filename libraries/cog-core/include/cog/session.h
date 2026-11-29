@@ -416,7 +416,7 @@ typedef struct cog_session_snapshot {
     size_t tool_job_count;
     const char *working_directory; /**< Immutable, session-owned. NULL in V1–V4. */
     uint64_t turn_branch_id; /**< Selected inbox branch; zero for the original path. */
-    uint64_t turn_fork_node_id; /**< Selected ancestor until the first branch input commits. */
+    uint64_t turn_fork_node_id; /**< Selected ancestor until the first branch input commits. An idle context revision may be anchored here. */
     uint64_t turn_request_node_id; /**< Prepared or in-flight exact history prefix. */
     bool turn_request_started; /**< Network delivery is uncertain until a response commits. */
     const cog_turn_admission_t *turn_events;

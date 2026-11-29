@@ -365,7 +365,7 @@ static cog_result_t insert(cog_session_t *s, cog_session_node_t *parent,
     copy_message(&p, m, &n->message);
     n->payload = payload;
     n->data.node_id = s->next_node_id++;
-    n->data.context_binding_id = parent == s->active ? s->selected_context_binding_id :
+    n->data.context_binding_id = (parent == s->active || (parent && parent->data.node_id == s->turn_fork_node_id)) ? s->selected_context_binding_id :
         (parent == NULL ? 0U : parent->data.context_binding_id);
     if (associated != NULL) {
         const cog_session_node_t *assistant = find_node(s, associated->assistant_node_id);
@@ -464,11 +464,12 @@ cog_result_t cog_session_context_publish(cog_session_t *s, const cog_session_con
     if (s == NULL || b == NULL) return COG_ERROR_NULL_PTR;
     const cog_tool_job_record_t *job = pending_job(s);
     bool frozen_job = job && !(s->turn_event_count && job->state == COG_TOOL_JOB_ACCEPTED);
-    if (s->inspection_only || frozen_job || unresolved(s) || !path_complete(s, s->active, false)) return COG_ERROR_INVALID_STATE;
+    const cog_session_node_t *anchor = s->turn_fork_node_id ? find_node(s, s->turn_fork_node_id) : s->active;
+    if (s->inspection_only || frozen_job || unresolved(s) || !path_complete(s, anchor, false)) return COG_ERROR_INVALID_STATE;
     if (s->context_binding_high_water == UINT64_MAX) return COG_ERROR_LIMIT;
     if (b->binding_id == 0U || b->binding_id <= s->context_binding_high_water ||
         b->previous_binding_id != s->selected_context_binding_id ||
-        b->anchor_node_id != (s->active == NULL ? 0U : s->active->data.node_id)) return COG_ERROR_INVALID_ARG;
+        b->anchor_node_id != (anchor == NULL ? 0U : anchor->data.node_id)) return COG_ERROR_INVALID_ARG;
     cog_session_context_t context;
     if (cog_session_context_view(s, b->context_id, &context) != COG_OK) return COG_ERROR_NOT_FOUND;
     if (s->context_binding_count == s->max_context_bindings) return COG_ERROR_LIMIT;
@@ -683,6 +684,7 @@ cog_result_t cog_session_select_turn_fork(cog_session_t *s, cog_session_node_t *
         s->turn_request_started = false;
         s->turn_branch_id = high + 1U;
         s->turn_fork_node_id = parent->data.node_id;
+        s->selected_context_binding_id = parent->data.context_binding_id;
     }
     return rc;
 }
@@ -699,6 +701,7 @@ cog_result_t cog_session_resume_turn_branch(cog_session_t *s, cog_session_node_t
     if (rc == COG_OK) {
         s->turn_branch_id = branch;
         s->turn_fork_node_id = tip->data.node_id;
+        s->selected_context_binding_id = tip->data.context_binding_id;
         s->turn_request_node_id = 0;
         s->turn_request_started = false;
     }
@@ -1665,7 +1668,11 @@ cog_result_t cog_session_restore(cog_session_t **out, const cog_session_config_t
     s->turn_branch_id = snapshot->turn_branch_id;
     s->turn_fork_node_id = snapshot->turn_fork_node_id;
     if (s->turn_fork_node_id) {
-        for (cog_session_node_t *a = find_node(s, s->turn_fork_node_id); a; a = a->parent) a->shared = true;
+        cog_session_node_t *anchor = find_node(s, s->turn_fork_node_id);
+        if (!context_chain_at(s->context_bindings, s->context_binding_count, s->selected_context_binding_id,
+            anchor->data.context_binding_id, s->turn_fork_node_id))
+            s->selected_context_binding_id = anchor->data.context_binding_id;
+        for (cog_session_node_t *a = anchor; a; a = a->parent) a->shared = true;
         s->forked = true;
     }
     rc = restore_ledger(s, snapshot);
@@ -1790,8 +1797,11 @@ static cog_result_t snapshot_contexts(const cog_session_snapshot_t *s)
         }
     }
     const cog_node_data_t *active_node = snapshot_node(s, s->active_node_id);
-    if (!context_chain_at(s->context_bindings, s->context_binding_count, s->selected_context_binding_id,
-        active_node == NULL ? 0U : active_node->context_binding_id, s->active_node_id)) return COG_ERROR_PROTOCOL;
+    const cog_node_data_t *anchor = snapshot_node(s, s->turn_fork_node_id);
+    if (!(anchor && context_chain_at(s->context_bindings, s->context_binding_count,
+            s->selected_context_binding_id, anchor->context_binding_id, anchor->node_id)) &&
+        !context_chain_at(s->context_bindings, s->context_binding_count, s->selected_context_binding_id,
+            active_node == NULL ? 0U : active_node->context_binding_id, s->active_node_id)) return COG_ERROR_PROTOCOL;
     for (size_t i = 0U; i < s->ledger_count; ++i) {
         const cog_tool_ledger_record_t *l = &s->ledger[i];
         if (!final_state(l->state) || snapshot_results(s, l) != 1U) {

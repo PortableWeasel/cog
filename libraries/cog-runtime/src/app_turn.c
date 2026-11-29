@@ -641,7 +641,7 @@ cog_result_t cog_cli_service(void *arg, uint64_t now, uint64_t *deadline)
         if (app->tool_done || app->tool_preview_bytes > app->published_tool_bytes) return schedule(app, COG_EVENT_TOOL_RESULT);
     }
     if (!app->active && !app->event_queued && !app->shutdown) {
-        if (state == CLI_IDLE && (app->turn_prepared || app->ready_turn_events) && !app->continuation_required &&
+        if (state == CLI_IDLE && (app->turn_prepared || app->ready_turn_events) && !app->continuation_required && !app->fork_route_pending &&
             !app->recovery && app->runtime_owner && !app->runtime_owner->future_selection) {
             cog_event_t event = {.id = CLI_EVENT_INBOX, .kind = COG_EVENT_STATUS_UPDATE};
             rc = cog_core_enqueue(app->core, &event);

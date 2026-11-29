@@ -121,7 +121,7 @@ struct cog_cli_app {
     cli_input_t inputs[CLI_INPUTS];
     uint64_t input_order, turn_branch;
     size_t ready_turn_events;
-    bool turn_prepared, turn_uncertain;
+    bool turn_prepared, turn_uncertain, fork_route_pending;
     char line[4096];
     size_t line_length;
 };

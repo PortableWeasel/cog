@@ -81,7 +81,7 @@ cog_result_t cli_runtime_initial_preflight(cog_cli_app_t *app) {
     if(r->config.instruction_mode==COG_RUNTIME_INSTRUCTIONS_ADOPT_LEGACY)
       rc=cog_session_copy_history(app->session,NULL,app->history,CLI_NODES,&count);
     else {
-      const cog_session_node_t *leaf=cog_session_active(app->session);
+      const cog_session_node_t *leaf=app->fork_parent ? app->fork_parent : cog_session_active(app->session);
       /* Fresh input after an interrupted reply branches from this parent. */
       if(leaf!=NULL && app->continuation_required)leaf=cog_node_parent(leaf);
       for(const cog_session_node_t *node=leaf;node!=NULL;node=cog_node_parent(node))
@@ -147,7 +147,7 @@ static cog_result_t current_snapshot(cog_runtime_t *r) {
   if (rc != COG_OK)
     return rc;
   uint64_t selected_id = 0U;
-  const uint64_t binding = r->app->fork_parent
+  const uint64_t binding = r->app->fork_parent && !state.turn_fork_node_id
       ? cog_node_data(r->app->fork_parent)->context_binding_id : state.selected_context_binding_id;
   for (size_t i = 0U; i < state.context_binding_count; i++)
     if (state.context_bindings[i].binding_id == binding)
@@ -782,6 +782,7 @@ cog_result_t cog_runtime_submit(cog_runtime_t *r, const char *text,
       (r->future_provider!=NULL && !r->future_selection) || r->control_change!=NULL)
     return COG_ERROR_AGAIN;
   if(r->background_id!=0U && r->app->continuation_required && !queue)return COG_ERROR_AGAIN;
+  if (r->app->fork_route_pending && !r->future_selection) return COG_ERROR_UNSUPPORTED;
   if (r->config.session.max_turn_events) {
     if (r->app->ready_turn_events >= r->config.limits.max_queued_inputs &&
         !(r->app->continuation_required && !queue)) return COG_ERROR_OVERFLOW;
@@ -984,8 +985,16 @@ static cog_result_t select_branch(cog_runtime_t *r, uint64_t node_id, bool resum
     r->app->turn_prepared = r->app->turn_uncertain = false;
     r->app->continuation_required = false;
   }
-  if (rc == COG_OK && r->instructions != NULL)
+  if (rc == COG_OK && r->instructions != NULL) {
     rc = current_snapshot(r);
+    cog_instruction_manifest_t manifest;
+    if (rc == COG_OK) rc = cog_instruction_snapshot_view(r->instructions, &manifest);
+    if (rc == COG_OK) {
+      r->app->fork_route_pending = (manifest.provider_connection &&
+          strcmp(manifest.provider_connection, r->config.provider.endpoint->name)) ||
+          strcmp(manifest.model_id, r->config.provider.model_id);
+    }
+  }
   return rc;
 }
 cog_result_t cog_runtime_fork(cog_runtime_t *r, uint64_t node_id) {
@@ -1171,7 +1180,7 @@ static cog_result_t install_encoded(cog_runtime_t *r,
       COG_INSTRUCTION_CONTEXT_FORMAT, bytes, count};
   cog_session_context_binding_t binding = {
       state.context_binding_high_water + 1U, state.selected_context_binding_id,
-      state.active_node_id, context.context_id};
+      state.turn_fork_node_id ? state.turn_fork_node_id : state.active_node_id, context.context_id};
   rc = cog_session_context_add(r->app->session, &context);
   if (rc == COG_OK)
     rc = cog_session_context_publish(r->app->session, &binding);
@@ -1645,6 +1654,7 @@ static cog_result_t activate_provider(cog_runtime_t *r, bool continuation) {
   }
   cog_provider_t *old = r->app->provider;
   cog_cli_configuration_t *old_config = r->app->configuration;
+  r->app->fork_route_pending = false;
   r->app->provider = r->future_provider;
   r->future_provider = NULL;
   r->future_selection = false;
