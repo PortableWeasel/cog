@@ -1535,7 +1535,12 @@ static cog_result_t activate_provider(cog_runtime_t *r, bool continuation) {
   r->app->configuration_generation = r->future.endpoint->generation;
   cog_core_set_provider(r->app->core, r->app->provider);
   r->config.provider = r->future;
-  r->app->runtime_config.provider=r->future;
+  /* The options strings belong to the active configuration. Children inherit
+   * the runtime copy after the previous configuration has been released. */
+  r->config.store.base_dir = r->app->opts.store_dir;
+  r->config.provider.model_id = r->app->opts.model_id;
+  r->app->runtime_config.store.base_dir = r->config.store.base_dir;
+  r->app->runtime_config.provider = r->config.provider;
   if(r->host!=NULL) {
     r->host->active_configuration=r->future.endpoint->generation;
     r->host->executors[r->host->primary_slot].configuration_generation=r->future.endpoint->generation;
