@@ -264,3 +264,10 @@ Use `/job-status TOKEN` to read its committed state and
 termination. The same-session terminal can accept more prompts while the
 job runs. Single-prompt exit, interactive EOF, and `/quit` drain the
 owned job before releasing the session.
+
+Run `cog --recover ID --fenced` after fencing prior writers and helpers.
+`/jobs` lists the durable job records. Use
+`/job-reconcile TOKEN OUTCOME EVIDENCE` to record a verified `succeeded`,
+`failed`, or `cancelled` outcome. Use `acknowledged` to close an unknown
+outcome while retaining that uncertainty. Recovery preserves an existing
+launch receipt.
