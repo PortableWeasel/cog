@@ -11,6 +11,7 @@ add_library(cog-runtime STATIC
     src/app_tools.c
     src/app_turn.c
     src/child_context.c
+    src/child_result.c
     src/cli.c
     src/configuration.c
     src/control.c

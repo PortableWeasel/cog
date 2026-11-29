@@ -1,5 +1,20 @@
 # Scenario 03: Subagent spawn → execute → status → result → parent
 
+The standalone terminal variant starts a durable session with a committed
+profile and workspace. The parent proposes `delegate` and the terminal applies
+the normal tool policy before admission. The local coordinator starts a child
+with the selected model and reduced instructions, then returns its result to the
+parent under the original call ID. The child does not advertise `delegate`.
+After the parent replies, a one-shot terminal drains the coordinator and exits.
+If a child searches with a file path where a directory is required, instruction
+scope discovery returns a tool refusal before execution. The child can continue
+its turn and its siblings can still complete.
+For an oversized standalone child reply, the coordinator preserves its terminal
+outcome and returns a durable session reference. Resuming the parent exposes
+`read_child_result` under the existing delegation grant. The parent follows
+bounded page offsets and cannot read children named only by another session.
+See the `cli-chat-completions-history` acceptance fixture.
+
 O9 executable update: the canonical CTest now runs actual local/native REAL
 child work, durable parent results and cancellation. Historical registry-only
 assertions remain in `component-agent_lifecycle`. See the

@@ -61,6 +61,8 @@ typedef struct cog_cli_execution_admission {
     cog_store_owner_t expected, next; /**< STAGED only: exact CGH1 tuples. */
     cog_store_checkpoint_t checkpoint; /**< STAGED exact nonzero generation. */
     cog_cli_observer_t *observer; /**< Borrowed bridge through app_free/net_free. */
+    const cog_net_config_t *local_child_net; /**< Resolved root only. Optional
+       constructor template for local child transports without a UI socket. */
     cog_cli_instruction_capsule_t instructions; /**< Borrowed only during new;
        constructor validates/restores into owned snapshot before returning. Empty
        tuple means explicit instruction-free mode. Child snapshot already reflects

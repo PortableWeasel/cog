@@ -114,7 +114,85 @@ Dependencies: `cog-provider` and `cog-toolkit` link `cog::core`. `cog-core`
 depends on `cog-ipc`, `cog-obs`, and `cog-provider` (forward-declared types).
 Keep the dependency graph acyclic.
 
+## Build a fresh worktree
+
+From the primary checkout root, choose a short worktree name such as the ticket
+ID. The native CLI tests create Unix sockets below the build directory, so the
+absolute worktree path counts toward the socket path limit. Keep worktrees under
+`../cog-worktrees/` and keep builds, scratch files, and logs in `build/` or
+`build-<profile>/` inside that worktree. Both build patterns are gitignored.
+Avoid `/tmp`, which is RAM-backed on this machine, and agent state directories.
+Use the task's base branch or commit in place of `HEAD` if it differs from the
+current checkout.
+
+```bash
+name=abc1234  # Replace with your ticket ID.
+git worktree add -b "work/$name" "../cog-worktrees/$name" HEAD
+cd "../cog-worktrees/$name"
+mkdir -p build/tmp
+export TMPDIR="$PWD/build/tmp"
+git submodule update --init
+git submodule status
+```
+
+Run submodule initialization from the new worktree. A linked worktree starts
+with its own empty submodule directories even when the primary checkout has
+them populated. The normal Cog build needs the four top-level submodules.
+Recursive initialization also fetches OpenSSL's optional upstream test
+dependencies. In `git submodule status`, each line should begin with a space.
+A leading `-` means uninitialized, and `+` means the checkout differs from the
+pinned commit.
+
+If the primary checkout already has the requested pinned commits, use this
+Bash block from the new worktree in place of the two submodule commands above.
+This avoids downloading the same dependencies for each worktree.
+
+```bash
+(
+  set -e
+  cog_source=$(cd ../../cog && pwd -P)
+  for dependency in c-ares curl openssl yyjson; do
+    path="vendor/$dependency/upstream"
+    pin=$(git rev-parse "HEAD:$path")
+    if [[ -e "$path/.git" ]] && ! git -C "$path" cat-file -e "$pin^{commit}"; then
+      git -C "$path" fetch "$cog_source/$path" "$pin"
+    fi
+    git -c protocol.file.allow=always -c "submodule.$path.url=$cog_source/$path" \
+      submodule update --init -- "$path"
+  done
+  git submodule sync
+  git submodule status
+)
+```
+
+The default Linux build needs a C compiler, CMake, Python 3, Perl, make, Git,
+and patch. Use a fresh build directory so CMake resolves paths from this
+worktree. CMake caches and dependency builds contain checkout-specific paths.
+Configuration prepares pinned OpenSSL, c-ares, and curl under `build/vendor/`
+before compiling Cog. The first configure can take several minutes. See
+[vendored dependencies](vendor/README.md) for details.
+`COG_VENDOR_JOBS` controls parallelism in that configure step, separately from
+`cmake --build --parallel`.
+
+```bash
+unset LD_LIBRARY_PATH
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCOG_ENABLE_WERROR=ON
+cmake --build build --parallel 2
+./build/applications/cog-cli/cog-cli --backend mock --no-store --prompt hello
+```
+
+An inherited `LD_LIBRARY_PATH` with an empty entry, including a trailing colon,
+lets system CMake load OpenSSL from its current directory during the vendor
+build. If the log shows a `libcurl.so.4` symbol lookup error for `ENGINE_init`,
+clear `LD_LIBRARY_PATH` and rerun configure in the same build directory. For
+other dependency failures, start with `build/vendor/configure-error.log` and
+`build/vendor/build-error.log`. To check the vendored HTTPS transport and
+subagent launch without live credentials, run
+`ctest --test-dir build -R '^cli-headless-native$' --output-on-failure`.
+
 ## Build and test
+
+Initialize dependencies as shown above before configuring another build profile.
 
 ```bash
 cmake -S . -B build -DCOG_ENABLE_WERROR=ON
@@ -215,13 +293,4 @@ PoC code is reference material, not library code: port ideas into
   `build(...)`).
 - **Track work with `tix`.** Every design decision, gap fix, and implementation
   task gets a ticket. Tickets are the project memory.
-- **Worktrees live on disk, beside the project.** Create git worktrees in a
-  sibling folder of this checkout, `../cog-worktrees/<name>` (for example
-  `git worktree add ../cog-worktrees/<name> -b <branch>`). Never place them
-  under `/tmp` (tmpfs, counts against RAM) or inside the agent tool's own
-  state directory such as `~/.codex/worktrees`.
-- **Build directories live inside the project folder.** Use `build/` or
-  `build-<profile>/` (for example `build-asan`, `build-tsan`) at the checkout
-  root of whichever worktree you are in; both patterns are gitignored. Never
-  put build trees or build logs in `/tmp`: it is a RAM-backed tmpfs and
-  filling it has OOM-killed the agent session.
+- **For a new worktree**, follow [Build a fresh worktree](#build-a-fresh-worktree).

@@ -230,6 +230,7 @@ typedef struct cli_executor_slot {
     const cog_cli_configuration_t *selection; /**< Borrowed from the group's admission. */
     const char *selected_ca; /**< NULL selects system trust for a named profile. */
     cog_cli_configuration_t *pending_profile; /**< Owned until transfer/free. */
+    cog_endpoint_t local_endpoint; /**< Child adapter with the saved provider name. */
     cog_session_t *borrowed_session; /**< Exact local registry lease, never owned. */
     bool borrow_live, started, cancel_latched, effects_uncertain;
     bool first_admission_sent; /**< First profile/CANCEL send OK, NOT mere queue intent. */

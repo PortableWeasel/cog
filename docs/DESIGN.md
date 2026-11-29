@@ -519,6 +519,17 @@ configuration contains resolved values, no argv/environment precedence or FILE
 objects. Existing `cog::cli` interfaces remain compatibility adapters. A
 runtime-only installed consumer verifies operation with CLI building disabled.
 
+The standalone CLI can bind the original `delegate` descriptor for an eligible
+named profile. The runtime drives the local coordinator without opening a UI
+socket and retains the resolved root profile through child drain. The terminal
+still owns input, approval and output. Each local child gets a separate
+transport with the resolved profile and the existing reduced tool and
+instruction bindings.
+The standalone parent can read bounded pages of a durable child reply when a
+saved delegation receipt names that child on the active parent branch. The
+lookup inherits the parent's delegation policy, checks the child's durable
+parent ID, and opens the child in inspect mode.
+
 The implementation dependency plan is tracked by `tix show 7eb6cf9`; the
 [instruction contract inventory](../libraries/cog-instructions/contracts/CONTRACT.md)
 defines module obligations without duplicating progress in this docs folder.

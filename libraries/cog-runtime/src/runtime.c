@@ -61,14 +61,23 @@ install_context(cog_cli_app_t *app,
   }
   return rc;
 }
-static void restrict_prompt_tools(cog_runtime_t *r, cog_prompt_bundle_t *prompt) {
-  if (r->disabled_tool_count == 0U)
+static void restrict_prompt_tools(cog_runtime_t *r, cog_prompt_bundle_t *prompt,
+                                  bool for_model) {
+  const bool offer_child_result = for_model && r->coordinated_root != NULL;
+  if (r->disabled_tool_count == 0U && !offer_child_result)
     return;
   size_t count = 0U;
+  cog_prompt_tool_policy_t child_result_policy = COG_PROMPT_TOOL_DENY;
   for (size_t i = 0U; i < prompt->tool_count; i++) {
-    if (!cli_runtime_tool_disabled(r, prompt->tools[i].descriptor))
-      r->prompt_bindings[count++] = prompt->tools[i];
+    const cog_prompt_tool_binding_t binding = prompt->tools[i];
+    if (cli_runtime_tool_disabled(r, binding.descriptor)) continue;
+    r->prompt_bindings[count++] = binding;
+    if (binding.descriptor == &cog_runtime_delegation_tools.tools[0])
+      child_result_policy = binding.policy;
   }
+  if (offer_child_result && child_result_policy != COG_PROMPT_TOOL_DENY)
+    r->prompt_bindings[count++] = (cog_prompt_tool_binding_t){
+        &cli_runtime_child_result_tool, child_result_policy};
   prompt->tools = r->prompt_bindings;
   prompt->tool_count = count;
 }
@@ -114,7 +123,7 @@ cog_result_t cli_runtime_initial_preflight(cog_cli_app_t *app) {
       .messages=app->history,.message_count=count,.max_tokens=input.prompt.max_output_tokens,
       .configuration_generation=r->config.provider.endpoint->generation,.stream=true};
   cog_provider_request_t compiled=input.request;
-  if(rc==COG_OK)restrict_prompt_tools(r,&input.prompt);
+  if(rc==COG_OK)restrict_prompt_tools(r,&input.prompt,true);
   if(rc==COG_OK && r->compiler!=NULL)rc=cog_provider_prompt_compile(r->compiler,r->config.provider.endpoint->vtable,&input,&compiled);
   else if(rc==COG_OK && app->tools_json_len>2U){compiled.tools_json=app->tools_json;compiled.tools_json_len=app->tools_json_len;}
   if(rc==COG_OK)rc=cog_provider_preflight(app->provider,&compiled,missing!=0U ? COG_PROVIDER_PREFLIGHT_PENDING_TOOLS : COG_PROVIDER_PREFLIGHT_COMPLETE);
@@ -529,7 +538,17 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
     if (rc != COG_OK)
       goto fail;
   }
-  bool coordinated = installed != NULL || (override == NULL && config->workers != NULL);
+  bool local_root = override != NULL && override->local_child_net != NULL;
+  if (local_root && (override->kind != COG_CLI_EXECUTION_ROOT || supplied == NULL ||
+                     config->workers != NULL || r->offline || installed != NULL)) {
+    rc = COG_ERROR_INVALID_ARG;
+    goto fail;
+  }
+  bool coordinated = local_root || installed != NULL || (override == NULL && config->workers != NULL);
+  if (local_root) {
+    r->prompt_bindings = calloc(config->tools.binding_count + 1U, sizeof(*r->prompt_bindings));
+    if (r->prompt_bindings == NULL) { rc = COG_ERROR_NOMEM; goto fail; }
+  }
   for(size_t i=0U;override==NULL && i<config->tools.binding_count;i++)
     for(size_t j=0U;j<cog_runtime_delegation_tools.count;j++)
       if(config->tools.bindings[i].descriptor==&cog_runtime_delegation_tools.tools[j])
@@ -554,6 +573,12 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
       host = *installed;
       host.runtime_config = &r->config;
       host.runtime_owner = r;
+    } else if (local_root) {
+      r->coordinated_root = supplied;
+      supplied = NULL;
+      host.resolved_root = r->coordinated_root;
+      host.resolved_observer = override->observer;
+      host.net_config = override->local_child_net;
     }
     if(config->workers!=NULL) {
       r->workers=*config->workers;
@@ -711,7 +736,7 @@ cog_result_t cli_runtime_compile(cog_cli_app_t *app,
     rc = COG_OK;
   }
   if (rc == COG_OK) {
-    restrict_prompt_tools(r, &input.prompt);
+    restrict_prompt_tools(r, &input.prompt, true);
     rc = cog_provider_prompt_compile(
         r->compiler, r->config.provider.endpoint->vtable, &input, request);
   }
@@ -758,6 +783,9 @@ cog_result_t cog_runtime_step(cog_runtime_t *r, cog_runtime_step_t *step) {
   if(r->host!=NULL) {
     cog_cli_host_runtime_step_t h;
     rc=cog_cli_host_runtime_step(r->host,&h);
+    if (r->coordinated_root != NULL &&
+        r->host->executors[r->host->primary_slot].local_done && !r->shutdown)
+      (void)cog_runtime_shutdown(r);
     info.done=h.done;info.dispatched=h.dispatched;
     info.next_deadline_ms=h.next_deadline_ms;info.max_wait_ms=h.max_wait_ms;
   } else rc=cog_cli_execution_step(r->app,&info);
@@ -1115,6 +1143,7 @@ cog_result_t cog_runtime_close(cog_runtime_t **owner, cog_result_t primary) {
   if (primary == COG_OK)
     primary = future_cleanup;
   cog_cli_configuration_free(r->future_configuration);
+  cog_cli_configuration_free(r->coordinated_root);
   cog_provider_prompt_compiler_free(r->future_compiler);
   cog_runtime_instruction_change_free(&r->future_instructions);
   for (size_t i = 0U; i < CLI_CALLS; i++)
@@ -1302,7 +1331,7 @@ cog_runtime_instruction_prepare(cog_runtime_instruction_change_t **out,
         .configuration_generation = r->app->configuration_generation};
     if (rc == COG_OK) rc = cog_instruction_prompt_view(c->snapshot, &input.prompt);
     cog_provider_request_t compiled;
-    if (rc == COG_OK) restrict_prompt_tools(r, &input.prompt);
+    if (rc == COG_OK) restrict_prompt_tools(r, &input.prompt, true);
     if (rc == COG_OK) rc = cog_provider_prompt_compile(r->compiler,
         r->config.provider.endpoint->vtable, &input, &compiled);
     if (rc == COG_OK) rc = cog_provider_preflight(r->app->provider, &compiled,
@@ -1440,7 +1469,7 @@ static cog_result_t preflight_provider(cog_runtime_t *r, const cog_runtime_provi
             .tool_count = r->config.tools.binding_count};
       if(rc==COG_OK && input.request.max_tokens>input.prompt.max_output_tokens)
         input.request.max_tokens=input.prompt.max_output_tokens;
-      if (rc == COG_OK) restrict_prompt_tools(r, &input.prompt);
+      if (rc == COG_OK) restrict_prompt_tools(r, &input.prompt, true);
       if (rc == COG_OK)
         rc = cog_provider_prompt_compile(compiler, provider->endpoint->vtable,
                                          &input, &request);
@@ -1800,7 +1829,7 @@ cog_result_t cog_runtime_child_select(cog_runtime_t *r, uint64_t node_id,
   cog_prompt_bundle_t parent_prompt;
   rc=cog_instruction_prompt_view(r->instructions,&parent_prompt);
   if(rc!=COG_OK)return rc;
-  restrict_prompt_tools(r, &parent_prompt);
+  restrict_prompt_tools(r, &parent_prompt, false);
   bool enabled=false;
   for(size_t i=0U;i<parent_prompt.tool_count;i++)
     if(parent_prompt.tools[i].descriptor==&cog_runtime_delegation_tools.tools[0] &&

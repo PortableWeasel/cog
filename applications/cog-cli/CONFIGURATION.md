@@ -283,6 +283,28 @@ For direct OpenAI usage, `--endpoint openai.chat-completions --model ID`
 defaults to `https://api.openai.com/v1` and `env:OPENAI_API_KEY`. Custom
 bearer-authenticated endpoints can supply `--base-url` and `--credential-ref`.
 
+## Delegate from the standalone terminal
+
+```sh
+cog --profile openrouter-deepseek --workspace "$PWD" --interactive
+```
+
+A REAL standalone session started or resumed with `--profile`, a workspace,
+a durable store, and background jobs disabled can offer the model the
+`delegate` tool. The parent can request a local child with
+`{"tasks":[{"task":"Reply with a frank, one-line greeting."}]}`.
+The child uses the same provider and model, and returns its result to the parent.
+It cannot delegate again or use workspace tools that require approval in the
+parent. With the default `ask` policy, use `allow` or `deny` at the terminal's
+approval prompt. A saved agent or pinned context can further restrict the tools.
+
+When a child reply exceeds the inline limit, the standalone parent receives the
+child's session ID and can call `read_child_result`. The tool returns up to
+4 KiB at a time. To continue, pass the returned `next_offset` as a string until
+the tool reports `next_offset=end`. You can resume the parent and ask it to
+retrieve the reply in plain language. The tool can only read children named by
+saved delegation results in the active parent branch.
+
 ## Launch a saved agent
 
 ```sh

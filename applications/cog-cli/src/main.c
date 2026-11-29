@@ -236,7 +236,13 @@ int main(int argc, char **argv)
         rc = cog_cli_terminal_recover(candidate, signal_fd);
         goto done;
     }
-    if (pinned || effective->background_job_timeout_ms != 0U) {
+    bool local_children = !pinned_host && host_options.profile && real && effective->workspace_root &&
+        effective->store_mode == COG_CLI_STORE_DURABLE &&
+        effective->tool_policy != COG_CLI_TOOL_POLICY_DENY &&
+        (effective->session_action == COG_CLI_SESSION_NEW ||
+         effective->session_action == COG_CLI_SESSION_RESUME) &&
+        effective->background_job_timeout_ms == 0U;
+    if (pinned || local_children || effective->background_job_timeout_ms != 0U) {
         if (pinned_host && options.session_action != COG_CLI_SESSION_NEW && options.session_action != COG_CLI_SESSION_RESUME) {
             fputs("cog-cli: pinned headless sessions support new sessions and --resume\n", stderr);
             rc = COG_ERROR_UNSUPPORTED; goto done;
@@ -248,7 +254,8 @@ int main(int argc, char **argv)
             host_options.runtime.executable = "/proc/self/exe";
         }
         rc = cog_cli_terminal_run_saved(candidate, &selection, host_options.agent,
-            host_options.adopt_legacy, net, observer, signal_fd, pinned_host ? &host_options.runtime : NULL);
+            host_options.adopt_legacy, local_children, net, observer, signal_fd,
+            pinned_host ? &host_options.runtime : NULL);
         goto done;
     }
     cog_cli_configuration_free(candidate); candidate = NULL;

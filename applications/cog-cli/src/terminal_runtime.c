@@ -101,7 +101,7 @@ static cog_result_t drive_socket_runtime(cog_runtime_t *runtime, int signal_fd)
 
 cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     const cog_cli_saved_selection_t *saved, const char *agent, bool adopt_legacy,
-    cog_net_ctx_t *net, cog_cli_observer_t *observer, int signal_fd,
+    bool local_children, cog_net_ctx_t *net, cog_cli_observer_t *observer, int signal_fd,
     const cog_cli_host_runtime_config_t *host)
 {
     const cog_cli_options_t *options = cog_cli_configuration_options(startup);
@@ -191,6 +191,9 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
             config.scopes = scopes;
             config.scope_count = cog_workspace_tools.count;
         }
+        if (local_children)
+            bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){
+                &cog_runtime_delegation_tools.tools[0], policy};
         if (jobs) {
             bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_workspace_start_background_tool, policy};
             bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_runtime_background_status_tool, policy};
@@ -250,8 +253,13 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
         }
         config.instructions = snapshot;
     }
+    const cog_net_config_t child_net = {.host_runtime_initialized = true,
+        .dependency_memory = COG_NET_DEPENDENCY_MEMORY_DYNAMIC,
+        .max_request_bytes = context * 8U, .max_connections = 4U,
+        .ca_bundle = saved->profile.ca_bundle[0] ? saved->profile.ca_bundle : NULL};
     const cog_cli_execution_admission_t admission = {
-        .kind = COG_CLI_EXECUTION_ROOT, .configuration = configuration, .observer = observer};
+        .kind = COG_CLI_EXECUTION_ROOT, .configuration = configuration, .observer = observer,
+        .local_child_net = local_children ? &child_net : NULL};
     if (host) {
         rc = cli_runtime_new_coordinator(&runtime, &config, host);
         if (rc != COG_OK) fputs("cog-cli: could not open pinned headless session or initialize workers\n", stderr);
