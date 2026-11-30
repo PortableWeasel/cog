@@ -316,4 +316,6 @@ and the [CLI guide](../applications/cog-cli/CONFIGURATION.md).
 
 The [proposed settings tree](configuration/README.md) defines a candidate
 schema for shared models, per-provider offerings, profiles and Markdown
-agents with ordered model preferences. It is a design target for a later implementation review.
+agents with ordered model preferences. Each profile selects the system prompt
+and the ordered agent bodies to append. The schema is a design target for a
+later implementation review.

@@ -1,82 +1,91 @@
 <svg xmlns="http://www.w3.org/2000/svg" version="1.2" baseProfile="tiny"
-     width="1200" height="773" viewBox="0 0 1200 773">
-  <title>How Cog resolves an OpenAI configuration</title>
-  <desc>The default review profile selects the OpenAI connection. The selected reviewer agent ranks shared model IDs on that connection and supplies a Markdown instruction body. The matching provider offering inherits model fields and pins a snapshot. The request combines the profile prompt with the agent body and applies the profile budget.</desc>
-  <rect width="1200" height="773" fill="#f6f8f8"/>
+     width="1240" height="758" viewBox="0 0 1240 758">
+  <title>How a Cog profile builds a request</title>
+  <desc>The review profile selects the review system prompt and the reviewer and planner agents. Cog composes the prompt first, followed by the two Markdown bodies in profile order. The profile also selects an OpenAI connection, model and request budget. The resulting request uses the composed instructions and the resolved provider offering.</desc>
+  <rect width="1240" height="758" fill="#f6f8f8"/>
   <g font-family="DejaVu Sans, sans-serif" fill="#182f37">
-    <text x="40" y="58" font-weight="bold" font-size="34">How Cog resolves an OpenAI configuration</text>
-    <text x="41" y="93" font-size="19" fill="#435b62">The reviewer supplies the role and model preference. The review profile supplies the connection and request budget.</text>
-
-    <g id="selected-agent">
-      <rect x="40" y="134" width="340" height="132" rx="10" fill="#f5ebdc" stroke="#bea078"/>
-      <text x="61" y="171" font-size="23" font-weight="bold">Selected agent</text>
-      <text x="61" y="200" font-size="17" font-family="monospace">agents.reviewer</text>
-      <text x="61" y="223" font-size="17">Prefers mini. Role instructions</text>
-      <text x="61" y="246" font-size="17">come from agents/reviewer.md.</text>
-    </g>
-    <g id="provider">
-      <rect x="449" y="134" width="329" height="132" rx="10" fill="#e5f2ed" stroke="#79a494"/>
-      <text x="470" y="171" font-size="23" font-weight="bold">Provider</text>
-      <text x="470" y="200" font-size="17" font-family="monospace">providers.openai</text>
-      <text x="470" y="230" font-size="17">Protocol, base URL and</text>
-      <text x="470" y="252" font-size="17">credential reference.</text>
-    </g>
-    <g id="model">
-      <rect x="831" y="134" width="328" height="132" rx="10" fill="#e5f2ed" stroke="#79a494"/>
-      <text x="852" y="171" font-size="23" font-weight="bold">Shared model</text>
-      <text x="852" y="200" font-size="17" font-family="monospace">models.mini</text>
-      <text x="852" y="230" font-size="17">Service ID, token ceilings</text>
-      <text x="852" y="252" font-size="17">and tool-call capability.</text>
-    </g>
-
-    <g stroke="#516e76" stroke-width="2.5" fill="none">
-      <path d="M380 215 H413 V310 H515 V338 M40 226 H20 V618 H35 M614 266 V338 M995 266 V338"/>
-      <path d="M380 412 H484 M210 477 V553 M829 477 V553 M380 617 H484"/>
-    </g>
-    <g fill="#516e76">
-      <path d="M509 332 l6 10 6 -10 Z M30 612 l10 6 -10 6 Z M608 332 l6 10 6 -10 Z M989 332 l6 10 6 -10 Z"/>
-      <path d="M479 406 l10 6 -10 6 Z M204 547 l6 10 6 -10 Z M823 547 l6 10 6 -10 Z M479 611 l10 6 -10 6 Z"/>
-    </g>
-    <g fill="#38545d" font-size="16">
-      <text x="422" y="298">ranks models</text>
-      <text x="626" y="306">contains</text>
-      <text x="1007" y="306">supplies defaults</text>
-      <text x="433" y="390" text-anchor="middle">provider</text>
-      <text x="222" y="521">system prompt</text>
-      <text x="841" y="521">resolves to</text>
-      <text x="433" y="596" text-anchor="middle">adds text</text>
-    </g>
+    <text x="40" y="56" font-weight="bold" font-size="34">How a Cog profile builds a request</text>
+    <text x="41" y="91" font-size="19" fill="#435b62">The profile chooses the system prompt and the agent bodies that follow it.</text>
 
     <g id="profile">
-      <rect x="40" y="343" width="340" height="134" rx="10" fill="#e6eff8" stroke="#86a5c4"/>
-      <text x="61" y="380" font-size="23" font-weight="bold">Default profile</text>
-      <text x="61" y="410" font-family="monospace" font-size="17">profiles.review</text>
-      <text x="61" y="440" font-size="17">Sets openai as the provider and</text>
-      <text x="61" y="463" font-size="17">mini as the default model.</text>
+      <rect x="40" y="125" width="670" height="133" rx="10" fill="#e6eff8" stroke="#86a5c4"/>
+      <text x="61" y="159" font-size="23" font-weight="bold">Selected profile</text>
+      <text x="61" y="189" font-size="18" font-family="monospace">profiles.review</text>
+      <text x="61" y="220" font-size="17" font-family="monospace">system-prompt: "review"</text>
+      <text x="61" y="244" font-size="17" font-family="monospace">agents: ["reviewer", "planner"]</text>
+      <path d="M450 150 V232" stroke="#b3c6d8"/>
+      <text x="471" y="179" font-size="17">OpenAI connection</text>
+      <text x="471" y="204" font-size="17">Default model · mini</text>
+      <text x="471" y="229" font-size="17">Output budget · 4,096</text>
+    </g>
+    <g id="provider">
+      <rect x="779" y="125" width="202" height="133" rx="10" fill="#e5f2ed" stroke="#79a494"/>
+      <text x="795" y="159" font-size="21" font-weight="bold">Provider</text>
+      <text x="795" y="189" font-size="16" font-family="monospace">providers.openai</text>
+      <text x="795" y="219" font-size="16">Protocol, URL and</text>
+      <text x="795" y="241" font-size="16">credential reference.</text>
+    </g>
+    <g id="model">
+      <rect x="999" y="125" width="201" height="133" rx="10" fill="#e5f2ed" stroke="#79a494"/>
+      <text x="1015" y="159" font-size="21" font-weight="bold">Shared model</text>
+      <text x="1015" y="189" font-size="16" font-family="monospace">models.mini</text>
+      <text x="1015" y="219" font-size="16">Service ID, token</text>
+      <text x="1015" y="241" font-size="16">ceilings and tools.</text>
+    </g>
+
+    <g fill="none" stroke="#516e76" stroke-width="2.5">
+      <path d="M187 258 V325 M533 258 V325 M880 258 V325 M1099 258 V325"/>
+      <path d="M710 197 H744 V391 H773 M187 459 V527 M533 459 V527 M990 459 V527 M710 607 H773"/>
+    </g>
+    <g fill="#516e76">
+      <path d="M181 321 l6 10 6 -10 Z M527 321 l6 10 6 -10 Z M874 321 l6 10 6 -10 Z M1093 321 l6 10 6 -10 Z"/>
+      <path d="M769 385 l10 6 -10 6 Z M181 523 l6 10 6 -10 Z M527 523 l6 10 6 -10 Z M984 523 l6 10 6 -10 Z M769 601 l10 6 -10 6 Z"/>
+    </g>
+    <g fill="#38545d" font-size="16">
+      <text x="199" y="299">names</text>
+      <text x="545" y="299">includes, in order</text>
+      <text x="892" y="299">offers</text>
+      <text x="1110" y="299">defines</text>
+      <text x="199" y="500">prompt text</text>
+      <text x="545" y="500">Markdown bodies</text>
+      <text x="1002" y="500">resolved model</text>
+    </g>
+
+    <g id="prompt">
+      <rect x="40" y="332" width="294" height="127" rx="10" fill="#e6eff8" stroke="#86a5c4"/>
+      <text x="61" y="369" font-size="22" font-weight="bold">System prompt</text>
+      <text x="61" y="400" font-size="17" font-family="monospace">prompts.review</text>
+      <text x="61" y="434" font-size="17">Reads prompts/review.md.</text>
+    </g>
+    <g id="agents">
+      <rect x="357" y="332" width="353" height="127" rx="10" fill="#f5ebdc" stroke="#bea078"/>
+      <text x="378" y="369" font-size="22" font-weight="bold">Included agents</text>
+      <text x="378" y="400" font-size="17" font-family="monospace">agents.reviewer</text>
+      <text x="378" y="429" font-size="17" font-family="monospace">agents.planner</text>
     </g>
     <g id="offering">
-      <rect x="490" y="343" width="669" height="134" rx="10" fill="#e5f2ed" stroke="#79a494"/>
-      <text x="513" y="380" font-size="23" font-weight="bold">Model offered by this provider</text>
-      <text x="513" y="410" font-family="monospace" font-size="17">providers.openai.models.mini</text>
-      <text x="513" y="440" font-size="17">Overrides service-id to pin the OpenAI snapshot.</text>
-      <text x="513" y="463" font-size="17">Every omitted field inherits from models.mini.</text>
+      <rect x="779" y="332" width="421" height="127" rx="10" fill="#e5f2ed" stroke="#79a494"/>
+      <text x="799" y="369" font-size="22" font-weight="bold">Selected offering</text>
+      <text x="799" y="400" font-size="17" font-family="monospace">providers.openai.models.mini</text>
+      <text x="799" y="434" font-size="16">Pins a snapshot and inherits model ceilings.</text>
     </g>
-    <g id="prompt">
-      <rect x="40" y="558" width="340" height="122" rx="10" fill="#e6eff8" stroke="#86a5c4"/>
-      <text x="61" y="594" font-size="23" font-weight="bold">Request instructions</text>
-      <text x="61" y="623" font-family="monospace" font-size="17">prompts.review + reviewer.md</text>
-      <text x="61" y="654" font-size="17">System prompt and agent body.</text>
+
+    <g id="instructions">
+      <rect x="40" y="534" width="670" height="146" rx="10" fill="#eef1f5" stroke="#91a2b3"/>
+      <text x="61" y="572" font-size="22" font-weight="bold">Composed request instructions</text>
+      <text x="61" y="612" font-size="19">System prompt → Reviewer body → Planner body</text>
+      <text x="61" y="650" font-size="16">Only the Markdown body of each listed agent enters the request.</text>
     </g>
     <g id="request">
-      <rect x="490" y="558" width="669" height="122" rx="10" fill="#20484e"/>
+      <rect x="779" y="534" width="421" height="146" rx="10" fill="#20484e"/>
       <g fill="#ffffff">
-        <text x="513" y="594" font-size="23" font-weight="bold">Resolved Chat Completions request</text>
-        <text x="513" y="623" font-family="monospace" font-size="17">gpt-5.4-mini-2026-03-17</text>
-        <text x="513" y="654" font-size="17">4,096 requested tokens within a 128,000-token output ceiling.</text>
+        <text x="799" y="572" font-size="22" font-weight="bold">Chat Completions request</text>
+        <text x="799" y="612" font-size="17" font-family="monospace">gpt-5.4-mini-2026-03-17</text>
+        <text x="799" y="648" font-size="16">Up to 4,096 of 128,000 output tokens.</text>
       </g>
     </g>
-    <path d="M40 707 H1159" stroke="#b1c2c4"/>
-    <text x="40" y="744" font-size="17" font-weight="bold">Request budgets</text>
-    <text x="220" y="744" font-size="17">Use the first value set, in order of priority.   Launch override → profile → defaults → host default.</text>
+    <path d="M40 705 H1200" stroke="#b1c2c4"/>
+    <text x="40" y="737" font-size="16" font-weight="bold">Request budget priority</text>
+    <text x="275" y="737" font-size="16">Launch override → profile → defaults → host default</text>
   </g>
 </svg>

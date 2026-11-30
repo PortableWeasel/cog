@@ -25,7 +25,7 @@
   },
   "prompts": { "review": { "file": "openai/prompts/review.md" } },
   "profiles": {
-    "local-review": { "provider": "lab", "model": "coder", "system-prompt": "review" },
+    "local-review": { "provider": "lab", "model": "coder", "system-prompt": "review", "agents": ["reviewer"] },
     "remote-review": { "provider": "gateway", "model": "coder" }
   },
   "agents": {

@@ -30,7 +30,7 @@
       }
     },
     "profiles": {
-      "description": "Named selections of a provider and one model it serves.",
+      "description": "Named selections of a connection, a model and the instructions to compose.",
       "type": "object",
       "propertyNames": {
         "$ref": "#/$defs/id"
@@ -166,7 +166,7 @@
       ]
     },
     "profile": {
-      "description": "A reusable launch selection and optional request budgets.",
+      "description": "A reusable launch selection that chooses a system prompt, ordered agents and request budgets.",
       "type": "object",
       "properties": {
         "provider": {
@@ -179,7 +179,15 @@
         },
         "system-prompt": {
           "$ref": "#/$defs/id",
-          "description": "ID in the prompts collection."
+          "description": "ID in the prompts collection. Its text precedes the included agent bodies."
+        },
+        "agents": {
+          "description": "Agent IDs in injection order. Append each Markdown body after the system prompt. An omitted or empty list includes no agents.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
         },
         "limits": {
           "$ref": "#/$defs/limits",
@@ -222,7 +230,7 @@
           "pattern": "\\.md$"
         },
         "preferred-models": {
-          "description": "Local model IDs in preference order. Omit to use the profile model.",
+          "description": "Local model IDs in preference order. Omit when this agent has no preference.",
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,

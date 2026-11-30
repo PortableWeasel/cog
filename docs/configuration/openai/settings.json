@@ -30,6 +30,7 @@
       "provider": "openai",
       "model": "mini",
       "system-prompt": "review",
+      "agents": ["reviewer", "planner"],
       "limits": { "max-output-tokens": 4096 }
     }
   },

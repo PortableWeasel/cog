@@ -1,18 +1,18 @@
 # Proposed Cog settings tree
 
-**Decision for review.** Define a model once. Declare where it is available by placing its local ID under each provider that serves it. The same child holds any differences for that endpoint. A profile selects one available pair. Adding an endpoint, changing a model default, and selecting a different profile are independent edits.
+**Decision for review.** Define a model once. Declare where it is available by placing its local ID under each provider that serves it. The same child holds any differences for that endpoint. A profile selects one available pair, its system prompt and the agents to include. Adding an endpoint, changing a model default, and selecting a different profile are independent edits.
 
 The [schema](settings.schema.json) describes the logical, committed settings tree. The [example](settings.example.json) is a complete instance with two endpoints serving the same model. JSON Schema Draft 2020-12 supplies field descriptions, scalar types, enumerations, required children and reusable record definitions. An editor can use this vocabulary for help and completion. Dotted commands or a settings file can represent the same tree if they preserve its types, ordered lists and empty objects. [JSON Schema specification](https://json-schema.org/draft/2020-12)
 
 ## A complete OpenAI configuration
 
-![The reviewer agent supplies a model preference and instruction body. The review profile supplies the OpenAI connection, prompt and request budget.](configuration-layers.svg)
+![The review profile selects the review system prompt and two agents. Their Markdown bodies follow the prompt in profile order.](configuration-layers.svg)
 
-The sample includes the settings tree, a system prompt and two independently selectable agent files. Paths under `prompts` and `agents` resolve from the directory containing `settings.json`. [OpenAI settings](openai/settings.json) · [System prompt](openai/prompts/review.md) · [Reviewer agent](openai/agents/reviewer.md) · [Planner agent](openai/agents/planner.md)
+The sample includes the settings tree, a system prompt and two agent files referenced by the review profile. Paths under `prompts` and `agents` resolve from the directory containing `settings.json`. [OpenAI settings](openai/settings.json) · [System prompt](openai/prompts/review.md) · [Reviewer agent](openai/agents/reviewer.md) · [Planner agent](openai/agents/planner.md)
 
 The shared `mini` model uses the `gpt-5.4-mini` alias. The OpenAI offering overrides just the service ID to pin `gpt-5.4-mini-2026-03-17`. It inherits a 400,000-token context window, a 128,000-token output ceiling and parallel function calling. OpenAI also documents a 272,000-token input ceiling, which the proposed schema has no separate field for. [Model specifications](https://developers.openai.com/api/docs/models/gpt-5.4-mini.md) · [Function calling](https://developers.openai.com/api/docs/guides/function-calling#parallel-function-calling)
 
-The default profile, `review`, supplies the OpenAI connection and system prompt. The reviewer prefers `mini`. The planner prefers `standard` (OpenAI’s `gpt-5.4`), then `mini`. Both use the profile’s execution limits. [GPT-5.4 model specifications](https://developers.openai.com/api/docs/models/gpt-5.4.md)
+The default profile, `review`, selects the OpenAI connection, the `review` system prompt and the ordered agent list `["reviewer", "planner"]`. Its request starts with the system prompt, then the reviewer body, then the planner body. The reviewer prefers `mini`. The planner prefers `standard` (OpenAI’s `gpt-5.4`), then `mini`. Both use the profile’s execution limits. [GPT-5.4 model specifications](https://developers.openai.com/api/docs/models/gpt-5.4.md)
 
 The profile’s 4,096-token request budget overrides the sample’s 8,192-token default. The connection resolves `env:OPENAI_API_KEY` for bearer authentication and sends requests to `https://api.openai.com/v1/chat/completions`. The sample uses the system trust store. These files illustrate the proposed settings format. [Chat Completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
 
@@ -23,7 +23,7 @@ The profile’s 4,096-token request budget overrides the sample’s 8,192-token 
 | `models.<m>` | A model instance defines the usual service ID and known behavioural attributes of model `m`. |
 | `providers.<p>` | A provider instance describes how to connect to endpoint `p`. Its protocol selects the adapter. Distinct connections using the same protocol may have different addresses, credentials and catalogs. |
 | `providers.<p>.models.<m>` | Provider `p` offers model `m`. Its child accepts the same fields as a model definition. Each field is optional here. |
-| `profiles.<id>` | A profile selects a provider and a model on that provider. It can also select a named system prompt and set execution budgets. |
+| `profiles.<id>` | A profile selects a provider and a model on that provider. It can also name a system prompt, list the agent IDs to inject in order and set execution budgets. |
 | `prompts.<id>` | A prompt identifies a reusable instruction file. |
 | `agents.<id>` | Each key names one selectable agent. Its record describes the role, locates its Markdown file and can list preferred local model IDs. |
 | `defaults` | Shared launch choices and budgets. A default profile selects an entire provider/model pair. |
@@ -51,7 +51,9 @@ A missing token ceiling means unknown. A missing tool capability leaves tool cal
 
 ## Agent files and model selection
 
-An agent is a named role with one Markdown instruction file. Register one entry in `agents` for each role. A launch can select any one of them. The map key supplies the name, `description` describes the role, and `instructions` locates its file. Only the selected agent contributes a body to the profile’s system prompt. The optional `tools` list requests workspace tools subject to the host’s policy.
+An agent is a named role with one Markdown instruction file. Register one entry in `agents` for each role. The map key supplies the name, `description` describes the role, and `instructions` locates its file. The optional `tools` list requests workspace tools subject to the host’s policy.
+
+The active profile owns instruction composition. Read its optional `system-prompt` first, then append the Markdown body of each ID in `profiles.<id>.agents`, in array order. Each source contributes a separate instruction fragment. Both explicit and default profile selection follow this rule. Omitting `agents` or setting it to `[]` includes no agent bodies. A profile can also include agents without a base prompt. Catalog entries outside the profile list contribute nothing. An unknown agent ID fails reference validation at commit. An unreadable selected file fails preparation of the whole request.
 
 An agent file can travel with its own metadata. For example, the planner file begins with this YAML front matter and continues with ordinary Markdown.
 
@@ -74,12 +76,12 @@ Use an array even for one preference, such as `["mini"]`. Each ID must exist in 
 | --- | --- |
 | Explicit profile | Use its provider and model. An explicit model override must be offered by that provider. |
 | Default profile with an explicit model override | Use the named model on the default profile’s provider. An unavailable explicit choice is an error. |
-| Default profile with a selected agent | Walk the agent’s preferences in order. Use the first model offered by the profile’s provider. If none match, use the profile’s model. |
-| Default profile alone | Use its provider and model. |
+| Default profile with included agents | Visit agents in profile order and each agent’s preferred models in order. Use the first model offered by the profile’s provider. If none match, use the profile’s model. |
+| Default profile with no agents | Use its provider and model. |
 
 A launch needs an explicit or default profile to identify the endpoint. A preference cannot select a different connection or trigger a retry after a request failure. For example, both `gateway` and `lab` offer `coder` in the two-provider sample. The default profile selects `gateway`; explicitly selecting `local-review` selects `lab`. Each uses its own offering for the same local model ID.
 
-In the OpenAI sample, selecting `planner` uses `standard` on the default connection. Withdrawing just the `standard` offering selects `mini` on the next launch. Removing the shared `models.standard` definition while the planner still references it fails commit at `agents.planner.preferred-models`.
+In the OpenAI sample, the default review profile considers the reviewer first and selects `mini`. Reversing its agent list puts the planner’s instructions first after the system prompt and makes `standard` the first eligible preference. An explicit profile still includes both bodies in the configured order while retaining its explicitly selected provider/model pair. Removing the shared `models.standard` definition while the planner still references it fails commit at `agents.planner.preferred-models`.
 
 ## Execution budgets
 
@@ -88,7 +90,7 @@ A profile can cap time, retries, bytes or requested output. Resolve each budget 
 ## Validation boundary
 
 1. **Read the candidate.** Reject duplicate object keys during parsing, before a parser can discard one value. Validate native scalar types, allowed children, enums and the required fields using the schema. A quoted token count, an extra `model-id` inside an offering, and a misspelled attribute all fail here. The only required root field is `schema-version`.
-2. **Check relationships at commit.** Each offering key must exist in `models`. Each profile must name an existing provider and one of its offerings. Prompt and default-profile references must resolve. Each agent preference must name a shared model, including models currently offered by zero providers. Check each base model and each effective offered model. Where both token ceilings are known, the output ceiling must fit in the context window. Resolve the whole candidate so related records can be added, renamed or removed together.
+2. **Check relationships at commit.** Each offering key must exist in `models`. Each profile must name an existing provider and one of its offerings. System prompt, included agent and default-profile references must resolve. Each agent preference must name a shared model, including models currently offered by zero providers. Check each base model and each effective offered model. Where both token ceilings are known, the output ceiling must fit in the context window. Resolve the whole candidate so related records can be added, renamed or removed together.
 3. **Check endpoint and path semantics offline.** Parse an absolute base URL with a host, valid port if given, and no user information, query or fragment. The OpenRouter protocol requires HTTPS. Prompt and agent paths must stay relative to the settings directory. Resolve relative CA bundle paths against that directory, and relative workspace or store paths against the launch directory. File access, credential lookup and endpoint reachability belong to the consuming operation. A schema validator can treat URI format as an annotation, so commit must perform the URL checks itself.
 4. **Publish atomically.** A failed check identifies the offending dotted path and leaves the running generation usable. For example, withdrawing `providers.lab.models.coder` while keeping `local-review` fails at `profiles.local-review.model`. Retargeting that profile in the same candidate permits withdrawal. A successful commit supplies the next eligible launch or turn with a coherent revision. In-flight work retains its resolved configuration. [Configuration and reload](../DESIGN.md#configuration-and-reload)
 
