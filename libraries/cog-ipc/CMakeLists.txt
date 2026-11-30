@@ -14,7 +14,7 @@
 # links cog::ipc (for <cog/ipc.h> from event.h) while cog-ipc links only
 # the header-only cog::result.  The previous cog::core link produced a
 # static-library/export cycle (cog::core -> cog::ipc -> cog::core).
-add_library(cog-ipc STATIC
+add_library(cog-ipc
     src/ipc.c
     src/ipc_replay.c
 )

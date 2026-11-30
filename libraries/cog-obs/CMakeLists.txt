@@ -7,7 +7,7 @@
 # preserving the public include path, the C11 compile feature, the
 # cog::obs alias, and the strict-warning settings that downstream
 # consumers rely on.
-add_library(cog-obs STATIC
+add_library(cog-obs
     src/obs.c
     src/obs_types.c
 )

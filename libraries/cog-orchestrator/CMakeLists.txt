@@ -11,7 +11,7 @@
 # and the cog-core result codes / public headers (cog::core).  cog::core
 # already propagates cog::ipc and cog::obs, so linking both is safe and
 # keeps the dependency graph acyclic (cog-orchestrator is a leaf).
-add_library(cog-orchestrator STATIC
+add_library(cog-orchestrator
     src/orchestrator.c
     src/orchestrator_wire.c
 )

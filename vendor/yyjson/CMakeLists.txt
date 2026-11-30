@@ -11,6 +11,7 @@ function(cog_vendor_yyjson target component)
     endif()
     set(_yyjson_root "${PROJECT_SOURCE_DIR}/vendor/yyjson")
     add_library(${target} OBJECT "${_yyjson_root}/upstream/src/yyjson.c")
+    set_target_properties(${target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_compile_features(${target} PRIVATE c_std_11)
     target_compile_options(${target} PRIVATE
         -include "${_yyjson_root}/${component}_prefix.h")

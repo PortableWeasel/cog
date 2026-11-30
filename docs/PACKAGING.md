@@ -2,7 +2,7 @@
 
 The supported binary profile is Linux on the build architecture with the
 vendored shared curl, c-ares and OpenSSL dependencies. The archive includes
-Cog CLI, public headers, static libraries, CMake exports, shared dependencies
+Cog CLI, public headers, Cog libraries, CMake exports, shared dependencies
 and their installed license notices. Runtime shared libraries use relative
 search paths. System libc and a host CA certificate store remain required.
 Binary portability is limited by the build host libc/architecture; build on
@@ -17,6 +17,13 @@ ctest --test-dir build-dist --output-on-failure --parallel 4
 cpack --config build-dist/CPackConfig.cmake -B build-dist/packages
 cpack --config build-dist/CPackSourceConfig.cmake -B build-dist/packages
 ```
+
+Cog libraries are static by default. To build a shared-library archive, add
+`-DBUILD_SHARED_LIBS=ON` when configuring a separate build directory. Its
+archive name ends in `-shared`. The shared build requires its `lib` directory
+at runtime; the installed Cog libraries use an `$ORIGIN` relative search path.
+Static-linker wrapping tests do not necessarily intercept calls inside shared
+libraries, so the shared build needs its own runtime and consumer verification.
 
 TGZ is the default; override with `cpack -G ZIP` or `-DCPACK_GENERATOR=...`
 at configure time. SHA256 sidecars accompany archives. Binary archive names

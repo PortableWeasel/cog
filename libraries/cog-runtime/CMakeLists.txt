@@ -1,5 +1,5 @@
 include(GNUInstallDirs)
-add_library(cog-runtime STATIC
+add_library(cog-runtime
  src/instruction_transfer.c
  src/resource_exchange.c
  src/resource_owner.c

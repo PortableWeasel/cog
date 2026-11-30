@@ -11,7 +11,7 @@
 # handler.h remains header-only: it declares the handler result type and
 # the cog_handler_fn signature but owns no implementation unit, so there is
 # deliberately no handler.c.
-add_library(cog-core STATIC
+add_library(cog-core
     src/message.c
     src/turn_event.c
     src/session.c

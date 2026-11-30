@@ -2,7 +2,7 @@
 # cog-config — hierarchical configuration tree with commit/rollback
 # -----------------------------------------------------------------------
 
-add_library(cog-config STATIC src/config.c src/settings.c)
+add_library(cog-config src/config.c src/settings.c)
 add_library(cog::config ALIAS cog-config)
 set_target_properties(cog-config PROPERTIES EXPORT_NAME config)
 

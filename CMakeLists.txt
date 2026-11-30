@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 project(cog
-    VERSION 0.1.2
+    VERSION 0.1.3
     DESCRIPTION "Cog — an LLM harness and agent framework for structured coding workflows"
     LANGUAGES C)
 
@@ -16,6 +16,7 @@ endif()
 # -----------------------------------------------------------------------
 # Options
 # -----------------------------------------------------------------------
+option(BUILD_SHARED_LIBS "Build Cog libraries as shared libraries" OFF)
 option(COG_USE_VENDORED_LIBS "Build pinned curl, c-ares and OpenSSL dependencies" ON)
 option(COG_BUILD_CLI "Build the CLI application" ON)
 option(COG_ENABLE_ASAN "Enable AddressSanitizer + UBSan" OFF)
@@ -84,6 +85,19 @@ add_subdirectory(pocs)
 if(BUILD_TESTING)
     add_subdirectory(cmake/tests)
     cog_configure_test_assertions()
+endif()
+
+# Shared Cog libraries reside together in the package and must find one
+# another after the prefix is relocated. Honor an explicit caller RPATH policy.
+if(BUILD_SHARED_LIBS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+   NOT DEFINED CMAKE_INSTALL_RPATH AND NOT CMAKE_SKIP_INSTALL_RPATH AND
+   NOT CMAKE_SKIP_RPATH AND NOT CMAKE_INSTALL_RPATH_USE_LINK_PATH)
+    foreach(_cog_lib core ipc obs config net provider toolkit orchestrator instructions runtime)
+        set_target_properties(cog-${_cog_lib} PROPERTIES INSTALL_RPATH "$ORIGIN")
+    endforeach()
+    if(COG_BUILD_CLI)
+        set_target_properties(cog-cli-lib cog-cli-config PROPERTIES INSTALL_RPATH "$ORIGIN")
+    endif()
 endif()
 
 # -----------------------------------------------------------------------

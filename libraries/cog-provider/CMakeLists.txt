@@ -8,7 +8,7 @@
 # include path, the C11 compile feature, the cog::provider alias, and the
 # strict-warning settings that downstream INTERFACE consumers rely on.
 cog_vendor_yyjson(cog-provider-yyjson provider)
-add_library(cog-provider STATIC
+add_library(cog-provider
     src/provider.c
     src/model_catalog.c
     src/endpoint.c

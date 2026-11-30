@@ -1,6 +1,6 @@
 # Independent instruction reader/catalog/composer; only neutral core contracts.
 include(GNUInstallDirs)
-add_library(cog-instructions STATIC
+add_library(cog-instructions
     src/util.c src/metadata.c src/catalog.c src/snapshot.c src/restore.c
     src/source.c src/workspace.c src/codec.c)
 add_library(cog::instructions ALIAS cog-instructions)

@@ -3,7 +3,7 @@ include("${PROJECT_SOURCE_DIR}/cmake/cog_curl.cmake")
 find_package(CURL MODULE REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
-add_library(cog-net STATIC src/net.c)
+add_library(cog-net src/net.c)
 add_library(cog::net ALIAS cog-net)
 set_target_properties(cog-net PROPERTIES EXPORT_NAME net)
 target_include_directories(cog-net PUBLIC

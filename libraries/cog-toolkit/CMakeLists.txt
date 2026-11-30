@@ -7,7 +7,7 @@
 # Upstream sources remain unmodified and separate from Cog warning policy.
 cog_vendor_yyjson(cog-toolkit-yyjson toolkit)
 
-add_library(cog-toolkit STATIC
+add_library(cog-toolkit
     src/toolkit_call.c
     src/toolkit_exec.c
     src/toolkit_result.c

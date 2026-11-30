@@ -34,3 +34,13 @@ if(BUILD_TESTING AND NOT COG_BUILD_CLI)
     set_tests_properties(integration-installed-runtime-only PROPERTIES
         TIMEOUT 60 LABELS "installed;embedding;runtime" RUN_SERIAL TRUE)
 endif()
+
+if(BUILD_TESTING AND BUILD_SHARED_LIBS AND COG_BUILD_CLI AND
+   COG_USE_VENDORED_LIBS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    add_test(NAME integration-installed-shared
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_shared.py
+            ${PROJECT_BINARY_DIR})
+    set_tests_properties(integration-installed-shared PROPERTIES
+        TIMEOUT 60 LABELS "installed;embedding")
+endif()
