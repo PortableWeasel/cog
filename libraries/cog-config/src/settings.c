@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-#include <cog/settings.h>
+#include "settings_v1.h"
 #include <errno.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -11,30 +11,18 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-enum { KEY_CAP = 512, VALUE_CAP = COG_SETTINGS_VALUE_CAPACITY, CHILD_CAP = 512 };
 struct cog_settings {
     int dir, lock;
     char draft[96], invalid_field[KEY_CAP];
     cog_config_tree_t *tree;
     cog_config_txn_t *running, *base, *candidate;
     uint64_t revision, base_revision;
-    bool staged, failed;
+    bool staged, failed, json;
 };
 
 /* A '*' denotes a named instance. Required siblings and reference targets
  * share the same table used by the editor and schema enumeration. */
 struct field { const char *pattern; bool required; const char *reference; };
-/* The editor and resolver share the spelling, storage type and admissible
- * range. Byte ceilings reserve space for runtime framing and scratch. */
-#define EXECUTION_LIMITS(X) \
-    X("max-output-tokens", max_output_tokens, false, false, UINT32_MAX) \
-    X("max-tool-rounds", max_tool_rounds, false, false, UINT32_MAX) \
-    X("max-turn-ms", max_turn_ms, false, false, UINT32_MAX) \
-    X("max-tool-ms", max_tool_ms, false, false, UINT32_MAX) \
-    X("max-tool-output-bytes", max_tool_output_bytes, true, false, SIZE_MAX - 512U) \
-    X("max-context-bytes", max_context_bytes, true, false, (SIZE_MAX - 65536U) / 32U) \
-    X("max-retries", max_retries, false, true, UINT32_MAX) \
-    X("max-retry-elapsed-ms", max_retry_elapsed_ms, false, false, UINT32_MAX)
 #define LIMIT_FIELDS(name, member, bytes, zero, ceiling) \
     {"providers.*.limits." name, false, NULL}, \
     {"providers.*.models.*.limits." name, false, NULL}, \
@@ -107,15 +95,24 @@ static cog_result_t join(char *buf, const char *parent, const char *key)
 
 static cog_result_t walk(cog_config_txn_t *txn, const char *path, cog_settings_visit_fn visit, void *user)
 {
-    if (*path) {
-        const char *value;
-        cog_result_t rc = cog_config_get(txn, path, &value);
-        if (rc == COG_OK) return visit(user, path, value);
-        if (rc != COG_ERROR_NOT_FOUND) return rc;
-    }
     const char *keys[CHILD_CAP];
     size_t count = 0;
     cog_result_t rc = cog_config_list(txn, path, keys, CHILD_CAP, &count);
+    if (rc != COG_OK) return rc;
+    if (*path) {
+        const char *value;
+        rc = cog_config_get(txn, path, &value);
+        if (rc == COG_OK) {
+            const struct settings_field *field = cog_settings_v1_field(path);
+            if (!count || (field && !strcmp(field->pattern, "providers.*.models.*"))) {
+                rc = visit(user, path, value);
+                if (rc != COG_OK) return rc;
+            }
+        } else if (rc != COG_ERROR_NOT_FOUND) {
+            return rc;
+        }
+        rc = COG_OK;
+    }
     for (size_t i = 0; rc == COG_OK && i < count; ++i) {
         char next[KEY_CAP];
         rc = join(next, path, keys[i]);
@@ -130,6 +127,11 @@ static cog_result_t copy_leaf(void *target, const char *p, const char *v)
 static cog_result_t write_leaf(void *file, const char *p, const char *v)
 {
     return fprintf(file, "%s = %s\n", p, v) < 0 ? COG_ERROR_IO : COG_OK;
+}
+
+static cog_result_t write_typed_leaf(void *file, const char *p, const char *v)
+{
+    return cog_settings_v1_quote(file, p, v);
 }
 
 /* Read a bounded record without accepting embedded NUL or partial lines. */
@@ -152,7 +154,7 @@ static cog_result_t read_file(cog_settings_t *s, const char *name, bool draft)
     if (fd < 0) return errno == ENOENT ? COG_ERROR_NOT_FOUND : COG_ERROR_IO;
     FILE *file = fdopen(fd, "r");
     if (!file) { close(fd); return COG_ERROR_IO; }
-    char line[KEY_CAP + VALUE_CAP + 8];
+    char line[KEY_CAP + 6U * VALUE_CAP + 8U];
     bool end = false, divider = false;
     uint64_t rev = 0;
     cog_result_t rc = read_line(file, line, sizeof(line), &end);
@@ -176,13 +178,22 @@ static cog_result_t read_file(cog_settings_t *s, const char *name, bool draft)
             txn = s->candidate;
             continue;
         }
-        char *sep = strstr(line, " = ");
+        char *sep = strchr(line, ' ');
         if (!sep) { rc = COG_ERROR_INVALID_ARG; break; }
+        bool typed = draft && !strncmp(sep, " := ", 4);
+        if (!typed && strncmp(sep, " = ", 3)) { rc = COG_ERROR_INVALID_ARG; break; }
         *sep = '\0';
-        const char *old;
-        if (!lookup(line) || !scalar_ok(sep + 3) || cog_config_get(txn, line, &old) == COG_OK)
+        const char *old, *value = sep + 3;
+        char decoded[VALUE_CAP];
+        if (typed) {
+            rc = cog_settings_v1_unquote(sep + 4, decoded);
+            if (rc != COG_OK) break;
+            value = decoded;
+        }
+        bool known = typed ? cog_settings_v1_field(line) || lookup(line) : lookup(line) != NULL;
+        if (!known || (!typed && !scalar_ok(value)) || cog_config_get(txn, line, &old) == COG_OK)
             rc = COG_ERROR_INVALID_ARG;
-        else rc = cog_config_set(txn, line, sep + 3);
+        else rc = cog_config_set(txn, line, value);
     }
     if (fclose(file) && rc == COG_OK) rc = COG_ERROR_IO;
     if (draft && !divider && rc == COG_OK) rc = COG_ERROR_INVALID_ARG;
@@ -203,17 +214,31 @@ static cog_result_t persist(cog_settings_t *s, bool draft,
     if (fd < 0) return COG_ERROR_IO;
     FILE *file = fdopen(fd, "w");
     if (!file) { close(fd); return COG_ERROR_IO; }
-    uint64_t revision = draft ? s->base_revision : s->revision + 1U;
-    cog_result_t rc = fprintf(file, "# revision %" PRIu64 "\n", revision) < 0 ? COG_ERROR_IO : COG_OK;
-    if (draft && rc == COG_OK) rc = walk(s->base, "", write_leaf, file);
-    if (draft && rc == COG_OK && fputs("# candidate\n", file) == EOF) rc = COG_ERROR_IO;
-    if (rc == COG_OK) rc = walk(candidate, "", write_leaf, file);
+    bool json = s->json || cog_settings_v1_tree(candidate);
+    cog_result_t rc;
+    if (!draft && json) {
+        rc = cog_settings_v1_write(file, candidate);
+    } else {
+        uint64_t revision = draft ? s->base_revision : s->revision + 1U;
+        cog_settings_visit_fn writer = json ? write_typed_leaf : write_leaf;
+        rc = fprintf(file, "# revision %" PRIu64 "\n", revision) < 0 ? COG_ERROR_IO : COG_OK;
+        if (draft && rc == COG_OK) rc = walk(s->base, "", writer, file);
+        if (draft && rc == COG_OK && fputs("# candidate\n", file) == EOF) rc = COG_ERROR_IO;
+        if (rc == COG_OK) rc = walk(candidate, "", writer, file);
+    }
     if (rc == COG_OK && (fflush(file) || fsync(fd))) rc = COG_ERROR_IO;
     if (fclose(file) && rc == COG_OK) rc = COG_ERROR_IO;
-    if (rc == COG_OK && renameat(s->dir, tmp, s->dir, draft ? s->draft : "settings.conf"))
+    if (rc == COG_OK && renameat(s->dir, tmp, s->dir, draft ? s->draft : json ? "settings.json" : "settings.conf"))
         rc = COG_ERROR_IO;
     if (rc == COG_OK && fsync(s->dir)) rc = COG_ERROR_INDETERMINATE;
     if (rc != COG_OK) (void)unlinkat(s->dir, tmp, 0);
+    return rc;
+}
+static cog_result_t read_committed(cog_settings_t *s)
+{
+    cog_result_t rc = cog_settings_v1_load(s->dir, s->running, s->invalid_field);
+    if (rc == COG_ERROR_NOT_FOUND) return read_file(s, "settings.conf", false);
+    if (rc == COG_OK) s->json = true;
     return rc;
 }
 void cog_settings_close(cog_settings_t *s)
@@ -243,7 +268,7 @@ cog_result_t cog_settings_open(cog_settings_t **out, const char *directory, cons
     if (rc == COG_OK) rc = cog_config_begin(s->tree, &s->base);
     if (rc == COG_OK) rc = cog_config_begin(s->tree, &s->candidate);
     if (rc == COG_OK) {
-        rc = read_file(s, "settings.conf", false);
+        rc = read_committed(s);
         if (rc == COG_ERROR_NOT_FOUND) rc = COG_OK;
     }
     if (rc == COG_OK) {
@@ -268,10 +293,8 @@ static cog_result_t stage(cog_settings_t *s, cog_result_t rc)
 }
 cog_result_t cog_settings_set(cog_settings_t *s, const char *path, const char *value)
 {
-    if (!s || !path || !value) return COG_ERROR_NULL_PTR;
-    if (s->failed) return COG_ERROR_INVALID_STATE;
-    if (!lookup(path) || !scalar_ok(value)) return COG_ERROR_INVALID_ARG;
-    return stage(s, cog_config_set(s->candidate, path, value));
+    const cog_settings_assignment_t assignment = {path, value};
+    return cog_settings_set_many(s, &assignment, 1);
 }
 static void remember_field(cog_settings_t *s, const char *path)
 {
@@ -288,6 +311,9 @@ cog_result_t cog_settings_set_many(cog_settings_t *s,
         remember_field(s, NULL);
         return count ? COG_ERROR_NULL_PTR : COG_OK;
     }
+    bool typed = s->json || cog_settings_v1_tree(s->candidate);
+    for (size_t i = 0; i < count; ++i)
+        if (assignments[i].path && !strcmp(assignments[i].path, "schema-version")) typed = true;
     for (size_t i = 0; i < count; ++i) {
         const char *path = assignments[i].path;
         const char *value = assignments[i].value;
@@ -295,7 +321,7 @@ cog_result_t cog_settings_set_many(cog_settings_t *s,
             remember_field(s, path);
             return COG_ERROR_NULL_PTR;
         }
-        if (!lookup(path) || !scalar_ok(value)) {
+        if (typed ? !cog_settings_v1_field(path) : !lookup(path) || !scalar_ok(value)) {
             remember_field(s, path);
             return COG_ERROR_INVALID_ARG;
         }
@@ -307,7 +333,10 @@ cog_result_t cog_settings_set_many(cog_settings_t *s,
     cog_result_t rc = cog_config_begin(s->tree, &staged);
     if (rc == COG_OK) rc = walk(s->candidate, "", copy_leaf, staged);
     for (size_t i = 0; i < count && rc == COG_OK; ++i) {
-        rc = cog_config_set(staged, assignments[i].path, assignments[i].value);
+        if (typed)
+            rc = cog_settings_v1_stage_value(staged, assignments[i].path, assignments[i].value);
+        else
+            rc = cog_config_set(staged, assignments[i].path, assignments[i].value);
         if (rc != COG_OK) offending = assignments[i].path;
     }
     if (rc == COG_OK) rc = persist(s, true, staged);
@@ -387,6 +416,8 @@ cog_result_t cog_settings_list(cog_settings_t *s, const char *path, cog_settings
 {
     if (!s || !path || !visit) return COG_ERROR_NULL_PTR;
     if (s->failed) return COG_ERROR_INVALID_STATE;
+    if (s->json || cog_settings_v1_tree(s->candidate))
+        return cog_settings_v1_list(s->candidate, path, visit, user);
     const struct field *field = lookup(path);
     const char *target = field ? field->reference : NULL;
     char collection[KEY_CAP];
@@ -589,7 +620,7 @@ cog_result_t cog_settings_load_committed(const char *directory, cog_config_tree_
     if (snapshot.dir < 0) return errno == ENOENT ? COG_ERROR_NOT_FOUND : COG_ERROR_IO;
     cog_result_t rc = cog_config_tree_new(&snapshot.tree);
     if (rc == COG_OK) rc = cog_config_begin(snapshot.tree, &snapshot.running);
-    if (rc == COG_OK) rc = read_file(&snapshot, "settings.conf", false);
+    if (rc == COG_OK) rc = read_committed(&snapshot);
     if (rc == COG_OK) rc = cog_config_commit(snapshot.running);
     close(snapshot.dir);
     if (rc == COG_OK) *out = snapshot.tree;
@@ -633,15 +664,9 @@ static const struct limit_field limits[] = {
 static cog_result_t parse_limit(const struct limit_field *field, const char *value,
     cog_settings_limits_t *out)
 {
-    uintmax_t number = 0;
-    if (!*value) return COG_ERROR_INVALID_ARG;
-    for (; *value; ++value) {
-        if (*value < '0' || *value > '9') return COG_ERROR_INVALID_ARG;
-        unsigned digit = (unsigned)(*value - '0');
-        if (number > (field->ceiling - digit) / 10U) return COG_ERROR_LIMIT;
-        number = number * 10U + digit;
-    }
-    if (!number && !field->zero) return COG_ERROR_LIMIT;
+    uintmax_t number;
+    cog_result_t rc = cog_settings_v1_number(value, field->zero ? 0U : 1U, field->ceiling, &number);
+    if (rc != COG_OK) return rc;
     if (out) {
         unsigned char *dest = (unsigned char *)out + field->offset;
         if (field->bytes) {
@@ -706,21 +731,161 @@ static cog_result_t resolve_profile_model(cog_config_txn_t *txn, const char *pro
 static cog_result_t resolve_connection(cog_config_txn_t *txn, const char *provider,
     cog_settings_profile_t *profile)
 {
-    const char *api, *contract, *revision, *url;
-    cog_result_t rc = record_value(txn, "providers", provider, "api", &api);
-    if (rc == COG_OK) rc = record_value(txn, "apis", api, "contract", &contract);
-    if (rc == COG_OK) rc = record_value(txn, "apis", api, "revision", &revision);
+    const char *api = NULL, *contract, *revision, *url;
+    cog_result_t rc;
+    if (cog_settings_v1_tree(txn)) {
+        rc = record_value(txn, "providers", provider, "protocol", &contract);
+        profile->schema_version = 1;
+    } else {
+        rc = record_value(txn, "providers", provider, "api", &api);
+        if (rc == COG_OK) rc = record_value(txn, "apis", api, "contract", &contract);
+        if (rc == COG_OK) rc = record_value(txn, "apis", api, "revision", &revision);
+        if (rc == COG_OK && strcmp(revision, "1")) rc = COG_ERROR_UNSUPPORTED;
+    }
     if (rc != COG_OK) return rc;
-    if (!policy_for(contract) || strcmp(revision, "1")) return COG_ERROR_UNSUPPORTED;
+    if (!policy_for(contract)) return COG_ERROR_UNSUPPORTED;
     rc = record_value(txn, "providers", provider, "base-url", &url);
     if (rc != COG_OK) return rc;
     if (!cog_settings_contract_url_valid(contract, url)) return COG_ERROR_INVALID_ARG;
     memcpy(profile->provider_name, provider, strlen(provider) + 1U);
-    memcpy(profile->api_name, api, strlen(api) + 1U);
+    if (api) memcpy(profile->api_name, api, strlen(api) + 1U);
     memcpy(profile->contract, contract, strlen(contract) + 1U);
     memcpy(profile->base_url, url, strlen(url) + 1U);
     rc = copy_optional(txn, "providers", provider, "credential-ref", profile->credential_ref);
     if (rc == COG_OK) rc = copy_optional(txn, "providers", provider, "ca-bundle", profile->ca_bundle);
+    return rc;
+}
+
+static void optional_path(const cog_config_txn_t *txn, const char *key, void *destination)
+{
+    const char *value;
+    if (cog_config_get(txn, key, &value) == COG_OK)
+        memcpy(destination, value, strlen(value) + 1U);
+}
+
+static cog_result_t resolve_defaults(cog_config_txn_t *txn, cog_settings_profile_t *profile)
+{
+    if (!cog_settings_v1_tree(txn)) return COG_ERROR_NOT_FOUND;
+    profile->schema_version = 1;
+    optional_path(txn, "defaults.profile", profile->profile_name);
+    optional_path(txn, "defaults.workspace", profile->workspace);
+    optional_path(txn, "defaults.store.directory", profile->store_directory);
+    optional_path(txn, "defaults.store.mode", profile->store_mode);
+    optional_path(txn, "defaults.tool-policy", profile->tool_policy);
+    const char *value;
+    uintmax_t number;
+    if (cog_config_get(txn, "defaults.jobs.timeout-ms", &value) == COG_OK) {
+        cog_result_t rc = cog_settings_v1_number(value, 0, UINT32_MAX, &number);
+        if (rc != COG_OK) return rc;
+        profile->job_timeout_ms = (uint32_t)number;
+        profile->job_timeout_set = true;
+    }
+    if (cog_config_get(txn, "defaults.jobs.max-retained", &value) == COG_OK) {
+        cog_result_t rc = cog_settings_v1_number(value, 1, 64, &number);
+        if (rc != COG_OK) return rc;
+        profile->job_max_retained = (uint32_t)number;
+    }
+    if (cog_config_get(txn, "defaults.jobs.output-bytes", &value) == COG_OK) {
+        cog_result_t rc = cog_settings_v1_number(value, 1, SIZE_MAX - 512U, &number);
+        if (rc != COG_OK) return rc;
+        profile->job_output_bytes = (size_t)number;
+    }
+    for (size_t i = 0; i < sizeof(limits) / sizeof(limits[0]); ++i) {
+        char key[KEY_CAP];
+        cog_result_t rc = join(key, "defaults", limits[i].key);
+        if (rc == COG_OK) rc = cog_config_get(txn, key, &value);
+        if (rc == COG_ERROR_NOT_FOUND) continue;
+        if (rc == COG_OK) rc = parse_limit(&limits[i], value, &profile->limits);
+        if (rc != COG_OK) return rc;
+    }
+    return COG_OK;
+}
+
+struct model_choice {
+    cog_config_txn_t *txn;
+    const char *provider;
+    char model[COG_SETTINGS_NAME_CAPACITY];
+};
+static cog_result_t choose_offered(void *opaque, const char *path, const char *model)
+{
+    (void)path;
+    struct model_choice *choice = opaque;
+    if (choice->model[0]) return COG_OK;
+    char key[KEY_CAP];
+    int n = snprintf(key, sizeof(key), "providers.%s.models.%s", choice->provider, model);
+    size_t children;
+    if (n < 0 || n >= KEY_CAP) return COG_ERROR_LIMIT;
+    cog_result_t rc = cog_config_list(choice->txn, key, NULL, 0, &children);
+    if (rc == COG_OK) memcpy(choice->model, model, strlen(model) + 1U);
+    return rc == COG_ERROR_NOT_FOUND ? COG_OK : rc;
+}
+static cog_result_t consider_agent(struct model_choice *choice, const char *agent)
+{
+    if (choice->model[0]) return COG_OK;
+    const char *models;
+    cog_result_t rc = record_value(choice->txn, "agents", agent, "preferred-models", &models);
+    if (rc == COG_OK) rc = cog_settings_visit_array(models, choose_offered, choice);
+    return rc == COG_ERROR_NOT_FOUND ? COG_OK : rc;
+}
+
+struct profile_agents {
+    struct model_choice *choice;
+    cog_settings_profile_t *profile;
+    bool prefer;
+};
+static cog_result_t resolve_profile_agent(void *opaque, const char *path, const char *name)
+{
+    (void)path;
+    struct profile_agents *agents = opaque;
+    cog_settings_profile_t *profile = agents->profile;
+    if (profile->agent_count == COG_SETTINGS_PROFILE_AGENTS_MAX) return COG_ERROR_LIMIT;
+    cog_settings_profile_agent_t *entry = &profile->agents[profile->agent_count++];
+    memcpy(entry->name, name, strlen(name) + 1U);
+    cog_config_txn_t *txn = agents->choice->txn;
+    const char *file;
+    cog_result_t rc = record_value(txn, "agents", name, "instructions", &file);
+    if (rc == COG_OK) {
+        memcpy(entry->instructions_file, file, strlen(file) + 1U);
+        rc = copy_optional(txn, "agents", name, "tools", entry->tools);
+    }
+    if (rc == COG_OK && agents->prefer) rc = consider_agent(agents->choice, name);
+    return rc;
+}
+
+static cog_result_t resolve_v1_profile(cog_config_txn_t *txn, const char *name,
+    const char *model_override, const char *agent, cog_settings_profile_t *profile)
+{
+    cog_result_t rc = resolve_defaults(txn, profile);
+    if (rc != COG_OK) return rc;
+    bool use_preferences = !name && !model_override;
+    const char *provider, *model, *value;
+    if (!name) name = profile->profile_name;
+    if (!*name) return COG_ERROR_NOT_FOUND;
+    rc = record_value(txn, "profiles", name, "provider", &provider);
+    if (rc == COG_OK) rc = resolve_connection(txn, provider, profile);
+    if (rc == COG_OK) rc = record_value(txn, "profiles", name, "model", &model);
+    if (rc != COG_OK) return rc;
+    if (name != profile->profile_name)
+        memcpy(profile->profile_name, name, strlen(name) + 1U);
+
+    struct model_choice choice = { .txn = txn, .provider = provider };
+    struct profile_agents agents = {
+        .choice = &choice, .profile = profile, .prefer = use_preferences && !agent,
+    };
+    if (agent && use_preferences) rc = consider_agent(&choice, agent);
+    if (rc == COG_OK) {
+        rc = record_value(txn, "profiles", name, "agents", &value);
+        if (rc == COG_OK) rc = cog_settings_visit_array(value, resolve_profile_agent, &agents);
+        else if (rc == COG_ERROR_NOT_FOUND) rc = COG_OK;
+    }
+    if (rc == COG_OK)
+        rc = cog_settings_v1_model(txn, provider, model_override ? model_override :
+            choice.model[0] ? choice.model : model, profile);
+    if (rc == COG_OK) rc = resolve_limits(txn, "profiles", name, &profile->limits);
+    if (rc != COG_OK) return rc;
+    rc = record_value(txn, "profiles", name, "system-prompt", &value);
+    if (rc == COG_ERROR_NOT_FOUND) return COG_OK;
+    if (rc == COG_OK) rc = copy_optional(txn, "prompts", value, "file", profile->system_prompt_file);
     return rc;
 }
 
@@ -770,7 +935,10 @@ cog_result_t cog_settings_resolve_profile(const char *directory, const char *nam
     cog_config_txn_t *txn = NULL;
     cog_result_t rc = cog_settings_load_committed(directory, &tree);
     if (rc == COG_OK) rc = cog_config_begin(tree, &txn);
-    if (rc == COG_OK) rc = resolve_profile(txn, name, model_override, &profile);
+    if (rc == COG_OK) {
+        if (cog_settings_v1_tree(txn)) rc = resolve_v1_profile(txn, name, model_override, NULL, &profile);
+        else rc = resolve_profile(txn, name, model_override, &profile);
+    }
     cog_config_tree_free(tree);
     if (rc == COG_OK) *out = profile;
     return rc;
@@ -789,7 +957,9 @@ cog_result_t cog_settings_resolve_agent(const char *directory, const char *name,
     if (rc == COG_OK) rc = cog_config_begin(tree, &txn);
     if (rc == COG_OK) rc = record_value(txn, "agents", name, "instructions", &source);
     if (rc == COG_OK) memcpy(agent.instructions_file, source, strlen(source) + 1U);
-    if (rc == COG_OK && !profile_override) {
+    bool versioned = rc == COG_OK && cog_settings_v1_tree(txn);
+    if (versioned) rc = copy_optional(txn, "agents", name, "tools", agent.tools);
+    if (rc == COG_OK && !versioned && !profile_override) {
         const char *names;
         rc = record_value(txn, "agents", name, "preferred-profiles", &names);
         if (rc == COG_OK) {
@@ -802,9 +972,26 @@ cog_result_t cog_settings_resolve_agent(const char *directory, const char *name,
             }
         } else if (rc == COG_ERROR_NOT_FOUND) rc = COG_OK;
     }
-    if (rc == COG_OK) rc = resolve_profile(txn, profile_override, model_override, &agent.profile);
+    if (rc == COG_OK) {
+        if (versioned) rc = resolve_v1_profile(txn, profile_override, model_override, name, &agent.profile);
+        else rc = resolve_profile(txn, profile_override, model_override, &agent.profile);
+    }
     cog_config_tree_free(tree);
     if (rc == COG_OK) *out = agent;
+    return rc;
+}
+
+cog_result_t cog_settings_resolve_defaults(const char *directory, cog_settings_profile_t *out)
+{
+    if (!directory || !out) return COG_ERROR_NULL_PTR;
+    cog_settings_profile_t defaults = {0};
+    cog_config_tree_t *tree = NULL;
+    cog_config_txn_t *txn = NULL;
+    cog_result_t rc = cog_settings_load_committed(directory, &tree);
+    if (rc == COG_OK) rc = cog_config_begin(tree, &txn);
+    if (rc == COG_OK) rc = resolve_defaults(txn, &defaults);
+    cog_config_tree_free(tree);
+    if (rc == COG_OK) *out = defaults;
     return rc;
 }
 
@@ -875,23 +1062,51 @@ static cog_result_t replace_view(cog_settings_t *s, cog_config_txn_t **dest, cog
     cog_result_t rc = cog_config_begin(s->tree, dest);
     return rc == COG_OK ? walk(source, "", copy_leaf, *dest) : rc;
 }
-cog_result_t cog_settings_commit(cog_settings_t *s)
+static cog_result_t compare_base(void *opaque, const char *path, const char *value)
+{
+    const char *other;
+    cog_result_t rc = cog_config_get(opaque, path, &other);
+    if (rc == COG_ERROR_NOT_FOUND || (rc == COG_OK && strcmp(other, value)))
+        return COG_ERROR_AGAIN;
+    return rc;
+}
+
+cog_result_t cog_settings_validate(cog_settings_t *s)
 {
     if (!s) return COG_ERROR_NULL_PTR;
     if (s->failed) return COG_ERROR_INVALID_STATE;
     s->invalid_field[0] = 0;
-    if (!s->staged) return COG_OK;
     if (s->base_revision != s->revision) return COG_ERROR_AGAIN;
-    if (s->revision == UINT64_MAX) return COG_ERROR_LIMIT;
+    if (s->json || cog_settings_v1_tree(s->base)) {
+        cog_result_t rc = walk(s->base, "", compare_base, s->running);
+        if (rc == COG_OK) rc = walk(s->running, "", compare_base, s->base);
+        if (rc != COG_OK) return rc;
+    }
+    if (s->json || cog_settings_v1_tree(s->candidate))
+        return cog_settings_v1_validate(s->candidate, s->invalid_field);
+    if (!s->staged) return COG_OK;
     cog_result_t rc = walk(s->candidate, "", validate_leaf, s);
+    if (rc == COG_OK) s->invalid_field[0] = 0;
+    return rc;
+}
+
+cog_result_t cog_settings_commit(cog_settings_t *s)
+{
+    if (!s) return COG_ERROR_NULL_PTR;
+    if (s->failed) return COG_ERROR_INVALID_STATE;
+    if (!s->staged) return cog_settings_validate(s);
+    cog_result_t rc = cog_settings_validate(s);
     if (rc != COG_OK) return rc;
-    s->invalid_field[0] = 0;
+    if (s->revision == UINT64_MAX) return COG_ERROR_LIMIT;
+    bool json = s->json || cog_settings_v1_tree(s->candidate);
     /* Prepare in-memory post-commit views before publishing on disk. */
     rc = replace_view(s, &s->running, s->candidate);
     if (rc == COG_OK) rc = replace_view(s, &s->base, s->candidate);
     if (rc == COG_OK) rc = persist(s, false, s->candidate);
     if (rc == COG_OK) {
-        s->base_revision = ++s->revision;
+        s->json = json;
+        s->base_revision = json ? 0 : s->revision + 1U;
+        s->revision = s->base_revision;
         if (discard_file(s) != COG_OK) rc = COG_ERROR_INDETERMINATE;
     }
     if (rc != COG_OK) s->failed = true;

@@ -2,7 +2,12 @@
 # cog-config — hierarchical configuration tree with commit/rollback
 # -----------------------------------------------------------------------
 
-add_library(cog-config src/config.c src/settings.c)
+cog_vendor_yyjson(cog-config-yyjson config)
+add_library(cog-config src/config.c src/settings.c src/settings_v1.c
+    $<TARGET_OBJECTS:cog-config-yyjson>)
+target_include_directories(cog-config PRIVATE
+    "${PROJECT_SOURCE_DIR}/vendor/yyjson"
+    "${PROJECT_SOURCE_DIR}/vendor/yyjson/upstream/src")
 add_library(cog::config ALIAS cog-config)
 set_target_properties(cog-config PROPERTIES EXPORT_NAME config)
 
@@ -30,6 +35,8 @@ add_test(NAME unit-config COMMAND test_config
 
 include(GNUInstallDirs)
 
+install(FILES "${PROJECT_SOURCE_DIR}/vendor/yyjson/upstream/LICENSE"
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/cog-config RENAME yyjson-LICENSE)
 install(DIRECTORY include/cog
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
@@ -56,4 +63,11 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(test_settings_durability PRIVATE -Wl,--wrap=fsync -Wl,--wrap=cog_config_begin)
     target_enable_warnings(test_settings_durability)
     add_test(NAME unit-settings-durability COMMAND test_settings_durability)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(test_settings_v1 tests/test_settings_v1.c)
+    target_link_libraries(test_settings_v1 PRIVATE cog::config)
+    target_enable_warnings(test_settings_v1)
+    add_test(NAME unit-settings-v1 COMMAND test_settings_v1)
 endif()

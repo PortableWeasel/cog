@@ -4,6 +4,37 @@ Delivery J implements parsing and construction in private `src/options.c` and
 `src/configuration.c`, independently of the H provider and K conversation loop.
 The public options/constructor contract remains `include/cog_cli/cli.h`.
 
+## Version 1 settings
+
+A committed `settings.json` uses the [version 1 settings schema](../../docs/configuration/settings.schema.json).
+Set `schema-version` to `1` when starting a versioned dotted draft. A provider
+offers a shared model by declaring `providers.<provider>.models.<model>`.
+Use `{}` as the value when the offering inherits all fields. Arrays such as
+`profiles.<profile>.agents` accept JSON array text in the CLI.
+
+At startup, `--profile ID` selects a named profile. Without an explicit
+profile or endpoint, a real launch uses `defaults.profile` when configured.
+An explicit `--model` names a local model offered by that profile's provider.
+Otherwise a default-profile launch considers the included agents' model
+preferences in order. An explicitly named profile uses its selected model.
+
+The provider may override individual shared model fields. The request uses
+the effective service ID and caps output at each known model ceiling.
+Only a model that declares `single` or `parallel` advertises tools.
+The system prompt is followed by each configured agent's Markdown body, in
+profile order. Agent settings determine tool requests, and the host's policy
+and durable-store requirement still apply. An unauthenticated endpoint omits
+`credential-ref`. Relative CA, prompt and role files resolve from the
+settings directory. Workspace and session store paths resolve from the launch
+directory, with `~/` expanded from `HOME`.
+
+For each version 1 setting, explicit CLI flags take precedence, followed by
+the profile, the versioned defaults and existing host fallbacks. Saving a new
+revision affects the next launch. A resumed session uses its checkpointed
+instructions.
+
+## Legacy launch configuration
+
 Execution limits resolve per field, from highest to lowest priority: explicit CLI flag, environment variable, legacy `--config` file, saved profile, selected model alias, provider, built-in default. CLI authority is exactly
 `explicit_options`; parse-filled defaults have no authority. Programmatic callers set
 the corresponding bit even for retries=0 or policy=ASK. Unknown bits, empty present
@@ -163,7 +194,17 @@ malformed present metadata settings, location failures and unchanged normal REAL
 credential requirements. No new test target, live request, public header, app
 source or CMake change is needed for these assertions.
 
-## Offline settings commands
+## Version 1 settings commands
+
+The [settings version 1 guide](../../docs/configuration/README.md) describes
+the typed `settings.json` format, the dotted commands for editing it, and
+how to convert a saved configuration. Version 1 profiles use shared model IDs
+offered by the selected provider. Version 1 execution settings inherit each
+field from the explicit launch input, selected profile, shared defaults, and
+host defaults, subject to the effective model’s limits. Credentials are
+optional for a version 1 endpoint.
+
+## Legacy offline settings commands
 
 Run `cog config` for help. The installed `cog` and `cog-cli` entry points
 accept the same arguments. The following commands can run before credentials,

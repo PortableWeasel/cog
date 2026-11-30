@@ -6,7 +6,7 @@ if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/upstream/src/yyjson.c")
 endif()
 
 function(cog_vendor_yyjson target component)
-    if(NOT component MATCHES "^(provider|toolkit)$")
+    if(NOT component MATCHES "^(provider|toolkit|config)$")
         message(FATAL_ERROR "Unknown yyjson namespace: ${component}")
     endif()
     set(_yyjson_root "${PROJECT_SOURCE_DIR}/vendor/yyjson")

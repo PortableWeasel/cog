@@ -19,7 +19,7 @@ typedef cog_result_t (*cog_settings_visit_fn)(void *user, const char *path, cons
 
 /** @brief Open one editor against an existing private settings directory.
  * @param[out] out Owned editor, paired with cog_settings_close.
- * @param directory Directory containing settings.conf and editor drafts.
+ * @param directory Directory containing settings.json or legacy settings.conf and editor drafts.
  * @param editor Single ASCII alphanumeric, underscore or hyphen name.
  * The handle holds an exclusive directory writer lock until close. Use one
  * short-lived handle per operation. The default empty store has revision zero.
@@ -30,6 +30,8 @@ void cog_settings_close(cog_settings_t *settings);
 /** @brief Read one committed file revision into a caller-owned tree.
  * @param directory Existing settings directory. Ignores editor drafts.
  * @param[out] out Independent tree; free with cog_config_tree_free. NULL on error.
+ * Version 1 reads typed settings.json. Legacy settings.conf is read if that
+ * file is absent. Dotted tree values use the same encoding as settings_get.
  * Reading uses atomic file replacement and holds no editor lock.
  */
 cog_result_t cog_settings_load_committed(const char *directory, cog_config_tree_t **out);
@@ -55,6 +57,24 @@ typedef struct cog_settings_limits {
     uint32_t max_retry_elapsed_ms;
 } cog_settings_limits_t;
 
+/** Maximum number of ordered agent entries in a resolved profile. */
+#define COG_SETTINGS_PROFILE_AGENTS_MAX 16U
+
+/** @brief Tool-call capability of the effective model. */
+typedef enum cog_settings_tool_calls {
+    COG_SETTINGS_TOOL_CALLS_UNSPECIFIED = 0,
+    COG_SETTINGS_TOOL_CALLS_NONE,
+    COG_SETTINGS_TOOL_CALLS_SINGLE,
+    COG_SETTINGS_TOOL_CALLS_PARALLEL
+} cog_settings_tool_calls_t;
+
+/** @brief One ordered agent entry from a version 1 profile. */
+typedef struct cog_settings_profile_agent {
+    char name[COG_SETTINGS_NAME_CAPACITY];
+    char instructions_file[COG_SETTINGS_VALUE_CAPACITY];
+    char tools[COG_SETTINGS_VALUE_CAPACITY]; /**< JSON array, or empty when omitted. */
+} cog_settings_profile_agent_t;
+
 /** @brief Owned-by-value selection from a single committed settings revision.
  * Empty optional fields are absent. Instruction and CA paths retain their
  * stored spelling. A system prompt path is relative to the settings directory.
@@ -73,6 +93,20 @@ typedef struct cog_settings_profile {
     bool parallel_tool_calls_set;
     bool parallel_tool_calls;
     cog_settings_limits_t limits;
+    uint32_t schema_version; /**< Zero for legacy settings. */
+    uint32_t context_window_tokens;
+    uint32_t max_model_output_tokens;
+    cog_settings_tool_calls_t tool_calls;
+    char workspace[COG_SETTINGS_VALUE_CAPACITY];
+    char store_directory[COG_SETTINGS_VALUE_CAPACITY];
+    char store_mode[16];
+    char tool_policy[16];
+    uint32_t job_timeout_ms;
+    uint32_t job_max_retained;
+    size_t job_output_bytes;
+    bool job_timeout_set;
+    size_t agent_count;
+    cog_settings_profile_agent_t agents[COG_SETTINGS_PROFILE_AGENTS_MAX];
 } cog_settings_profile_t;
 
 /** @brief Copy the named committed connection into the provider fields of out.
@@ -83,9 +117,11 @@ cog_result_t cog_settings_resolve_provider(const char *directory, const char *na
 
 /** @brief Resolve a profile without reading instruction files or credentials.
  * @param directory Settings directory, read once. Editor drafts are ignored.
- * @param name Profile name, or NULL to use the committed profiles.selected.
- * @param model_override Exact service ID or provider-local alias. NULL uses
- * the profile's model, including any committed offering defaults.
+ * @param name Profile name, or NULL to use the committed default profile.
+ * @param model_override Offered local model ID for version 1, or a service ID
+ * or provider-local alias for legacy settings. NULL permits the profile
+ * selection and applicable version 1 agent preferences.
+ * Model token ceilings are returned separately from configured limits.
  * @param[out] out Caller-provided value. Unchanged on failure.
  * @return OK, NOT_FOUND for an absent record, UNSUPPORTED for an unavailable
  * API revision or offering option, INVALID_ARG for malformed settings,
@@ -98,13 +134,15 @@ cog_result_t cog_settings_resolve_profile(const char *directory, const char *nam
 typedef struct cog_settings_agent {
     char instructions_file[COG_SETTINGS_VALUE_CAPACITY]; /**< Relative to settings directory. */
     cog_settings_profile_t profile;
+    char tools[COG_SETTINGS_VALUE_CAPACITY]; /**< JSON array, or empty when omitted. */
 } cog_settings_agent_t;
 
 /** @brief Resolve a named agent and its profile from the same file revision.
  * @param directory Settings directory, read once. Editor drafts are ignored.
  * @param name Agent record name.
- * @param profile_override Explicit profile, or NULL to use the first preferred
- * profile, falling back to profiles.selected when the agent has no preference.
+ * @param profile_override Explicit profile, or NULL to use the default profile
+ * and the first offered model in the named agent's preferences. Legacy settings
+ * instead select the first preferred profile before falling back to the default.
  * @param model_override Optional service ID or alias as for resolve_profile.
  * @param[out] out Caller-provided value. Unchanged on failure.
  * No instruction, CA or credential file is accessed.
@@ -112,7 +150,33 @@ typedef struct cog_settings_agent {
 cog_result_t cog_settings_resolve_agent(const char *directory, const char *name,
     const char *profile_override, const char *model_override, cog_settings_agent_t *out);
 
-/** @brief Stage one declared scalar. Unknown fields fail before draft creation. */
+/** @brief Resolve only the version 1 shared defaults from one committed read.
+ * profile_name is the default profile ID when defined. Legacy or absent
+ * settings return NOT_FOUND. Output is unchanged on failure.
+ */
+cog_result_t cog_settings_resolve_defaults(const char *directory, cog_settings_profile_t *out);
+
+/** @brief Visit each string item of a dotted JSON array, in stored order.
+ * The callback receives NULL for path and borrows each item for that call.
+ * Malformed input produces INVALID_ARG without invoking the callback.
+ */
+cog_result_t cog_settings_visit_array(const char *value, cog_settings_visit_fn visit, void *user);
+
+/** @brief Read a prompt preview from a path beneath the settings directory.
+ * Relative paths may not escape through parent segments or symbolic links.
+ * Only ordinary UTF-8 regular files are read. Hidden paths and settings-store
+ * internals are rejected. Capacity includes the trailing NUL. The byte
+ * count excludes it. Output may be partial and length is zero on failure.
+ */
+cog_result_t cog_settings_read_prompt(const char *directory, const char *relative_path,
+    char *output, size_t capacity, size_t *length);
+
+/** @brief Stage one declared dotted value. Unknown fields fail before draft creation.
+ * Version 1 stores strings verbatim, integers in decimal, arrays as JSON
+ * string arrays, and object membership as "{}". Stage schema-version = 1 to
+ * start version 1 editing. An offering marker is retained when its last
+ * override is removed. Delete the offering path to withdraw it.
+ */
 cog_result_t cog_settings_set(cog_settings_t *settings, const char *path, const char *value);
 
 /** @brief One path and value borrowed for the duration of a batch stage. */
@@ -147,6 +211,11 @@ cog_result_t cog_settings_show(cog_settings_t *settings, const char *path, cog_s
 cog_result_t cog_settings_changes(cog_settings_t *settings, cog_settings_visit_fn visit, void *user);
 /** @brief Enumerate children. Collections yield staged names, records yield declared fields, and reference fields yield valid target names. */
 cog_result_t cog_settings_list(cog_settings_t *settings, const char *path, cog_settings_visit_fn visit, void *user);
+/** @brief Validate the complete draft as commit would, without publishing it.
+ * A validation failure identifies the dotted key through invalid_field.
+ */
+cog_result_t cog_settings_validate(cog_settings_t *settings);
+
 /** @brief Validate required fields and references, then replace the committed revision.
  * Revision 1 OpenAI Chat Completions settings accept HTTP and HTTPS base URLs.
  * OpenRouter settings require HTTPS. Commit performs offline validation.

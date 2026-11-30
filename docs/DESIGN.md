@@ -314,8 +314,15 @@ before publishing them for the next eligible request. A failed edit or preflight
 leaves the old generation usable. See [reload](scenarios/08-config-reload.md)
 and the [CLI guide](../applications/cog-cli/CONFIGURATION.md).
 
-The [proposed settings tree](configuration/README.md) defines a candidate
-schema for shared models, per-provider offerings, profiles and Markdown
-agents with ordered model preferences. Each profile selects the system prompt
-and the ordered agent bodies to append. The schema is a design target for a
-later implementation review.
+The [version 1 settings tree](configuration/README.md) defines shared models,
+sparse per-provider offerings, profile selection and ordered Markdown agents.
+Cog validates typed `settings.json` and stores immutable committed revisions
+through atomic replacement. An editor stages changes independently. A failed
+schema or reference check leaves the committed plan usable. Existing
+`settings.conf` revisions remain readable when there is no version 1 file.
+
+Each profile composes its named system prompt and selected agent bodies in
+profile order. Request settings resolve from explicit launch inputs, profile
+fields, shared defaults, and host defaults. The provider’s effective model
+limits cap the request and inform tool advertisement. Provider requests omit
+bearer authentication when the version 1 connection has no credential reference.
