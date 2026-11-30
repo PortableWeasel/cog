@@ -4,7 +4,7 @@
  *
  * This is the template for the four scenario batches that follow
  * (Stages 12.6b–12.6e).  It demonstrates the documented harness pattern
- * (see applications/cog-cli/HARNESS.md):
+ * (see applications/cog-cli/tests/README.md):
  *
  *   1. Build a @c cog_cli_options_t with a custom @c cog_mock_script_t
  *      (or the chunk/mode options) that scripts the desired chunks,

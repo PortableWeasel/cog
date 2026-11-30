@@ -1,7 +1,8 @@
 # Working on Cog
 
 Keep the primary checkout on `main`. Create topic branches in linked worktrees
-under `../cog-worktrees/<ticket>`. Use a short ticket ID for Unix socket tests.
+under `../cog-worktrees/<ticket>`. Use a short ticket ID for Unix socket tests. For example, from the primary checkout run
+`git worktree add -b work/abc1234 ../cog-worktrees/abc1234 main`.
 Keep builds, scratch files and logs under that worktree’s ignored `build/` or
 `build-<profile>/`. Follow the [build instructions](README.md#build-and-run)
 inside the worktree, including submodule initialization.

@@ -4,7 +4,7 @@
  *
  * Drives the real cog-core / cog-provider / cog-obs stack through the
  * cog::cli app API (the same harness pattern documented in
- * applications/cog-cli/HARNESS.md and demonstrated by
+ * applications/cog-cli/tests/README.md and demonstrated by
  * test_cli_harness.c).  It verifies the full end-to-end flow:
  *
  *   1. a user prompt is submitted as a COG_EVENT_USER_INPUT;

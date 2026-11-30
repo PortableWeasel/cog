@@ -1,28 +1,18 @@
-# cog-core module contracts
+# Core contracts
 
-Every public header module gets a
-`CONTRACT.md` that lists its public types, constants/functions, error
-codes, threading model, ownership rules, and invariants, together with
-the test that verifies each claim. The original implementation strategy and WBS
-are archived on `tix show 96d36f6`; current development guidance is in
-[the system design](../../../docs/DESIGN.md#development-and-verification).
+The public headers specify ownership, capacity and error behavior. These are the corresponding unit tests.
 
-Layout: one directory per module, named after its public header.
+| Interface | Executable source |
+|---|---|
+| [agent.h](../include/cog/agent.h) | [test_agent.c](../../../tests/unit/test_agent.c) |
+| [core.h](../include/cog/core.h) | [test_core.c](../../../tests/unit/test_core.c) |
+| [event.h](../include/cog/event.h) | [test_event.c](../../../tests/unit/test_event.c) |
+| [handler.h](../include/cog/handler.h) | [test_handler.c](../../../tests/unit/test_handler.c) |
+| [message.h](../include/cog/message.h) | [test_message.c](../../../tests/unit/test_message.c) |
+| [result.h](../include/cog/result.h) | [test_result.c](../../../tests/unit/test_result.c) |
+| [session.h](../include/cog/session.h) | [test_session.c](../../../tests/unit/test_session.c) |
+| [session_store.h](../include/cog/session_store.h) | [test_session_store.c](../../../tests/unit/test_session_store.c) |
+| [state.h](../include/cog/state.h) | [test_state.c](../../../tests/unit/test_state.c) |
+| [tool.h](../include/cog/tool.h) | [test_tool.c](../../../tests/unit/test_tool.c) |
 
-- `result/CONTRACT.md` — verified by `tests/unit/test_result.c`
-- `message/CONTRACT.md` — verified by `tests/unit/test_message.c`
-- `session/CONTRACT.md` — verified by `tests/unit/test_session.c`
-- `event/CONTRACT.md` — verified by `tests/unit/test_event.c`
-- `state/CONTRACT.md` — verified by `tests/unit/test_state.c`
-- `handler/CONTRACT.md` — verified by `tests/unit/test_handler.c`
-- `core/CONTRACT.md` — verified by `tests/unit/test_core.c`
-- `agent/CONTRACT.md` — verified by `tests/unit/test_agent.c`
-- `tool/CONTRACT.md` — verified by `tests/unit/test_tool.c`
-- `session_store/CONTRACT.md` — verified by `tests/unit/test_session_store.c`
-
-The contract is written against the header only; it never expands the
-public API.  Cross-module composition of the Phase 1 primitives is
-verified separately by `tests/integration/test_core_primitives.c`;
-core.c + session.c composition is verified by
-`tests/integration/test_core_session.c`; the store + session + core
-borrow contract is verified by `tests/integration/test_store_session.c`.
+The [store format](session_store/CONTRACT.md) describes journal publication, fencing and compatibility with older sessions.

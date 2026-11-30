@@ -365,7 +365,32 @@ pass `--child-tools read`. The default child workspace tool set is empty.
 Children run noninteractively, so an effective `ask` policy denies the tool
 call. `--children` limits admitted child attempts and `--child-requests`
 sets their aggregate provider request budget.
-See the [headless launch and attach example](../../docs/README.md#headless-coordinator-controller-and-watcher).
+## Headless coordinator, controller and watcher
+
+In terminal A, start an offline UI-only coordinator:
+
+```bash
+./build/applications/cog-cli/cog-cli --headless --backend mock \
+  --store "$PWD/build/headless-store" --session headless-demo \
+  --socket "$PWD/build/ui.sock" --prompt initial
+```
+
+In terminals B and C respectively:
+
+```bash
+./build/applications/cog-cli/cog-cli --attach "$PWD/build/ui.sock"
+./build/applications/cog-cli/cog-cli --watch "$PWD/build/ui.sock"
+```
+
+The controller sends explicit input; watchers are read-only. `/quit` detaches
+the controller and leaves the coordinator alive. Stop the coordinator with
+SIGINT/SIGTERM in terminal A, or type `/shutdown` in the controller. In an
+attached client use `/allow NONCE` or `/deny NONCE` for the currently displayed
+policy prompt; standalone interactive prompts instead accept `allow`/`deny`.
+Reconnect retains client state while its lease
+permits; GAP requests an atomic replacement, never tool replay. Keep Unix socket
+paths short. NEW refuses an existing identity; explicitly use `--resume ID` to
+restart one.
 ## Standalone background jobs
 
 Use `--job-timeout-ms N` with a REAL durable session and an explicit

@@ -1,57 +1,4 @@
-# Application scenario harness
-
-Tests link `cog::cli` and drive the real application, core, session, provider
-callbacks, toolkit and durable store. MOCK supplies deterministic provider
-output; it does not replace tool execution or permit effects. The actual
-adapter/net composition has an offline TLS test (`cli-app-https`).
-
-## Develop a UI against the public runtime
-
-Link `cog::runtime` and include `<cog/runtime.h>` and `<cog/mock_provider.h>`.
-Use the regular `cog_runtime_config_t` with a fixture model and endpoint. For
-a text-only fixture, use `cog_store_null_backend` and leave the tool table empty.
-
-```c
-static const cog_provider_delta_t events[] = {
-    {.kind = COG_PROVIDER_DELTA_TEXT, .data = "## Preview\n", .data_len = 11U},
-    {.kind = COG_PROVIDER_DELTA_TEXT, .data = "**Done**", .data_len = 8U},
-    {.kind = COG_PROVIDER_DELTA_FINISH, .finish_reason = COG_FINISH_REASON_STOP},
-};
-static const cog_mock_delta_script_t script = {
-    .deltas = events, .count = sizeof(events) / sizeof(events[0]),
-    .delay_ms = 200U, .repeat = SIZE_MAX,
-};
-static const cog_model_t model = {
-    .id = "ui-fixture", .capabilities = COG_MODEL_CAPABILITY_STREAMING,
-};
-static const cog_model_table_t models = {&model, 1U};
-static const cog_endpoint_t endpoint = {
-    .name = "ui-fixture", .vtable = &cog_mock_delta_provider_vtable,
-    .models = &models, .implementation_config = &script, .generation = 1U,
-};
-```
-
-Set `config.provider.endpoint = &endpoint` and `config.provider.model_id` to
-`"ui-fixture"`. Drive `cog_runtime_step` from your event loop. Render or copy the
-borrowed `cog_runtime_view` before acknowledging its exact serial. Use the step's
-`max_wait_ms` to bound the wait for the next tick. With a delayed script you can
-interact during streaming. Use zero delay in automated checks and assert exact
-snapshot contents and statuses. The initial delay starts at the first poll after
-each send. After cancelling an unfinished response, the next send starts at the
-next scripted response. Set `repeat` to replay the whole scenario after its end.
-
-Add a `FINISH` with `COG_FINISH_REASON_ERROR` and a non-OK outcome after a text
-delta to exercise a visible partial failure. `TOOL_BEGIN`, `TOOL_ARGUMENTS`,
-`TOOL_END` and `FINISH/TOOL_CALLS` exercise the regular tool pipeline with the
-host's declared tool bindings and policy. The provider returns scripted data.
-The runtime still owns approval and any tool execution.
-
-The [public-only C fixture](../../tests/external-consumer/runtime-only/ui_fixture.c)
-exercises pacing with explicit poll timestamps, overflow and cancellation,
-snapshot acknowledgment and retention, follow-up streaming and partial failure.
-Run `ctest --test-dir build -R '^runtime-public-ui-fixture$' --output-on-failure`.
-The same fixture runs against a relocated install in `integration-installed-runtime-only`
-when configured with `-DCOG_BUILD_CLI=OFF`.
+# CLI acceptance fixtures
 
 ## Application fixtures
 
@@ -222,18 +169,3 @@ inspection checks zero nodes/ledger/identity high-water, exact epoch advance and
 unchanged committed empty checkpoint on ordinary restart. This runtime-component
 test is separate from R18's full dependency-install/relocation closure. See
 empty session evidence (`tix show cd3d092`).
-
-
-## Installed headless dispatch
-
-Run the installed CLI fixture from a release build with the admitted transport.
-
-```sh
-ctest --test-dir build -R '^cli-chat-completions-history$' --output-on-failure
-```
-
-The fixture commits a Chat Completions profile, starts a durable coordinator,
-and attaches a controller over the UI socket. Its local HTTP server identifies
-the coordinator and worker process that sent each child request. It checks the
-worker's tool grants, the untouched file after a denied edit, the parent result,
-and resume after the original instruction files have been removed.
