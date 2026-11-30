@@ -12,6 +12,17 @@ Read the scoped AGENTS.md files along the path to changed code. Use the
 affected entry points and checks. Track decisions, gaps and work in git tix.
 Commit as `type(scope): summary` and explain why the change is needed.
 
+For every substantive update integrated into `main`, increase the three-part
+Cog project version in the root `CMakeLists.txt` relative to the previous
+`main` version. Changes confined to `docs/` and Markdown files are trivial;
+all other changes require an increase. Include the bump with the update before
+integration, and resolve concurrent version bumps against the current `main`.
+Install the repository's version check with
+`git config --local core.hooksPath .githooks` (Python 3 is required). The
+pre-push hook checks updates to remote `main` against its previous tip; Git
+hooks are local and can be bypassed, so this does not replace review or a
+server-side check. Installing it replaces any existing `core.hooksPath` setting.
+
 Before setting up a CLI session or suggesting profile creation, check existing
 profiles with `cog config list profiles` and inspect relevant settings. Reuse a
 compatible committed profile when available; avoid overwriting existing settings.

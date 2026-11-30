@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Require a higher project version for substantive pushes to main."""
+import re
+import subprocess
+import sys
+
+
+def git(*args):
+    return subprocess.check_output(['git', *args], stderr=subprocess.PIPE)
+
+
+def version(commit):
+    cmake = git('show', f'{commit}:CMakeLists.txt').decode('utf-8')
+    match = re.search(r'(?is)\bproject\s*\(\s*cog\b[^)]*?\bVERSION\s+(\d+)\.(\d+)\.(\d+)(?=\s|\))', cmake)
+    if not match:
+        raise ValueError(f'cannot read a three-part Cog project version at {commit}')
+    return tuple(map(int, match.groups()))
+
+
+def trivial(path):
+    return path.startswith(b'docs/') or path.lower().endswith(b'.md')
+
+
+def check(old, new):
+    if set(old) == {'0'}:
+        try:
+            old = git('rev-parse', f'{new}^').decode().strip()
+        except subprocess.CalledProcessError:
+            return  # Initial root commit has no earlier version to compare.
+    paths = git('diff', '--no-renames', '--name-only', '-z', old, new).split(b'\0')
+    if any(path and not trivial(path) for path in paths):
+        before, after = version(old), version(new)
+        if after <= before:
+            raise ValueError(f'substantive main update requires a version increase in CMakeLists.txt ({before} -> {after})')
+
+
+def main():
+    try:
+        for line in sys.stdin:
+            local_ref, local_oid, remote_ref, remote_oid = line.split()
+            if remote_ref == 'refs/heads/main' and set(local_oid) != {'0'}:
+                check(remote_oid, local_oid)
+    except (ValueError, UnicodeError, subprocess.CalledProcessError) as error:
+        print(f'Version check failed: {error}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
