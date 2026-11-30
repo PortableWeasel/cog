@@ -73,3 +73,44 @@ CTest: `scenario-test_08_config_reload`.
    response capacity or unreachable server yields an error and no IDs.
 4. The user stages a provider-local alias and selects it with the ordinary
    profile commands. Offline listing and existing aliases work after failures.
+
+## Grouped settings edits
+
+```mermaid
+sequenceDiagram
+    participant Frontend
+    participant Editor as Cog settings editor
+    participant Draft as Named draft file
+    Frontend->>Editor: cog_settings_open
+    Frontend->>Editor: cog_settings_set_many(filled assignments)
+    Editor->>Editor: Check paths and scalars, copy candidate, apply assignments
+    alt Invalid assignment, insufficient capacity, or write failure before replacement
+        Editor-->>Frontend: Return error, retain prior candidate and draft
+    else Complete candidate serialized and synced
+        Editor->>Draft: Atomically replace named draft
+        alt Directory sync fails
+            Editor-->>Frontend: INDETERMINATE, close and reopen
+        else Directory sync succeeds
+            Editor-->>Frontend: OK, all assignments visible in draft
+        end
+    end
+    Frontend->>Editor: Later commit or revert
+```
+
+The frontend omits blank fields. [Settings](../../libraries/cog-config/include/cog/settings.h)
+declares `cog_settings_open`, `cog_settings_set_many`, `cog_settings_invalid_field`,
+`cog_settings_changes`, `cog_settings_commit`, and `cog_settings_revert`. Cog
+owns the directory lock and all persistence. Validation of record completeness,
+references and typed values stays at commit. A different editor keeps reading
+the committed revision until that commit succeeds.
+
+The first durable draft effect is replacement of the named draft. An invalid
+assignment, insufficient capacity or regular-file sync failure leaves both the
+open candidate and the disk draft usable. An uncertain directory sync after
+replacement invalidates the editor. Reopening observes a whole draft and
+allows the frontend to decide whether another stage is needed.
+
+This adds a settings-editor path upstream of scenario 08. The 20 core
+scenarios keep their current transaction, runtime and provider interfaces.
+Contract coverage is in `unit-settings-durability`, which exercises both
+file sync boundaries and compares reopened draft and committed values.

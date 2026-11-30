@@ -49,9 +49,11 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_executable(test_settings_durability tests/test_settings_durability.c)
+    # Compile the settings writer into the test so linker fault injection also
+    # intercepts its calls when the installed Cog libraries are shared.
+    add_executable(test_settings_durability tests/test_settings_durability.c src/settings.c)
     target_link_libraries(test_settings_durability PRIVATE cog::config)
-    target_link_options(test_settings_durability PRIVATE -Wl,--wrap=fsync)
+    target_link_options(test_settings_durability PRIVATE -Wl,--wrap=fsync -Wl,--wrap=cog_config_begin)
     target_enable_warnings(test_settings_durability)
     add_test(NAME unit-settings-durability COMMAND test_settings_durability)
 endif()

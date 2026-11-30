@@ -28,11 +28,32 @@ project(shared_consumer C)
 find_package(cog CONFIG REQUIRED)
 add_executable(consumer main.c)
 target_link_libraries(consumer PRIVATE cog::runtime)
-set_target_properties(consumer PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
-install(TARGETS consumer RUNTIME DESTINATION bin)
+add_executable(settings_consumer settings.c)
+target_link_libraries(settings_consumer PRIVATE cog::config)
+set_target_properties(consumer settings_consumer PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
+install(TARGETS consumer settings_consumer RUNTIME DESTINATION bin)
 ''')
     (project / "main.c").write_text('''#include <cog/runtime.h>
 int main(void) { return cog_runtime_new(0, 0) == COG_OK; }
+''')
+    (project / "settings.c").write_text('''#include <cog/settings.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    cog_settings_t *editor = 0;
+    if (argc != 2 || cog_settings_open(&editor, argv[1], "shared") != COG_OK)
+        return 1;
+    const cog_settings_assignment_t edits[] = {
+        {"prompts.shared.file", "instructions.md"},
+        {"prompts.alternate.file", "other.md"},
+    };
+    const char *value = 0;
+    int failed = cog_settings_set_many(editor, edits, 2) != COG_OK ||
+        cog_settings_commit(editor) != COG_OK ||
+        cog_settings_get(editor, edits[1].path, &value) != COG_OK ||
+        strcmp(value, edits[1].value) != 0;
+    cog_settings_close(editor);
+    return failed;
+}
 ''')
     consumer_build = root / "consumer-build"
     run("cmake", "-S", str(project), "-B", str(consumer_build),
@@ -47,4 +68,7 @@ int main(void) { return cog_runtime_new(0, 0) == COG_OK; }
     if "not found" in run("ldd", str(consumer)):
         raise RuntimeError("relocated consumer has missing dependencies")
     run(str(consumer))
+    settings = root / "settings"
+    settings.mkdir(mode=0o700)
+    run(str(relocated / "bin/settings_consumer"), str(settings))
     run(str(relocated / "bin/cog-cli"), "--backend", "mock", "--no-store", "--prompt", "hello")

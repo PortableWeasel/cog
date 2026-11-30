@@ -114,6 +114,29 @@ cog_result_t cog_settings_resolve_agent(const char *directory, const char *name,
 
 /** @brief Stage one declared scalar. Unknown fields fail before draft creation. */
 cog_result_t cog_settings_set(cog_settings_t *settings, const char *path, const char *value);
+
+/** @brief One path and value borrowed for the duration of a batch stage. */
+typedef struct cog_settings_assignment {
+    const char *path;
+    const char *value;
+} cog_settings_assignment_t;
+
+/** @brief Stage declared scalar assignments in one durable draft update.
+ * @param settings Open editor holding the settings-directory lock.
+ * @param assignments Input list, read in order. Repeated paths use the last
+ * value. The list and its strings are borrowed only during the call.
+ * @param count Number of assignments. Zero is a no-op and permits a NULL list.
+ * @return OK, NULL_PTR for a missing editor, list, path or value, INVALID_ARG
+ * for an undeclared path or malformed scalar, INVALID_STATE for a failed editor,
+ * LIMIT for insufficient transaction capacity, OVERFLOW for too many siblings
+ * to traverse, IO for a pre-publication write failure, or INDETERMINATE after
+ * replacement with uncertain durability.
+ * Before replacement, failure leaves the prior candidate and draft usable.
+ * INDETERMINATE requires closing and reopening the editor for a fresh view.
+ * Record completeness, references and typed values are validated on commit.
+ */
+cog_result_t cog_settings_set_many(cog_settings_t *settings,
+    const cog_settings_assignment_t *assignments, size_t count);
 /** @brief Stage removal of a leaf or an entire named subtree. */
 cog_result_t cog_settings_delete(cog_settings_t *settings, const char *path);
 /** @brief Read a candidate leaf. The borrow lasts until mutation or close. */
@@ -131,8 +154,8 @@ cog_result_t cog_settings_list(cog_settings_t *settings, const char *path, cog_s
  * requires reopening after a rename whose durability could not be established.
  */
 cog_result_t cog_settings_commit(cog_settings_t *settings);
-/** @brief Return the offending field after commit validation fails, or an empty string.
- * @param settings Open editor. The field name is borrowed until the next commit or close.
+/** @brief Return the offending field from batch staging or commit, or an empty string.
+ * @param settings Open editor. The field name is borrowed until the next batch stage, commit or close.
  */
 const char *cog_settings_invalid_field(const cog_settings_t *settings);
 /** @brief Discard the named draft and restore the latest committed view. */

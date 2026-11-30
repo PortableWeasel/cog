@@ -193,7 +193,8 @@ static cog_result_t read_file(cog_settings_t *s, const char *name, bool draft)
     return rc;
 }
 
-static cog_result_t persist(cog_settings_t *s, bool draft)
+static cog_result_t persist(cog_settings_t *s, bool draft,
+    cog_config_txn_t *candidate)
 {
     /* Stable writer lock serializes replacement and orphan-temp cleanup. */
     const char *tmp = ".settings.tmp";
@@ -206,7 +207,7 @@ static cog_result_t persist(cog_settings_t *s, bool draft)
     cog_result_t rc = fprintf(file, "# revision %" PRIu64 "\n", revision) < 0 ? COG_ERROR_IO : COG_OK;
     if (draft && rc == COG_OK) rc = walk(s->base, "", write_leaf, file);
     if (draft && rc == COG_OK && fputs("# candidate\n", file) == EOF) rc = COG_ERROR_IO;
-    if (rc == COG_OK) rc = walk(s->candidate, "", write_leaf, file);
+    if (rc == COG_OK) rc = walk(candidate, "", write_leaf, file);
     if (rc == COG_OK && (fflush(file) || fsync(fd))) rc = COG_ERROR_IO;
     if (fclose(file) && rc == COG_OK) rc = COG_ERROR_IO;
     if (rc == COG_OK && renameat(s->dir, tmp, s->dir, draft ? s->draft : "settings.conf"))
@@ -260,7 +261,7 @@ cog_result_t cog_settings_open(cog_settings_t **out, const char *directory, cons
 static cog_result_t stage(cog_settings_t *s, cog_result_t rc)
 {
     if (rc != COG_OK) return rc;
-    rc = persist(s, true);
+    rc = persist(s, true, s->candidate);
     if (rc != COG_OK) s->failed = true;
     else s->staged = true;
     return rc;
@@ -271,6 +272,55 @@ cog_result_t cog_settings_set(cog_settings_t *s, const char *path, const char *v
     if (s->failed) return COG_ERROR_INVALID_STATE;
     if (!lookup(path) || !scalar_ok(value)) return COG_ERROR_INVALID_ARG;
     return stage(s, cog_config_set(s->candidate, path, value));
+}
+static void remember_field(cog_settings_t *s, const char *path)
+{
+    size_t n = path ? strnlen(path, sizeof(s->invalid_field) - 1U) : 0U;
+    if (n) memmove(s->invalid_field, path, n);
+    s->invalid_field[n] = 0;
+}
+cog_result_t cog_settings_set_many(cog_settings_t *s,
+    const cog_settings_assignment_t *assignments, size_t count)
+{
+    if (!s) return COG_ERROR_NULL_PTR;
+    if (s->failed) return COG_ERROR_INVALID_STATE;
+    if (!count || !assignments) {
+        remember_field(s, NULL);
+        return count ? COG_ERROR_NULL_PTR : COG_OK;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const char *path = assignments[i].path;
+        const char *value = assignments[i].value;
+        if (!path || !value) {
+            remember_field(s, path);
+            return COG_ERROR_NULL_PTR;
+        }
+        if (!lookup(path) || !scalar_ok(value)) {
+            remember_field(s, path);
+            return COG_ERROR_INVALID_ARG;
+        }
+    }
+
+    /* Keep the live candidate and its borrows intact until publication. */
+    cog_config_txn_t *staged = NULL;
+    const char *offending = NULL;
+    cog_result_t rc = cog_config_begin(s->tree, &staged);
+    if (rc == COG_OK) rc = walk(s->candidate, "", copy_leaf, staged);
+    for (size_t i = 0; i < count && rc == COG_OK; ++i) {
+        rc = cog_config_set(staged, assignments[i].path, assignments[i].value);
+        if (rc != COG_OK) offending = assignments[i].path;
+    }
+    if (rc == COG_OK) rc = persist(s, true, staged);
+    remember_field(s, offending);
+    if (rc == COG_OK) {
+        cog_config_rollback(s->candidate);
+        s->candidate = staged;
+        s->staged = true;
+    } else {
+        cog_config_rollback(staged);
+        if (rc == COG_ERROR_INDETERMINATE) s->failed = true;
+    }
+    return rc;
 }
 cog_result_t cog_settings_delete(cog_settings_t *s, const char *path)
 {
@@ -839,7 +889,7 @@ cog_result_t cog_settings_commit(cog_settings_t *s)
     /* Prepare in-memory post-commit views before publishing on disk. */
     rc = replace_view(s, &s->running, s->candidate);
     if (rc == COG_OK) rc = replace_view(s, &s->base, s->candidate);
-    if (rc == COG_OK) rc = persist(s, false);
+    if (rc == COG_OK) rc = persist(s, false, s->candidate);
     if (rc == COG_OK) {
         s->base_revision = ++s->revision;
         if (discard_file(s) != COG_OK) rc = COG_ERROR_INDETERMINATE;
