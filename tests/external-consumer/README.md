@@ -32,10 +32,8 @@ fresh prefix, checks CMake/pkg-config/curl-config metadata, then renames that
 prefix. It copies only the consumer source/CMake project into another temporary
 directory. The new CMake process uses installed packages/exports only; there is
 no add_subdirectory(Cog), manual header staging or private header include path.
-The existing provider/net package configs supply their dependency imports;
-remaining modules' raw installed target exports are explicitly loaded, with
-Threads imported as their declared external requirement. No new package-config
-framework is introduced.
+The top-level `cog` package imports its dependency and module targets through
+a single `find_package(cog CONFIG REQUIRED)` call.
 
 The consumer is built and normally installed into the relocated prefix. The
 whole prefix is renamed again before running the consumer and installed CLI.

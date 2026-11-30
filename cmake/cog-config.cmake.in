@@ -1,0 +1,22 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(cog-provider CONFIG)
+find_dependency(Threads)
+
+foreach(_cog_component config toolkit orchestrator)
+    if(NOT TARGET cog::${_cog_component})
+        include("${CMAKE_CURRENT_LIST_DIR}/cog-${_cog_component}-targets.cmake")
+    endif()
+endforeach()
+if(NOT TARGET cog::instructions)
+    include("${CMAKE_CURRENT_LIST_DIR}/../cog-instructions/cog-instructions-targets.cmake")
+endif()
+if(NOT TARGET cog::runtime)
+    include("${CMAKE_CURRENT_LIST_DIR}/../cog-runtime/cog-runtime-targets.cmake")
+endif()
+if(@COG_BUILD_CLI@ AND NOT TARGET cog::cli)
+    include("${CMAKE_CURRENT_LIST_DIR}/cog-cli-targets.cmake")
+endif()
+unset(_cog_component)
+check_required_components(cog)

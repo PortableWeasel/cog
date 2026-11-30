@@ -24,6 +24,21 @@ include version, OS and architecture. Extract the binary archive into a prefix
 and run `PREFIX/bin/cog-cli --mock --no-store --prompt smoke --chunks installed`.
 A separately packaged Cog TUI may be extracted into the same prefix.
 
+To consume the SDK from another CMake project, extract the archive and point
+`CMAKE_PREFIX_PATH` at its top-level directory. For example:
+
+```cmake
+find_package(cog 0.1 CONFIG REQUIRED)
+add_executable(my_app main.c)
+target_link_libraries(my_app PRIVATE cog::runtime)
+```
+
+Configure with `cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/cog-prefix`.
+The package also exports the individual `cog::` module targets, including
+`cog::cli` when the CLI was built. Keep the extracted `lib` directory with
+applications that use the bundled shared dependencies and arrange their runtime
+library search path (for example, an `$ORIGIN`-relative install RPATH).
+
 The source archive contains populated pinned upstream sources and
 `vendor/source-revisions.cmake`; Git metadata and local build/install/agent
 state and other untracked checkout files are excluded. An extracted archive builds with the same commands above,
