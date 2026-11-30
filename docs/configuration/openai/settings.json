@@ -6,6 +6,12 @@
       "context-window-tokens": 400000,
       "max-output-tokens": 128000,
       "tool-calls": "parallel"
+    },
+    "standard": {
+      "service-id": "gpt-5.4",
+      "context-window-tokens": 1050000,
+      "max-output-tokens": 128000,
+      "tool-calls": "parallel"
     }
   },
   "providers": {
@@ -14,7 +20,8 @@
       "base-url": "https://api.openai.com/v1",
       "credential-ref": "env:OPENAI_API_KEY",
       "models": {
-        "mini": { "service-id": "gpt-5.4-mini-2026-03-17" }
+        "mini": { "service-id": "gpt-5.4-mini-2026-03-17" },
+        "standard": {}
       }
     }
   },
@@ -31,8 +38,15 @@
   },
   "agents": {
     "reviewer": {
+      "description": "Review code using the supplied evidence and workspace files.",
       "instructions": "agents/reviewer.md",
-      "preferred-profiles": ["review"]
+      "preferred-models": ["mini"],
+      "tools": ["read_file"]
+    },
+    "planner": {
+      "description": "Plan a change and identify the checks that would verify it.",
+      "instructions": "agents/planner.md",
+      "preferred-models": ["standard", "mini"]
     }
   },
   "defaults": {

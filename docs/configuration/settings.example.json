@@ -23,13 +23,18 @@
       }
     }
   },
-  "prompts": { "review": { "file": "prompts/review.md" } },
+  "prompts": { "review": { "file": "openai/prompts/review.md" } },
   "profiles": {
     "local-review": { "provider": "lab", "model": "coder", "system-prompt": "review" },
     "remote-review": { "provider": "gateway", "model": "coder" }
   },
   "agents": {
-    "reviewer": { "instructions": "agents/reviewer.md", "preferred-profiles": ["local-review"] }
+    "reviewer": {
+      "description": "Review code using the supplied evidence and workspace files.",
+      "instructions": "agents/reviewer.md",
+      "preferred-models": ["coder"],
+      "tools": ["read_file"]
+    }
   },
   "defaults": { "profile": "remote-review", "limits": { "max-output-tokens": 3072 } }
 }

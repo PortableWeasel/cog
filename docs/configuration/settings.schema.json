@@ -50,7 +50,7 @@
       }
     },
     "agents": {
-      "description": "Named agent definitions and their profile preferences.",
+      "description": "Named agents, each backed by a Markdown file and optional model preferences.",
       "type": "object",
       "propertyNames": {
         "$ref": "#/$defs/id"
@@ -208,25 +208,41 @@
       ]
     },
     "agent": {
-      "description": "A named agent whose instruction source owns its role and tool grants.",
+      "description": "A role keyed by agent name, with a Markdown instruction body and settings-owned metadata.",
       "type": "object",
       "properties": {
-        "instructions": {
-          "description": "Agent definition path relative to the settings directory.",
+        "description": {
+          "description": "Human-readable summary of the role.",
           "type": "string",
           "minLength": 1
         },
-        "preferred-profiles": {
-          "description": "Ordered list of profile IDs, highest preference first.",
+        "instructions": {
+          "description": "Markdown file relative to the settings directory. Its body supplies the agent instructions.",
+          "type": "string",
+          "pattern": "\\.md$"
+        },
+        "preferred-models": {
+          "description": "Local model IDs in preference order. Omit to use the profile model.",
           "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
           "items": {
             "$ref": "#/$defs/id"
-          },
-          "uniqueItems": true
+          }
+        },
+        "tools": {
+          "description": "Workspace tool IDs requested by this agent and subject to host policy. Omission or an empty list requests no workspace tools.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         }
       },
       "additionalProperties": false,
       "required": [
+        "description",
         "instructions"
       ]
     },
@@ -283,7 +299,7 @@
       "properties": {
         "profile": {
           "$ref": "#/$defs/id",
-          "description": "Profile to use in the absence of an explicit or agent-selected profile."
+          "description": "Profile used when the launch supplies none. It sets the provider for agent model selection."
         },
         "limits": {
           "$ref": "#/$defs/limits"
