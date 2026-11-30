@@ -4,6 +4,16 @@
 
 The [schema](settings.schema.json) describes the logical, committed settings tree. The [example](settings.example.json) is a complete instance with two endpoints serving the same model. JSON Schema Draft 2020-12 supplies field descriptions, scalar types, enumerations, required children and reusable record definitions. An editor can use this vocabulary for help and completion. Dotted commands or a settings file can represent the same tree if they preserve its types, ordered lists and empty objects. [JSON Schema specification](https://json-schema.org/draft/2020-12)
 
+## A complete OpenAI configuration
+
+![The review profile selects an OpenAI offering, inherits model capabilities and sets the request budget.](configuration-layers.svg)
+
+The sample includes the settings tree and both files it references. Paths under `prompts` and `agents` resolve from the directory containing `settings.json`. [OpenAI settings](openai/settings.json) · [System prompt](openai/prompts/review.md) · [Reviewer agent](openai/agents/reviewer.md)
+
+The shared `mini` model uses the `gpt-5.4-mini` alias. The OpenAI offering overrides just the service ID to pin `gpt-5.4-mini-2026-03-17`. It inherits a 400,000-token context window, a 128,000-token output ceiling and parallel function calling. OpenAI also documents a 272,000-token input ceiling, which the proposed schema has no separate field for. [Model specifications](https://developers.openai.com/api/docs/models/gpt-5.4-mini.md) · [Function calling](https://developers.openai.com/api/docs/guides/function-calling#parallel-function-calling)
+
+Both the default selection and the reviewer agent choose `profiles.review`. Its 4,096-token request budget overrides the sample’s 8,192-token default. The connection resolves `env:OPENAI_API_KEY` for bearer authentication and sends requests to `https://api.openai.com/v1/chat/completions`. The sample uses the system trust store. These files illustrate the proposed settings format. [Chat Completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+
 ## What each instance means
 
 | Path | Meaning |

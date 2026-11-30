@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" version="1.2" baseProfile="tiny"
+     width="1200" height="773" viewBox="0 0 1200 773">
+  <title>How Cog resolves an OpenAI configuration</title>
+  <desc>The active profile comes from an explicit choice, the selected agent's first preference, or defaults. The profile names a prompt and one provider/model pair. The provider owns the connection and the offering. The offering inherits shared model fields and pins a snapshot. The request uses the selected prompt and profile budget, bounded by the effective model.</desc>
+  <rect width="1200" height="773" fill="#f6f8f8"/>
+  <g font-family="DejaVu Sans, sans-serif" fill="#182f37">
+    <text x="40" y="58" font-weight="bold" font-size="34">How Cog resolves an OpenAI configuration</text>
+    <text x="41" y="93" font-size="19" fill="#435b62">Follow the review profile from selection to the request it produces.</text>
+
+    <g id="profile-selection">
+      <rect x="40" y="134" width="340" height="132" rx="10" fill="#e6eff8" stroke="#86a5c4"/>
+      <text x="61" y="171" font-size="23" font-weight="bold">Profile selection</text>
+      <text x="61" y="200" font-size="17">Explicit launch profile, then</text>
+      <text x="61" y="223" font-size="17">the agent’s first preference, then</text>
+      <text x="61" y="246" font-size="17">defaults.profile.</text>
+    </g>
+    <g id="provider">
+      <rect x="449" y="134" width="329" height="132" rx="10" fill="#e5f2ed" stroke="#79a494"/>
+      <text x="470" y="171" font-size="23" font-weight="bold">Provider</text>
+      <text x="470" y="200" font-size="17" font-family="monospace">providers.openai</text>
+      <text x="470" y="230" font-size="17">Protocol, base URL and</text>
+      <text x="470" y="252" font-size="17">credential reference.</text>
+    </g>
+    <g id="model">
+      <rect x="831" y="134" width="328" height="132" rx="10" fill="#e5f2ed" stroke="#79a494"/>
+      <text x="852" y="171" font-size="23" font-weight="bold">Shared model</text>
+      <text x="852" y="200" font-size="17" font-family="monospace">models.mini</text>
+      <text x="852" y="230" font-size="17">Service ID, token ceilings</text>
+      <text x="852" y="252" font-size="17">and tool-call capability.</text>
+    </g>
+
+    <g stroke="#516e76" stroke-width="2.5" fill="none">
+      <path d="M210 266 V338 M614 266 V338 M995 266 V338"/>
+      <path d="M380 412 H484 M210 477 V553 M829 477 V553 M380 617 H484"/>
+    </g>
+    <g fill="#516e76">
+      <path d="M204 332 l6 10 6 -10 Z M608 332 l6 10 6 -10 Z M989 332 l6 10 6 -10 Z"/>
+      <path d="M479 406 l10 6 -10 6 Z M204 547 l6 10 6 -10 Z M823 547 l6 10 6 -10 Z M479 611 l10 6 -10 6 Z"/>
+    </g>
+    <g fill="#38545d" font-size="16">
+      <text x="222" y="306">chooses</text>
+      <text x="626" y="306">contains</text>
+      <text x="1007" y="306">supplies defaults</text>
+      <text x="433" y="390" text-anchor="middle">selects pair</text>
+      <text x="222" y="521">names</text>
+      <text x="841" y="521">resolves to</text>
+      <text x="433" y="596" text-anchor="middle">adds text</text>
+    </g>
+
+    <g id="profile">
+      <rect x="40" y="343" width="340" height="134" rx="10" fill="#e6eff8" stroke="#86a5c4"/>
+      <text x="61" y="380" font-size="23" font-weight="bold">Selected profile</text>
+      <text x="61" y="410" font-family="monospace" font-size="17">profiles.review</text>
+      <text x="61" y="440" font-size="17">Selects openai + mini. Requests</text>
+      <text x="61" y="463" font-size="17">up to 4,096 output tokens.</text>
+    </g>
+    <g id="offering">
+      <rect x="490" y="343" width="669" height="134" rx="10" fill="#e5f2ed" stroke="#79a494"/>
+      <text x="513" y="380" font-size="23" font-weight="bold">Model offered by this provider</text>
+      <text x="513" y="410" font-family="monospace" font-size="17">providers.openai.models.mini</text>
+      <text x="513" y="440" font-size="17">Overrides service-id to pin the OpenAI snapshot.</text>
+      <text x="513" y="463" font-size="17">Every omitted field inherits from models.mini.</text>
+    </g>
+    <g id="prompt">
+      <rect x="40" y="558" width="340" height="122" rx="10" fill="#e6eff8" stroke="#86a5c4"/>
+      <text x="61" y="594" font-size="23" font-weight="bold">System prompt</text>
+      <text x="61" y="623" font-family="monospace" font-size="17">prompts.review</text>
+      <text x="61" y="654" font-size="17">Reads prompts/review.md.</text>
+    </g>
+    <g id="request">
+      <rect x="490" y="558" width="669" height="122" rx="10" fill="#20484e"/>
+      <g fill="#ffffff">
+        <text x="513" y="594" font-size="23" font-weight="bold">Resolved Chat Completions request</text>
+        <text x="513" y="623" font-family="monospace" font-size="17">gpt-5.4-mini-2026-03-17</text>
+        <text x="513" y="654" font-size="17">4,096 requested tokens within a 128,000-token output ceiling.</text>
+      </g>
+    </g>
+    <path d="M40 707 H1159" stroke="#b1c2c4"/>
+    <text x="40" y="744" font-size="17" font-weight="bold">Request budgets</text>
+    <text x="220" y="744" font-size="17">Use the first value set, in order of priority.   Launch override → profile → defaults → host default.</text>
+  </g>
+</svg>

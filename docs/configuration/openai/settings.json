@@ -1,0 +1,55 @@
+{
+  "schema-version": 1,
+  "models": {
+    "mini": {
+      "service-id": "gpt-5.4-mini",
+      "context-window-tokens": 400000,
+      "max-output-tokens": 128000,
+      "tool-calls": "parallel"
+    }
+  },
+  "providers": {
+    "openai": {
+      "protocol": "openai.chat-completions",
+      "base-url": "https://api.openai.com/v1",
+      "credential-ref": "env:OPENAI_API_KEY",
+      "models": {
+        "mini": { "service-id": "gpt-5.4-mini-2026-03-17" }
+      }
+    }
+  },
+  "profiles": {
+    "review": {
+      "provider": "openai",
+      "model": "mini",
+      "system-prompt": "review",
+      "limits": { "max-output-tokens": 4096 }
+    }
+  },
+  "prompts": {
+    "review": { "file": "prompts/review.md" }
+  },
+  "agents": {
+    "reviewer": {
+      "instructions": "agents/reviewer.md",
+      "preferred-profiles": ["review"]
+    }
+  },
+  "defaults": {
+    "profile": "review",
+    "tool-policy": "ask",
+    "workspace": ".",
+    "store": { "mode": "durable", "directory": ".cog-store" },
+    "jobs": { "timeout-ms": 0, "max-retained": 8, "output-bytes": 4096 },
+    "limits": {
+      "max-output-tokens": 8192,
+      "max-tool-rounds": 8,
+      "max-turn-ms": 120000,
+      "max-tool-ms": 30000,
+      "max-tool-output-bytes": 65536,
+      "max-context-bytes": 1048576,
+      "max-retries": 1,
+      "max-retry-elapsed-ms": 10000
+    }
+  }
+}
