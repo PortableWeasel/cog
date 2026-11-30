@@ -152,9 +152,10 @@ static cog_result_t overlay(cog_cli_options_t *o, const cog_cli_options_t *input
         const unsigned char *source = (const unsigned char *)input + f->offset;
         const char *env = f->environment != NULL ? getenv(f->environment) : NULL;
         bool saved = (input->saved_limit_options & f->bit) != 0U;
-        if (saved && f->kind != CLI_SIZE && f->kind != CLI_U32) return COG_ERROR_INVALID_ARG;
+        if (saved && !input->settings_v1 && f->kind != CLI_SIZE && f->kind != CLI_U32)
+            return COG_ERROR_INVALID_ARG;
         if ((input->explicit_options & f->bit) != 0U ||
-            (saved && env == NULL && !(file_fields & f->bit))) {
+            (saved && (input->settings_v1 || (env == NULL && !(file_fields & f->bit))))) {
             size_t bytes = 0U;
             switch (f->kind) {
             case CLI_STRING:
@@ -255,7 +256,7 @@ static cog_result_t validate(cog_cli_configuration_t *c)
         if (f->kind == CLI_STRING && string != NULL && *string == '\0')
             return COG_ERROR_INVALID_ARG;
         if (f->kind == CLI_STRING && (o->explicit_options & f->bit) != 0U &&
-            string == NULL)
+            string == NULL && !(f->bit == COG_CLI_OPT_CREDENTIAL && o->allow_unauthenticated))
             return COG_ERROR_INVALID_ARG;
     }
     if (o->store_mode == COG_CLI_STORE_DEFAULT)
@@ -266,8 +267,10 @@ static cog_result_t validate(cog_cli_configuration_t *c)
     if (o->session_action != COG_CLI_SESSION_NEW &&
         o->store_mode == COG_CLI_STORE_DISABLED)
         return COG_ERROR_INVALID_ARG;
-    if (o->max_tool_jobs == 0U || o->max_tool_jobs > 64U ||
-        o->max_tool_job_output_bytes == 0U || o->max_tool_job_output_bytes > 65536U)
+    if (o->max_tool_jobs == 0U || o->max_tool_jobs > 64U || o->max_tool_job_output_bytes == 0U ||
+        (o->max_tool_job_output_bytes > 65536U &&
+            (!o->settings_v1 || o->background_job_timeout_ms != 0U ||
+                (o->explicit_options & COG_CLI_OPT_JOB_OUTPUT))))
         return COG_ERROR_INVALID_ARG;
     if (o->background_job_timeout_ms != 0U) {
         if (metadata || o->backend != COG_CLI_BACKEND_REAL ||
@@ -347,7 +350,7 @@ static cog_result_t credential(cog_cli_configuration_t *c)
     if (metadata_action(o->session_action) || o->backend == COG_CLI_BACKEND_MOCK)
         return COG_OK;
     if (o->credential_ref == NULL || *o->credential_ref == '\0')
-        return COG_ERROR_NOT_FOUND;
+        return o->allow_unauthenticated ? COG_OK : COG_ERROR_NOT_FOUND;
     if (o->credential_read != NULL) {
         rc = o->credential_read(o->credential_arg, o->credential_ref, c->secret,
                                 sizeof(c->secret), &required);
@@ -511,6 +514,18 @@ static cog_result_t configuration_new(cog_cli_configuration_t **out,
     c->options.verbose = input->verbose;
     c->options.parallel_tool_calls_set = input->parallel_tool_calls_set;
     c->options.parallel_tool_calls = input->parallel_tool_calls;
+    c->options.settings_v1 = input->settings_v1;
+    c->options.allow_unauthenticated = input->allow_unauthenticated;
+    c->options.model_tools_disabled = input->model_tools_disabled;
+    c->options.single_tool_call = input->single_tool_call;
+    c->options.model_context_window = input->model_context_window;
+    c->options.model_output_ceiling = input->model_output_ceiling;
+    c->options.restrict_workspace_tools = input->restrict_workspace_tools;
+    c->options.workspace_tool_grants = input->workspace_tool_grants;
+    if (input->model_output_ceiling && c->options.max_output_tokens > input->model_output_ceiling)
+        c->options.max_output_tokens = input->model_output_ceiling;
+    if (input->model_context_window && c->options.max_output_tokens > input->model_context_window)
+        c->options.max_output_tokens = input->model_context_window;
     c->options.net = metadata_action(input->session_action) ? NULL : input->net;
     c->options.credential_read = input->credential_read;
     c->options.credential_arg = input->credential_arg;
@@ -543,7 +558,8 @@ static cog_result_t configuration_new(cog_cli_configuration_t **out,
     c->options.credential_arg = NULL;
     clear(c->file, sizeof(c->file));
     c->tool_mask = c->options.store_mode == COG_CLI_STORE_DURABLE &&
-        c->options.workspace_root != NULL ? COG_CLI_CHILD_ALL : 0U;
+        c->options.workspace_root != NULL && !c->options.model_tools_disabled ? COG_CLI_CHILD_ALL : 0U;
+    if (c->options.restrict_workspace_tools) c->tool_mask &= c->options.workspace_tool_grants;
     cache_labels(c);
     *out = c;
     return COG_OK;
@@ -625,8 +641,10 @@ cog_result_t cog_cli_configuration_reload_new(
         c->options.model_id = replacement->model_id;
     if (replacement->base_url != NULL)
         c->options.base_url = replacement->base_url;
-    if (replacement->credential_ref != NULL)
+    if (replacement->credential_ref != NULL) {
         c->options.credential_ref = replacement->credential_ref;
+        c->options.allow_unauthenticated = false;
+    }
     /* Copy first to enforce both per-field and aggregate J byte ceilings before
      * protocol validation or an explicit resolver can observe the candidate. */
     rc = copy_option_strings(c);
@@ -708,15 +726,22 @@ cog_result_t cog_cli_configuration_bind(cog_cli_configuration_t *c,
         NONZERO(max_tool_arguments_bytes);
         NONZERO(max_opaque_bytes);
 #undef NONZERO
+        cog_provider_limits_t effective_limits = *limits;
+        if (c->options.single_tool_call)
+            effective_limits.max_tool_calls = 1U;
         if (is_chat_endpoint(c->options.endpoint_name)) {
             c->adapter.chat = (cog_chat_completions_config_t){
-                .net=c->options.net, .limits=*limits, .service_quantum=16U,
+                .net=c->options.net, .limits=effective_limits, .service_quantum=16U,
                 .parallel_tool_calls_set=c->options.parallel_tool_calls_set,
-                .parallel_tool_calls=c->options.parallel_tool_calls};
+                .parallel_tool_calls=c->options.parallel_tool_calls,
+                .allow_unauthenticated=c->options.allow_unauthenticated};
             vtable = &cog_chat_completions_provider_vtable;
         } else {
             c->adapter.router = (cog_openrouter_config_t){
-                .net=c->options.net, .limits=*limits, .service_quantum=16U};
+                .net=c->options.net, .limits=effective_limits, .service_quantum=16U,
+                .parallel_tool_calls_set=c->options.parallel_tool_calls_set,
+                .parallel_tool_calls=c->options.parallel_tool_calls,
+                .allow_unauthenticated=c->options.allow_unauthenticated};
             vtable = real;
         }
     } else {
@@ -726,15 +751,17 @@ cog_result_t cog_cli_configuration_bind(cog_cli_configuration_t *c,
     }
     c->model.id = c->options.model_id;
     c->model.name = c->options.model_id;
+    c->model.context_window = c->options.model_context_window;
     c->model.capabilities = COG_MODEL_CAPABILITY_STREAMING;
-    if (c->options.store_mode == COG_CLI_STORE_DURABLE &&
+    if (!c->options.model_tools_disabled && c->options.store_mode == COG_CLI_STORE_DURABLE &&
         (c->options.workspace_root != NULL || c->instruction_attached))
         c->model.capabilities |= COG_MODEL_CAPABILITY_TOOLS;
     c->models.models = &c->model;
     c->models.count = 1U;
     c->endpoint.name = c->options.endpoint_name;
     c->endpoint.base_url = c->options.base_url;
-    c->endpoint.api_key = c->options.backend == COG_CLI_BACKEND_REAL ? c->secret : NULL;
+    c->endpoint.api_key = c->options.backend == COG_CLI_BACKEND_REAL && c->secret[0] != '\0'
+        ? c->secret : NULL;
     c->endpoint.vtable = vtable;
     c->endpoint.models = &c->models;
     c->endpoint.implementation_config = c->options.backend == COG_CLI_BACKEND_REAL
@@ -906,6 +933,18 @@ cog_result_t cli_configuration_selected_child_new(cog_cli_configuration_t **out,
         c->options.endpoint_name = selected->endpoint_name;
         c->options.parallel_tool_calls = selected->parallel_tool_calls;
         c->options.parallel_tool_calls_set = selected->parallel_tool_calls_set;
+        c->options.allow_unauthenticated = selected->allow_unauthenticated;
+        c->options.model_tools_disabled = selected->model_tools_disabled;
+        c->options.single_tool_call = selected->single_tool_call;
+        c->options.model_context_window = selected->model_context_window;
+        c->options.model_output_ceiling = selected->model_output_ceiling;
+        if (selected->restrict_workspace_tools) c->tool_mask &= selected->workspace_tool_grants;
+        if (selected->model_tools_disabled) c->tool_mask = 0U;
+        if (selected->settings_v1 && selected->tool_policy == COG_CLI_TOOL_POLICY_DENY)
+            c->options.tool_policy = COG_CLI_TOOL_POLICY_DENY;
+        else if (selected->settings_v1 && selected->tool_policy == COG_CLI_TOOL_POLICY_ASK &&
+            c->options.tool_policy != COG_CLI_TOOL_POLICY_DENY)
+            c->options.tool_policy = COG_CLI_TOOL_POLICY_ASK;
 #define CAP(member) c->options.member = min_u32(c->options.member, selected->member)
         CAP(max_output_tokens); CAP(max_tool_rounds); CAP(max_retries);
         CAP(max_tool_ms); CAP(max_retry_elapsed_ms);
@@ -916,7 +955,8 @@ cog_result_t cli_configuration_selected_child_new(cog_cli_configuration_t **out,
     child_inputs(&c->options); c->options.net = net;
     if (parent->options.tool_policy == COG_CLI_TOOL_POLICY_DENY ||
         profile->policy == COG_CLI_CHILD_POLICY_DENY) c->options.tool_policy = COG_CLI_TOOL_POLICY_DENY;
-    else if (profile->policy == COG_CLI_CHILD_POLICY_ASK) c->options.tool_policy = COG_CLI_TOOL_POLICY_ASK;
+    else if (profile->policy == COG_CLI_CHILD_POLICY_ASK && c->options.tool_policy != COG_CLI_TOOL_POLICY_DENY)
+        c->options.tool_policy = COG_CLI_TOOL_POLICY_ASK;
 #define NARROW_U32(member) if (profile->member != 0U) c->options.member = min_u32(c->options.member, profile->member)
     NARROW_U32(max_output_tokens);
     NARROW_U32(max_tool_rounds);
@@ -1007,14 +1047,16 @@ static cog_result_t bootstrap_valid(const bootstrap_view_t *v)
     for (size_t i = 0U; i < B_FIELDS; ++i) {
         size_t len = v->length[i];
         if (i == B_SECRET) {
-            if (len == 0U) return COG_ERROR_PROTOCOL;
+            if ((len == 0U) != o->allow_unauthenticated) return COG_ERROR_PROTOCOL;
             if (len >= SECRET_BYTES) return COG_ERROR_LIMIT;
             for (size_t j = 0U; j < len; ++j)
                 if (v->field[i][j] <= 32U || v->field[i][j] == 127U) return COG_ERROR_PROTOCOL;
             continue;
         }
         if (len >= FIELD_BYTES || (i == B_SESSION && len > 127U)) return COG_ERROR_LIMIT;
-        if (len == 0U && i != B_WORKSPACE && i != B_CA && i != B_SCOPE) return COG_ERROR_PROTOCOL;
+        if (i == B_REFERENCE && (len == 0U) != o->allow_unauthenticated) return COG_ERROR_PROTOCOL;
+        if (len == 0U && i != B_WORKSPACE && i != B_CA && i != B_SCOPE && i != B_REFERENCE)
+            return COG_ERROR_PROTOCOL;
         if (len == 0U) continue;
         if (memchr(v->field[i], '\0', len) != NULL) return COG_ERROR_PROTOCOL;
         aggregate += len + 1U;
@@ -1041,7 +1083,12 @@ static cog_result_t bootstrap_valid(const bootstrap_view_t *v)
             if (cog_cli_session_options_validate(&selector) != COG_OK) return COG_ERROR_PROTOCOL;
         }
     }
-    if (o->parallel_tool_calls_set && !chat) return COG_ERROR_PROTOCOL;
+    if (o->single_tool_call && (!o->parallel_tool_calls_set || o->parallel_tool_calls))
+        return COG_ERROR_PROTOCOL;
+    if (o->model_tools_disabled && (o->parallel_tool_calls_set || v->mask != 0U))
+        return COG_ERROR_PROTOCOL;
+    if (o->model_context_window && o->max_output_tokens > o->model_context_window)
+        return COG_ERROR_PROTOCOL;
     return unsupported_endpoint ? COG_ERROR_UNSUPPORTED : COG_OK;
 }
 /* Validate full outer framing/hash allocation-free, then borrow validated slices.
@@ -1079,7 +1126,8 @@ static cog_result_t bootstrap_read(const void *input, size_t length, bootstrap_v
     if (length < 4U) return COG_ERROR_PROTOCOL;
     bool scoped = memcmp(input, "CGB3", 4U) == 0;
     bool parallel = memcmp(input, "CGB4", 4U) == 0;
-    if (!parallel && !scoped && memcmp(input, "CGB1", 4U) != 0)
+    bool model = memcmp(input, "CGB5", 4U) == 0;
+    if (!model && !parallel && !scoped && memcmp(input, "CGB1", 4U) != 0)
         return memcmp(input, "CGB", 3U) == 0 ? COG_ERROR_UNSUPPORTED : COG_ERROR_PROTOCOL;
     memset(v, 0, sizeof(*v)); r.p = (const unsigned char *)input + 4U; r.left = length - 4U;
 #define READ(bytes, target, type) do { if (!read_number(&r, bytes, &number)) return COG_ERROR_PROTOCOL; target = (type)number; } while (0)
@@ -1110,12 +1158,24 @@ static cog_result_t bootstrap_read(const void *input, size_t length, bootstrap_v
     READ(4U, v->transport.service_quantum, uint32_t);
 #undef READ
 #undef READ_SIZE
-    if (!read_field(&r, v, B_CA) || ((scoped || parallel) && !read_field(&r, v, B_SCOPE)) ||
+    if (!read_field(&r, v, B_CA) || ((scoped || parallel || model) && !read_field(&r, v, B_SCOPE)) ||
         (scoped && !v->length[B_SCOPE])) return COG_ERROR_PROTOCOL;
-    if (parallel) {
-        if (!read_number(&r, 1U, &number) || number < 1U || number > 2U) return COG_ERROR_PROTOCOL;
-        v->options.parallel_tool_calls_set = true;
+    if (parallel || model) {
+        if (!read_number(&r, 1U, &number) || (parallel && number == 0U) || number > 2U)
+            return COG_ERROR_PROTOCOL;
+        v->options.parallel_tool_calls_set = number != 0U;
         v->options.parallel_tool_calls = number == 2U;
+        if (parallel && (v->length[B_ENDPOINT] != sizeof("openai.chat-completions") - 1U ||
+            memcmp(v->field[B_ENDPOINT], "openai.chat-completions", v->length[B_ENDPOINT]) != 0))
+            return COG_ERROR_PROTOCOL;
+    }
+    if (model) {
+        if (!read_number(&r, 1U, &number) || number > 7U) return COG_ERROR_PROTOCOL;
+        v->options.allow_unauthenticated = (number & 1U) != 0U;
+        v->options.model_tools_disabled = (number & 2U) != 0U;
+        v->options.single_tool_call = (number & 4U) != 0U;
+        if (!read_number(&r, 4U, &number)) return COG_ERROR_PROTOCOL;
+        v->options.model_context_window = (uint32_t)number;
     }
     if (r.left) return COG_ERROR_PROTOCOL;
     return bootstrap_valid(v);
@@ -1159,8 +1219,12 @@ cog_result_t cog_cli_configuration_bootstrap_encode(const cog_cli_configuration_
     fields[B_SCOPE] = c->options.tool_scope_base;
     bool scoped = fields[B_SCOPE] != NULL && fields[B_SCOPE][0] != 0;
     bool parallel = c->options.parallel_tool_calls_set;
-    if (scoped || parallel) bytes += 4U;
-    if (parallel) ++bytes;
+    bool model = c->options.allow_unauthenticated || c->options.model_tools_disabled ||
+        c->options.single_tool_call || c->options.model_context_window != 0U ||
+        (parallel && !is_chat_endpoint(c->options.endpoint_name));
+    if (scoped || parallel || model) bytes += 4U;
+    if (parallel || model) ++bytes;
+    if (model) bytes += 5U;
     v.generation = c->generation; v.mask = c->tool_mask; v.options = c->options;
     v.probe = *probe; v.transport = *transport;
 #define DEFAULT(member, value) if (v.transport.member == 0U) v.transport.member = value
@@ -1189,7 +1253,7 @@ cog_result_t cog_cli_configuration_bootstrap_encode(const cog_cli_configuration_
     if (c->instruction_attached) {
         memcpy(p, "CGB2", 4U); p += 4U; write_number(&p, bytes, 4U);
     }
-    memcpy(p, parallel ? "CGB4" : scoped ? "CGB3" : "CGB1", 4U); p += 4;
+    memcpy(p, model ? "CGB5" : parallel ? "CGB4" : scoped ? "CGB3" : "CGB1", 4U); p += 4;
 #define WRITE(member, width) write_number(&p, (uint64_t)(member), width)
     WRITE(v.generation, 8U); WRITE(v.options.tool_policy, 1U); WRITE(v.mask, 1U);
     WRITE(v.options.max_output_tokens, 4U); WRITE(v.options.max_tool_rounds, 4U);
@@ -1204,8 +1268,14 @@ cog_result_t cog_cli_configuration_bootstrap_encode(const cog_cli_configuration_
     WRITE(v.transport.chunks_per_request, 4U); WRITE(v.transport.service_quantum, 4U);
 #undef WRITE
     write_field(&p, &v, B_CA);
-    if (scoped || parallel) write_field(&p, &v, B_SCOPE);
-    if (parallel) write_number(&p, c->options.parallel_tool_calls ? 2U : 1U, 1U);
+    if (scoped || parallel || model) write_field(&p, &v, B_SCOPE);
+    if (parallel || model) write_number(&p, parallel ? (c->options.parallel_tool_calls ? 2U : 1U) : 0U, 1U);
+    if (model) {
+        uint32_t flags = (c->options.allow_unauthenticated ? 1U : 0U) |
+            (c->options.model_tools_disabled ? 2U : 0U) | (c->options.single_tool_call ? 4U : 0U);
+        write_number(&p, flags, 1U);
+        write_number(&p, c->options.model_context_window, 4U);
+    }
     if (c->instruction_attached) {
         write_number(&p, c->instructions.identity.catalog_generation, 8U);
         write_number(&p, c->instructions.identity.snapshot_id, 8U);
@@ -1342,14 +1412,18 @@ cog_result_t cli_configuration_runtime_new(cog_cli_configuration_t **out,const c
    const cog_endpoint_t *endpoint=config->provider.endpoint;
    bool chat = endpoint && endpoint->vtable == &cog_chat_completions_provider_vtable;
    if(endpoint==NULL || (!chat && endpoint->vtable!=&cog_openrouter_provider_vtable) ||
-      endpoint->implementation_config==NULL || endpoint->api_key==NULL || endpoint->api_key[0]=='\0') {
+      endpoint->implementation_config==NULL) {
      cog_cli_configuration_free(c);return COG_ERROR_UNSUPPORTED;
    }
    const cog_model_t *model=NULL;
    cog_result_t model_result=cog_endpoint_model_lookup(endpoint,config->provider.model_id,&model);
-   if(model_result!=COG_OK || model==NULL || model->capabilities!=(COG_MODEL_CAPABILITY_STREAMING|COG_MODEL_CAPABILITY_TOOLS)) {
+   const uint32_t supported = COG_MODEL_CAPABILITY_STREAMING | COG_MODEL_CAPABILITY_TOOLS;
+   if(model_result!=COG_OK || model==NULL || !(model->capabilities & COG_MODEL_CAPABILITY_STREAMING) ||
+      (model->capabilities & ~supported)) {
      cog_cli_configuration_free(c);return model_result!=COG_OK?model_result:COG_ERROR_UNSUPPORTED;
    }
+   o->model_tools_disabled = !(model->capabilities & COG_MODEL_CAPABILITY_TOOLS);
+   o->model_context_window = model->context_window;
    if((config->instruction_mode!=COG_RUNTIME_INSTRUCTIONS_DISABLED || config->provider.prompt_template!=NULL) &&
       config->provider.prompt_template!=(chat ? &cog_chat_completions_prompt_template : &cog_openrouter_prompt_template)) {
      cog_cli_configuration_free(c);return COG_ERROR_UNSUPPORTED;
@@ -1358,20 +1432,30 @@ cog_result_t cli_configuration_runtime_new(cog_cli_configuration_t **out,const c
       (model->context_window!=0U && config->limits.max_output_tokens>model->context_window)) {
      cog_cli_configuration_free(c);return COG_ERROR_UNSUPPORTED;
    }
-   size_t secret_bytes=strlen(endpoint->api_key);
-   if(secret_bytes>=sizeof(c->secret)){cog_cli_configuration_free(c);return COG_ERROR_LIMIT;}
-   for(size_t i=0U;i<secret_bytes;i++)if((unsigned char)endpoint->api_key[i]<=32U ||
-       (unsigned char)endpoint->api_key[i]==127U){cog_cli_configuration_free(c);return COG_ERROR_INVALID_ARG;}
-   memcpy(c->secret,endpoint->api_key,secret_bytes+1U);
-   o->credential_ref="resolved";
    o->endpoint_name=chat ? "openai.chat-completions" : "openrouter";
    o->workspace_root=config->workers->workspace_root;
-   if (chat) {
-     const cog_chat_completions_config_t *adapter = endpoint->implementation_config;
-     o->net = adapter->net;
-     o->parallel_tool_calls_set = adapter->parallel_tool_calls_set;
-     o->parallel_tool_calls = adapter->parallel_tool_calls;
-   } else o->net=((const cog_openrouter_config_t *)endpoint->implementation_config)->net;
+#define SELECT_ADAPTER(type) do { \
+     const type *adapter = endpoint->implementation_config; \
+     o->net = adapter->net; \
+     o->parallel_tool_calls_set = adapter->parallel_tool_calls_set; \
+     o->parallel_tool_calls = adapter->parallel_tool_calls; \
+     o->single_tool_call = adapter->limits.max_tool_calls == 1U && \
+        o->parallel_tool_calls_set && !o->parallel_tool_calls; \
+     o->allow_unauthenticated = adapter->allow_unauthenticated && endpoint->api_key == NULL; \
+   } while (0)
+   if (chat) SELECT_ADAPTER(cog_chat_completions_config_t);
+   else SELECT_ADAPTER(cog_openrouter_config_t);
+#undef SELECT_ADAPTER
+   if (endpoint->api_key != NULL && *endpoint->api_key) {
+     size_t secret_bytes=strlen(endpoint->api_key);
+     if(secret_bytes>=sizeof(c->secret)){cog_cli_configuration_free(c);return COG_ERROR_LIMIT;}
+     for(size_t i=0U;i<secret_bytes;i++)if((unsigned char)endpoint->api_key[i]<=32U ||
+         (unsigned char)endpoint->api_key[i]==127U){cog_cli_configuration_free(c);return COG_ERROR_INVALID_ARG;}
+     memcpy(c->secret,endpoint->api_key,secret_bytes+1U);
+     o->credential_ref="resolved";
+   } else if (!o->allow_unauthenticated) {
+     cog_cli_configuration_free(c);return COG_ERROR_UNSUPPORTED;
+   }
    c->endpoint_present=true;
  }
  {

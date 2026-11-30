@@ -154,17 +154,22 @@ static cog_result_t chat_connect(const cog_endpoint_t *e, cog_provider_t **out, 
     *out = NULL;
     if (e == NULL)
         return COG_ERROR_NULL_PTR;
-    if (e->implementation_config == NULL || e->base_url == NULL ||
-        e->api_key == NULL || e->api_key[0] == '\0')
-        return COG_ERROR_INVALID_ARG;
-    if (!valid_base_url(e->base_url, standard) || strchr(e->api_key, '\r') != NULL ||
-        strchr(e->api_key, '\n') != NULL)
+    if (e->implementation_config == NULL || e->base_url == NULL)
         return COG_ERROR_INVALID_ARG;
     const cog_chat_completions_config_t *chat = standard ? e->implementation_config : NULL;
     const cog_openrouter_config_t transport = chat
-        ? (cog_openrouter_config_t){.net=chat->net, .limits=chat->limits, .service_quantum=chat->service_quantum}
+        ? (cog_openrouter_config_t){.net=chat->net, .limits=chat->limits,
+            .service_quantum=chat->service_quantum,
+            .parallel_tool_calls_set=chat->parallel_tool_calls_set,
+            .parallel_tool_calls=chat->parallel_tool_calls,
+            .allow_unauthenticated=chat->allow_unauthenticated}
         : *(const cog_openrouter_config_t *)e->implementation_config;
     const cog_openrouter_config_t *cfg = &transport;
+    if (!valid_base_url(e->base_url, standard) ||
+        (e->api_key == NULL && !cfg->allow_unauthenticated) ||
+        (e->api_key != NULL && (e->api_key[0] == '\0' ||
+            strchr(e->api_key, '\r') != NULL || strchr(e->api_key, '\n') != NULL)))
+        return COG_ERROR_INVALID_ARG;
     const cog_provider_limits_t *l = &cfg->limits;
     if (cfg->net == NULL)
         return COG_ERROR_INVALID_ARG;
@@ -194,10 +199,8 @@ static cog_result_t chat_connect(const cog_endpoint_t *e, cog_provider_t **out, 
     if (p == NULL)
         return COG_ERROR_NOMEM;
     p->standard = standard;
-    if (chat) {
-        p->parallel_set = chat->parallel_tool_calls_set;
-        p->parallel = chat->parallel_tool_calls;
-    }
+    p->parallel_set = cfg->parallel_tool_calls_set;
+    p->parallel = cfg->parallel_tool_calls;
     p->base.vtable = standard ? &cog_chat_completions_provider_vtable : &cog_openrouter_provider_vtable;
     p->endpoint = e;
     p->config = *cfg;
@@ -249,6 +252,27 @@ static cog_result_t chat_connect(const cog_endpoint_t *e, cog_provider_t **out, 
     *out = &p->base;
     return COG_OK;
 }
+static cog_result_t request_headers(or_provider *p, char *output)
+{
+    static const char authorization[] = "Authorization: Bearer ";
+    static const char content[] = "Content-Type: application/json\nAccept: text/event-stream";
+    const char *key = p->endpoint->api_key;
+    size_t key_bytes = key == NULL ? 0U : strlen(key);
+    size_t prefix = key == NULL ? 0U : sizeof(authorization);
+    size_t capacity = p->config.limits.request_bytes;
+    if (capacity < sizeof(content) + prefix || key_bytes > capacity - sizeof(content) - prefix)
+        return COG_ERROR_LIMIT;
+    if (output != NULL) {
+        if (key != NULL) {
+            memcpy(output, authorization, sizeof(authorization) - 1U);
+            memcpy(output + sizeof(authorization) - 1U, key, key_bytes);
+            output[prefix + key_bytes - 1U] = '\n';
+        }
+        memcpy(output + prefix + key_bytes, content, sizeof(content));
+    }
+    return COG_OK;
+}
+
 static cog_result_t compatibility(or_provider *p,
                                    const cog_provider_request_t *r)
 {
@@ -266,14 +290,7 @@ static cog_result_t compatibility(or_provider *p,
         return COG_ERROR_UNSUPPORTED;
     if (model->context_window != 0U && r->max_tokens > model->context_window)
         return COG_ERROR_LIMIT;
-    size_t kn = strlen(p->endpoint->api_key);
-    static const char prefix[] = "Authorization: Bearer ";
-    static const char suffix[] =
-        "\nContent-Type: application/json\nAccept: text/event-stream";
-    if (kn > SIZE_MAX - sizeof(prefix) - sizeof(suffix) ||
-        sizeof(prefix) + kn + sizeof(suffix) > p->config.limits.request_bytes)
-        return COG_ERROR_LIMIT;
-    return COG_OK;
+    return request_headers(p, NULL);
 }
 static cog_result_t preflight(cog_provider_t *base,
     const cog_provider_request_t *r, cog_provider_preflight_stage_t stage)
@@ -331,16 +348,9 @@ static cog_result_t send_request(cog_provider_t *base,
         !yyjson_mut_obj_add_val(p->opaque_doc, root, "reasoning_details",
                                 p->details))
         return COG_ERROR_LIMIT;
-    size_t kn = strlen(p->endpoint->api_key);
-    static const char prefix[] = "Authorization: Bearer ";
-    static const char suffix[] =
-        "\nContent-Type: application/json\nAccept: text/event-stream";
-    if (kn > SIZE_MAX - sizeof(prefix) - sizeof(suffix) ||
-        sizeof(prefix) + kn + sizeof(suffix) > p->config.limits.request_bytes)
-        return COG_ERROR_LIMIT;
-    memcpy(p->headers, prefix, sizeof(prefix) - 1U);
-    memcpy(p->headers + sizeof(prefix) - 1U, p->endpoint->api_key, kn);
-    memcpy(p->headers + sizeof(prefix) - 1U + kn, suffix, sizeof(suffix));
+    rc = request_headers(p, p->headers);
+    if (rc != COG_OK)
+        return rc;
     rc = (p->standard ? cog_net_request_http_or_https : cog_net_request)(p->config.net, "POST", p->url, p->headers, p->request,
                          len, &p->request_id);
     wipe(p->headers, p->config.limits.request_bytes);

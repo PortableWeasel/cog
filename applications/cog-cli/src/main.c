@@ -145,13 +145,22 @@ int main(int argc, char **argv)
     cog_cli_saved_selection_t selection = {0};
     if (host_options.profile || host_options.agent) {
         rc = cog_cli_load_selection(host_options.profile, host_options.agent, &options, &selection);
-        if (rc != COG_OK) {
-            fputs(rc == COG_ERROR_NOT_FOUND ? "cog-cli: unknown saved profile, agent or required reference\n" :
-                "cog-cli: could not resolve saved profile or agent\n", stderr);
-            goto done;
-        }
+    } else if (host_options.role == COG_CLI_HOST_STANDALONE ||
+        host_options.role == COG_CLI_HOST_HEADLESS) {
+        const bool select_profile = options.session_action != COG_CLI_SESSION_LIST &&
+            options.session_action != COG_CLI_SESSION_RECOVER && options.backend != COG_CLI_BACKEND_MOCK &&
+            !(options.explicit_options & (COG_CLI_OPT_ENDPOINT | COG_CLI_OPT_BASE_URL | COG_CLI_OPT_CREDENTIAL));
+        rc = cog_cli_load_defaults(&options, &selection, select_profile);
     }
-    bool pinned = host_options.agent || selection.profile.system_prompt_file[0];
+    if (rc != COG_OK) {
+        fputs(rc == COG_ERROR_NOT_FOUND ? "cog-cli: unknown saved profile, model, agent or required reference\n" :
+            "cog-cli: could not resolve saved settings\n", stderr);
+        goto done;
+    }
+    bool pinned = selection.agent_file[0] || selection.profile.system_prompt_file[0] ||
+        selection.profile.agent_count != 0U;
+    bool composed_host = (pinned || options.restrict_workspace_tools) &&
+        host_options.role == COG_CLI_HOST_HEADLESS;
     if (host_options.adopt_legacy && !pinned) { rc = COG_ERROR_INVALID_ARG; goto done; }
     host_options.application = options;
     if (host_options.role == COG_CLI_HOST_HEADLESS) {
@@ -171,10 +180,9 @@ int main(int argc, char **argv)
             host_options.runtime.worker_socket = host_options.default_worker;
         }
         host_options.runtime.resolve_profile = cog_cli_load_child_profile;
-        if (!pinned) host_options.runtime.prepared_root = &candidate;
+        if (!composed_host) host_options.runtime.prepared_root = &candidate;
     }
-    bool pinned_host = pinned && host_options.role == COG_CLI_HOST_HEADLESS;
-    if (host_options.role != COG_CLI_HOST_STANDALONE && !pinned_host) {
+    if (host_options.role != COG_CLI_HOST_STANDALONE && !composed_host) {
         (void)sigemptyset(&signals);
         (void)sigaddset(&signals, SIGINT); (void)sigaddset(&signals, SIGTERM);
         if (sigprocmask(SIG_BLOCK, &signals, &old_mask) != 0) { rc = COG_ERROR_IO; goto done; }
@@ -205,10 +213,11 @@ int main(int argc, char **argv)
         effective->session_action != COG_CLI_SESSION_RECOVER;
     bool real = effective->backend == COG_CLI_BACKEND_REAL && execution;
     size_t context = cog_cli_configuration_options(candidate)->max_context_bytes;
-    if (pinned && (!real || effective->store_mode != COG_CLI_STORE_DURABLE)) {
+    if (pinned && (!real || (effective->store_mode != COG_CLI_STORE_DURABLE &&
+        (!options.settings_v1 || composed_host)))) {
         rc = COG_ERROR_UNSUPPORTED; goto done;
     }
-    if (execution && !pinned_host) {
+    if (execution && !composed_host) {
         rc = cog_cli_observer_new(&observer, 4U);
         if (rc != COG_OK) goto done;
     }
@@ -236,18 +245,19 @@ int main(int argc, char **argv)
         rc = cog_cli_terminal_recover(candidate, signal_fd);
         goto done;
     }
-    bool local_children = !pinned_host && host_options.profile && real && effective->workspace_root &&
+    bool local_children = !composed_host && (host_options.profile || options.restrict_workspace_tools) &&
+        real && effective->workspace_root && !effective->model_tools_disabled &&
         effective->store_mode == COG_CLI_STORE_DURABLE &&
         effective->tool_policy != COG_CLI_TOOL_POLICY_DENY &&
         (effective->session_action == COG_CLI_SESSION_NEW ||
          effective->session_action == COG_CLI_SESSION_RESUME) &&
         effective->background_job_timeout_ms == 0U;
-    if (pinned || local_children || effective->background_job_timeout_ms != 0U) {
-        if (pinned_host && options.session_action != COG_CLI_SESSION_NEW && options.session_action != COG_CLI_SESSION_RESUME) {
-            fputs("cog-cli: pinned headless sessions support new sessions and --resume\n", stderr);
+    if (pinned || composed_host || local_children || effective->background_job_timeout_ms != 0U) {
+        if (composed_host && options.session_action != COG_CLI_SESSION_NEW && options.session_action != COG_CLI_SESSION_RESUME) {
+            fputs("cog-cli: saved settings support new headless sessions and --resume\n", stderr);
             rc = COG_ERROR_UNSUPPORTED; goto done;
         }
-        if (pinned_host) {
+        if (composed_host) {
             host_options.runtime.root_options = effective;
             host_options.runtime.net_config = &config;
             host_options.runtime.signal_fd = signal_fd;
@@ -255,7 +265,7 @@ int main(int argc, char **argv)
         }
         rc = cog_cli_terminal_run_saved(candidate, &selection, host_options.agent,
             host_options.adopt_legacy, local_children, net, observer, signal_fd,
-            pinned_host ? &host_options.runtime : NULL);
+            composed_host ? &host_options.runtime : NULL);
         goto done;
     }
     cog_cli_configuration_free(candidate); candidate = NULL;

@@ -31,6 +31,52 @@ static cog_result_t read_settings_source(cog_instruction_source_reader_t *reader
   return COG_OK;
 }
 
+static bool metadata_delimiter(const char *line, size_t length)
+{
+  if (length != 0U && line[length - 1U] == '\r') --length;
+  return length == 3U && memcmp(line, "---", 3U) == 0;
+}
+
+static cog_result_t read_profile_agent(cog_instruction_source_reader_t *reader,
+    const cog_settings_profile_agent_t *agent, unsigned precedence, char *identity, size_t capacity,
+    cog_instruction_source_t *source)
+{
+  if (!*agent->name || !*agent->instructions_file ||
+      !memchr(agent->name, '\0', sizeof(agent->name)) ||
+      !memchr(agent->instructions_file, '\0', sizeof(agent->instructions_file)))
+    return COG_ERROR_INVALID_ARG;
+  int written = snprintf(identity, capacity, "settings-agent.%s", agent->name);
+  if (written < 0 || (size_t)written >= capacity) return COG_ERROR_LIMIT;
+  cog_result_t rc = read_settings_source(reader, COG_INSTRUCTION_HOST, agent->instructions_file, source);
+  if (rc != COG_OK) return rc;
+  source->root_id = identity;
+  source->precedence = precedence;
+  const char *text = source->text, *end = text + source->text_bytes;
+  const char *line = memchr(text, '\n', source->text_bytes);
+  if (!metadata_delimiter(text, (size_t)((line ? line : end) - text))) return COG_OK;
+  while (line != NULL && ++line < end) {
+    const char *next = memchr(line, '\n', (size_t)(end - line));
+    if (metadata_delimiter(line, (size_t)((next ? next : end) - line))) {
+      source->text = next ? next + 1U : end;
+      source->text_bytes = (size_t)(end - source->text);
+      return COG_OK;
+    }
+    line = next;
+  }
+  return COG_ERROR_PROTOCOL;
+}
+
+static cog_result_t copy_settings_source(cog_instruction_source_t *source)
+{
+  if (source->text_bytes == SIZE_MAX) return COG_ERROR_LIMIT;
+  char *text = malloc(source->text_bytes + 1U);
+  if (text == NULL) return COG_ERROR_NOMEM;
+  memcpy(text, source->text, source->text_bytes);
+  text[source->text_bytes] = '\0';
+  source->text = text;
+  return COG_OK;
+}
+
 cog_result_t cog_runtime_settings_snapshot_new(cog_instruction_snapshot_t **out,
     const cog_runtime_settings_sources_t *sources,
     const cog_instruction_limits_t *limits, const cog_instruction_selection_t *selection)
@@ -38,10 +84,15 @@ cog_result_t cog_runtime_settings_snapshot_new(cog_instruction_snapshot_t **out,
   if (!out) return COG_ERROR_NULL_PTR;
   *out = NULL;
   if (!sources || !limits || !selection || !sources->directory) return COG_ERROR_NULL_PTR;
-  if ((!sources->system_prompt_file && !sources->agent_file) ||
-      ((sources->agent_file == NULL) != (selection->agent_name == NULL)) ||
+  if (sources->profile_agent_count > COG_SETTINGS_PROFILE_AGENTS_MAX)
+    return COG_ERROR_LIMIT;
+  if (sources->profile_agent_count && !sources->profile_agents) return COG_ERROR_NULL_PTR;
+  const size_t expected = (sources->system_prompt_file ? 1U : 0U) +
+      (sources->agent_file ? 1U : 0U) + sources->profile_agent_count;
+  if (!expected || ((sources->agent_file == NULL) != (selection->agent_name == NULL)) ||
       sources->catalog_generation == 0U)
     return COG_ERROR_INVALID_ARG;
+  if (expected > limits->max_sources) return COG_ERROR_LIMIT;
 
   const cog_instruction_source_root_t root = {"settings", sources->directory};
   cog_instruction_source_config_t config = {&root, 1U, sources->reader_limits};
@@ -50,26 +101,28 @@ cog_result_t cog_runtime_settings_snapshot_new(cog_instruction_snapshot_t **out,
   if (config.limits.max_total_bytes > limits->max_total_bytes)
     config.limits.max_total_bytes = limits->max_total_bytes;
   cog_instruction_source_reader_t *reader = NULL;
-  cog_instruction_source_t inputs[2];
-  size_t count = 0U;
-  char *prompt = NULL;
+  cog_instruction_source_t inputs[COG_SETTINGS_PROFILE_AGENTS_MAX + 2U];
+  char identities[COG_SETTINGS_PROFILE_AGENTS_MAX][sizeof("settings-agent.") + COG_SETTINGS_NAME_CAPACITY];
+  size_t count = 0U, total_bytes = 0U;
   cog_result_t rc = cog_instruction_source_reader_new(&reader, &config, NULL);
-  if (rc == COG_OK && sources->system_prompt_file)
-    rc = read_settings_source(reader, COG_INSTRUCTION_HOST, sources->system_prompt_file,
-        &inputs[count++]);
-  if (rc == COG_OK && sources->agent_file) {
-    if (count) {
-      size_t size = inputs[0].text_bytes + 1U;
-      prompt = malloc(size);
-      if (!prompt) rc = COG_ERROR_NOMEM;
-      else {
-        memcpy(prompt, inputs[0].text, size);
-        inputs[0].text = prompt;
-      }
+  for (size_t i = 0; rc == COG_OK && i < expected; ++i) {
+    size_t first_agent = sources->system_prompt_file != NULL;
+    if (i < first_agent) {
+      rc = read_settings_source(reader, COG_INSTRUCTION_HOST, sources->system_prompt_file, &inputs[i]);
+    } else if (i - first_agent < sources->profile_agent_count) {
+      size_t role = i - first_agent;
+      rc = read_profile_agent(reader, &sources->profile_agents[role], (unsigned)(role + 1U),
+          identities[role], sizeof(identities[role]), &inputs[i]);
+    } else {
+      rc = read_settings_source(reader, COG_INSTRUCTION_AGENT, sources->agent_file, &inputs[i]);
     }
-    if (rc == COG_OK)
-      rc = read_settings_source(reader, COG_INSTRUCTION_AGENT, sources->agent_file,
-          &inputs[count++]);
+    if (rc == COG_OK && inputs[i].text_bytes > config.limits.max_total_bytes - total_bytes)
+      rc = COG_ERROR_LIMIT;
+    if (rc == COG_OK) rc = copy_settings_source(&inputs[i]);
+    if (rc == COG_OK) {
+      total_bytes += inputs[i].text_bytes;
+      ++count;
+    }
   }
   cog_instruction_catalog_t *catalog = NULL;
   if (rc == COG_OK && sources->workspace_reader) {
@@ -82,7 +135,7 @@ cog_result_t cog_runtime_settings_snapshot_new(cog_instruction_snapshot_t **out,
       rc = cog_instruction_snapshot_new(out, catalog, limits, selection, NULL, 0U, NULL);
   }
   cog_instruction_catalog_free(catalog);
-  free(prompt);
+  for (size_t i = 0; i < count; ++i) free((void *)inputs[i].text);
   cog_result_t closed = cog_instruction_source_reader_free(reader);
   if (rc == COG_OK && closed != COG_OK) {
     cog_instruction_snapshot_free(*out);
@@ -1286,6 +1339,8 @@ cog_result_t cli_runtime_child_snapshot(cog_instruction_snapshot_t **out,
     const cog_settings_profile_t *profile, const cog_cli_options_t *selected,
     const cog_cli_configuration_t *parent, const cog_cli_child_profile_t *ceiling)
 {
+    if (out == NULL) return COG_ERROR_NULL_PTR;
+    *out = NULL;
     const cog_instruction_limits_t limits = {64U,32U,4096U,65536U,8192U,131072U,128U,16U,16U,16U};
     const cog_instruction_source_limits_t reader_limits = {1U,4096U,65536U,131072U,64U,32U,64U,8192U};
     const cog_cli_options_t *root = cog_cli_configuration_options(parent);
@@ -1322,6 +1377,26 @@ cog_result_t cli_runtime_child_snapshot(cog_instruction_snapshot_t **out,
         m.max_tool_rounds = root->max_tool_rounds;
         m.max_output_tokens = root->max_output_tokens;
     }
+    cog_prompt_tool_binding_t selected_bindings[16];
+    if (selected->settings_v1) {
+        if (prompt.tool_count > sizeof(selected_bindings) / sizeof(selected_bindings[0]))
+            return COG_ERROR_LIMIT;
+        size_t selected_count = 0U;
+        for (size_t i = 0; i < prompt.tool_count && !selected->model_tools_disabled; ++i) {
+            cog_prompt_tool_binding_t binding = prompt.tools[i];
+            bool granted = true;
+            for (size_t t = 0; t < cog_workspace_tools.count; ++t)
+                if (binding.descriptor == &cog_workspace_tools.tools[t])
+                    granted = (selected->workspace_tool_grants & (1U << t)) != 0U;
+            if (!granted) continue;
+            if (selected->tool_policy == COG_CLI_TOOL_POLICY_DENY) continue;
+            if (selected->tool_policy == COG_CLI_TOOL_POLICY_ASK && binding.policy == COG_PROMPT_TOOL_ALLOW)
+                binding.policy = COG_PROMPT_TOOL_ASK;
+            selected_bindings[selected_count++] = binding;
+        }
+        prompt.tools = selected_bindings;
+        prompt.tool_count = selected_count;
+    }
     cog_instruction_selection_t selection = {.snapshot_id = 1U, .workspace_root_id = m.workspace_root_id,
         .scope = m.scope, .agent_name = m.agent_name, .skill_names = m.active_skills,
         .skill_count = m.active_skill_count, .model_id = selected->model_id,
@@ -1337,16 +1412,19 @@ cog_result_t cli_runtime_child_snapshot(cog_instruction_snapshot_t **out,
         const cog_instruction_source_root_t workspace = {m.workspace_root_id, root->workspace_root};
         const cog_instruction_source_config_t reader = {&workspace, 1U, reader_limits};
         const cog_runtime_settings_sources_t sources = {.directory = directory,
-            .system_prompt_file = profile->system_prompt_file, .catalog_generation = 1U,
-            .reader_limits = reader_limits, .workspace_reader = root->workspace_root ? &reader : NULL};
+            .system_prompt_file = *profile->system_prompt_file ? profile->system_prompt_file : NULL,
+            .catalog_generation = 1U, .reader_limits = reader_limits,
+            .workspace_reader = root->workspace_root ? &reader : NULL,
+            .profile_agents = profile->agents, .profile_agent_count = profile->agent_count};
         return cog_runtime_settings_snapshot_new(out, &sources, &limits, &selection);
     }
 
-    /* Keep the selected role, workspace sources, skills and host instructions from
-     * the restricted parent snapshot. Reuse an already pinned copy of the same file. */
-    cog_instruction_source_t *catalog_sources = calloc(m.source_count + 1U, sizeof(*catalog_sources));
-    cog_instruction_source_t *additions = calloc(m.source_count + 1U, sizeof(*additions));
-    if (!catalog_sources || !additions) {
+    /* Carry the restricted workspace and skill sources. Named v1 profiles
+     * replace settings fragments with their own ordered selection. */
+    size_t slots = m.source_count + profile->agent_count + 1U;
+    cog_instruction_source_t *catalog_sources = calloc(slots, sizeof(*catalog_sources));
+    cog_instruction_source_t *additions = calloc(m.source_count, sizeof(*additions));
+    if (!catalog_sources || (!additions && m.source_count)) {
         free(catalog_sources);
         free(additions);
         return COG_ERROR_NOMEM;
@@ -1355,21 +1433,39 @@ cog_result_t cli_runtime_child_snapshot(cog_instruction_snapshot_t **out,
     bool read_prompt = profile->system_prompt_file[0] != 0;
     for (size_t i = 0; i < m.source_count; ++i) {
         const cog_instruction_source_t *source = &m.sources[i];
-        if (source->kind == COG_INSTRUCTION_AGENTS || source->kind == COG_INSTRUCTION_RESOURCE)
+        if (source->kind == COG_INSTRUCTION_AGENTS || source->kind == COG_INSTRUCTION_RESOURCE) {
             additions[addition_count++] = *source;
-        else catalog_sources[catalog_count++] = *source;
-        if (source->kind == COG_INSTRUCTION_HOST && !strcmp(source->root_id, "settings") &&
-            !strcmp(source->path, profile->system_prompt_file)) read_prompt = false;
+        } else if (source->kind == COG_INSTRUCTION_HOST && strcmp(source->root_id, "settings") == 0) {
+            bool same = strcmp(source->path, profile->system_prompt_file) == 0;
+            if (!profile->schema_version || same) catalog_sources[catalog_count++] = *source;
+            if (same) read_prompt = false;
+        } else if (!profile->schema_version || source->kind != COG_INSTRUCTION_HOST ||
+            strncmp(source->root_id, "settings-agent.", sizeof("settings-agent.") - 1U) != 0) {
+            catalog_sources[catalog_count++] = *source;
+        }
     }
     cog_instruction_source_reader_t *reader = NULL;
     cog_instruction_catalog_t *catalog = NULL;
+    char identities[COG_SETTINGS_PROFILE_AGENTS_MAX][sizeof("settings-agent.") + COG_SETTINGS_NAME_CAPACITY];
+    size_t stored_count = catalog_count;
     rc = COG_OK;
-    if (read_prompt) {
+    if (read_prompt || profile->agent_count) {
         const cog_instruction_source_root_t settings = {"settings", directory};
         const cog_instruction_source_config_t config = {&settings, 1U, reader_limits};
         rc = cog_instruction_source_reader_new(&reader, &config, NULL);
-        if (rc == COG_OK) rc = read_settings_source(reader, COG_INSTRUCTION_HOST,
-            profile->system_prompt_file, &catalog_sources[catalog_count++]);
+    }
+    if (rc == COG_OK && read_prompt) {
+        cog_instruction_source_t *source = &catalog_sources[catalog_count];
+        rc = read_settings_source(reader, COG_INSTRUCTION_HOST, profile->system_prompt_file, source);
+        if (rc == COG_OK) rc = copy_settings_source(source);
+        if (rc == COG_OK) ++catalog_count;
+    }
+    for (size_t i = 0; rc == COG_OK && i < profile->agent_count; ++i) {
+        cog_instruction_source_t *source = &catalog_sources[catalog_count];
+        rc = read_profile_agent(reader, &profile->agents[i], (unsigned)(i + 1U),
+            identities[i], sizeof(identities[i]), source);
+        if (rc == COG_OK) rc = copy_settings_source(source);
+        if (rc == COG_OK) ++catalog_count;
     }
     if (rc == COG_OK) rc = cog_instruction_catalog_new(&catalog, &limits, m.catalog_generation,
         catalog_sources, catalog_count, NULL);
@@ -1377,7 +1473,14 @@ cog_result_t cli_runtime_child_snapshot(cog_instruction_snapshot_t **out,
         additions, addition_count, NULL);
     cog_instruction_catalog_free(catalog);
     cog_result_t closed = cog_instruction_source_reader_free(reader);
+    if (rc == COG_OK && closed != COG_OK) {
+        cog_instruction_snapshot_free(*out);
+        *out = NULL;
+        rc = closed;
+    }
+    for (size_t i = stored_count; i < catalog_count; ++i)
+        free((void *)catalog_sources[i].text);
     free(catalog_sources);
     free(additions);
-    return rc == COG_OK ? closed : rc;
+    return rc;
 }

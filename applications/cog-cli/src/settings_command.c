@@ -109,20 +109,44 @@ static cog_result_t read_catalog(cog_net_ctx_t *net, cog_request_id_t id, char *
     }
 }
 
+static cog_result_t prefixed_path(const char *directory, const char *path, char *out, size_t capacity)
+{
+    int n = snprintf(out, capacity, "%s/%s", directory, path);
+    return n < 0 || (size_t)n >= capacity ? COG_ERROR_LIMIT : COG_OK;
+}
+
+static cog_result_t expand_path(const char *prefix, const char *suffix, char *path)
+{
+    if (prefix == NULL || !*prefix)
+        return COG_ERROR_NOT_FOUND;
+    char result[COG_SETTINGS_VALUE_CAPACITY];
+    cog_result_t rc = prefixed_path(prefix, suffix, result, sizeof(result));
+    if (rc == COG_OK) memcpy(path, result, strlen(result) + 1U);
+    return rc;
+}
+
 static cog_result_t discover(const char *directory, const char *name)
 {
     cog_settings_profile_t connection;
     cog_result_t rc = cog_settings_resolve_provider(directory, name, &connection);
     if (rc != COG_OK) return rc;
-    if (!*connection.credential_ref) return COG_ERROR_DENIED;
-    if (strncmp(connection.credential_ref, "env:", 4)) return COG_ERROR_UNSUPPORTED;
-    const char *env_name = connection.credential_ref + 4;
-    const char *letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_";
-    if (!*env_name || !strchr(letters, *env_name) ||
-        env_name[strspn(env_name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")])
-        return COG_ERROR_INVALID_ARG;
-    const char *token = getenv(env_name);
-    if (!token || !*token) return COG_ERROR_DENIED;
+    const char *token = NULL;
+    if (*connection.credential_ref) {
+        if (strncmp(connection.credential_ref, "env:", 4)) return COG_ERROR_UNSUPPORTED;
+        const char *env_name = connection.credential_ref + 4;
+        const char *letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_";
+        if (!*env_name || !strchr(letters, *env_name) ||
+            env_name[strspn(env_name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")])
+            return COG_ERROR_INVALID_ARG;
+        token = getenv(env_name);
+        if (!token || !*token) return COG_ERROR_DENIED;
+    } else if (!connection.schema_version) {
+        return COG_ERROR_DENIED;
+    }
+    if (connection.schema_version && *connection.ca_bundle && connection.ca_bundle[0] != '/') {
+        rc = expand_path(directory, connection.ca_bundle, connection.ca_bundle);
+        if (rc != COG_OK) return rc;
+    }
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return COG_ERROR_UNAVAILABLE;
     cog_net_config_t config = {.max_connections = 1, .host_runtime_initialized = true,
         .dependency_memory = COG_NET_DEPENDENCY_MEMORY_DYNAMIC,
@@ -217,6 +241,62 @@ int cog_cli_settings_command(int argc, char **argv)
     return 1;
 }
 
+static cog_result_t apply_saved_options(cog_cli_options_t *options, cog_settings_profile_t *profile)
+{
+    options->settings_v1 = profile->schema_version != 0U;
+#define SAVE(option, value, bit, present) do { \
+    if ((present) && !(options->explicit_options & (bit))) { \
+        options->option = (value); \
+        options->saved_limit_options |= (bit); \
+    } \
+} while (0)
+#define LIMIT(option, bit) SAVE(option, profile->limits.option, bit, profile->limits.option)
+    LIMIT(max_output_tokens, COG_CLI_OPT_OUTPUT_TOKENS);
+    LIMIT(max_tool_rounds, COG_CLI_OPT_TOOL_ROUNDS);
+    LIMIT(max_turn_ms, COG_CLI_OPT_TURN_MS);
+    LIMIT(max_tool_ms, COG_CLI_OPT_TOOL_MS);
+    LIMIT(max_tool_output_bytes, COG_CLI_OPT_TOOL_OUTPUT);
+    LIMIT(max_context_bytes, COG_CLI_OPT_CONTEXT);
+    SAVE(max_retries, profile->limits.max_retries, COG_CLI_OPT_RETRIES, profile->limits.retries_set);
+    LIMIT(max_retry_elapsed_ms, COG_CLI_OPT_RETRY_MS);
+#undef LIMIT
+    if (!options->settings_v1) return COG_OK;
+    cog_result_t rc = COG_OK;
+    const char *home = getenv("HOME");
+    if (strncmp(profile->workspace, "~/", 2U) == 0 && !(options->explicit_options & COG_CLI_OPT_WORKSPACE))
+        rc = expand_path(home, profile->workspace + 2U, profile->workspace);
+    if (rc == COG_OK && strncmp(profile->store_directory, "~/", 2U) == 0 &&
+        !(options->explicit_options & COG_CLI_OPT_STORE_DIR))
+        rc = expand_path(home, profile->store_directory + 2U, profile->store_directory);
+    if (rc != COG_OK) return rc;
+    SAVE(workspace_root, profile->workspace, COG_CLI_OPT_WORKSPACE, *profile->workspace);
+    SAVE(store_dir, profile->store_directory, COG_CLI_OPT_STORE_DIR, *profile->store_directory);
+    cog_cli_store_mode_t mode = strcmp(profile->store_mode, "durable") == 0
+        ? COG_CLI_STORE_DURABLE : COG_CLI_STORE_DISABLED;
+    SAVE(store_mode, mode, COG_CLI_OPT_STORE_MODE, *profile->store_mode);
+    cog_cli_tool_policy_t policy = strcmp(profile->tool_policy, "allow") == 0
+        ? COG_CLI_TOOL_POLICY_ALLOW : strcmp(profile->tool_policy, "ask") == 0
+            ? COG_CLI_TOOL_POLICY_ASK : COG_CLI_TOOL_POLICY_DENY;
+    SAVE(tool_policy, policy, COG_CLI_OPT_POLICY, *profile->tool_policy);
+    if (options->session_action == COG_CLI_SESSION_LIST || options->session_action == COG_CLI_SESSION_RECOVER)
+        return COG_OK;
+    SAVE(background_job_timeout_ms, profile->job_timeout_ms, COG_CLI_OPT_JOB_TIMEOUT, profile->job_timeout_set);
+    SAVE(max_tool_jobs, profile->job_max_retained, COG_CLI_OPT_JOB_COUNT, profile->job_max_retained);
+    SAVE(max_tool_job_output_bytes, profile->job_output_bytes, COG_CLI_OPT_JOB_OUTPUT, profile->job_output_bytes);
+#undef SAVE
+    return COG_OK;
+}
+
+static cog_result_t grant_workspace_tool(void *opaque, const char *path, const char *name)
+{
+    (void)path;
+    uint32_t *grants = opaque;
+    for (size_t i = 0; i < cog_workspace_tools.count; ++i)
+        if (strcmp(name, cog_workspace_tools.tools[i].name) == 0)
+            *grants |= (uint32_t)(1U << i);
+    return COG_OK;
+}
+
 cog_result_t cog_cli_load_selection(const char *name, const char *agent,
     cog_cli_options_t *options, cog_cli_saved_selection_t *selection)
 {
@@ -229,40 +309,69 @@ cog_result_t cog_cli_load_selection(const char *name, const char *agent,
     if (agent) {
         cog_settings_agent_t resolved;
         rc = cog_settings_resolve_agent(selection->directory, agent, name, model, &resolved);
-        if (rc == COG_OK) {
-            *profile = resolved.profile;
+        if (rc != COG_OK) return rc;
+        *profile = resolved.profile;
+        if (!profile->schema_version) {
             memcpy(selection->agent_file, resolved.instructions_file, strlen(resolved.instructions_file) + 1U);
+        } else {
+            size_t i = 0;
+            while (i < profile->agent_count && strcmp(profile->agents[i].name, agent) != 0)
+                ++i;
+            if (i == profile->agent_count) {
+                if (i == COG_SETTINGS_PROFILE_AGENTS_MAX) return COG_ERROR_LIMIT;
+                cog_settings_profile_agent_t *role = &profile->agents[profile->agent_count++];
+                memcpy(role->name, agent, strlen(agent) + 1U);
+                memcpy(role->instructions_file, resolved.instructions_file, strlen(resolved.instructions_file) + 1U);
+                memcpy(role->tools, resolved.tools, strlen(resolved.tools) + 1U);
+            }
         }
     } else {
         rc = cog_settings_resolve_profile(selection->directory, name, model, profile);
+        if (rc != COG_OK) return rc;
     }
-    if (rc != COG_OK) return rc;
-    if (!profile->credential_ref[0]) return COG_ERROR_NOT_FOUND;
+    if (!profile->schema_version && !profile->credential_ref[0]) return COG_ERROR_NOT_FOUND;
     options->endpoint_name = !strcmp(profile->contract, "openrouter.chat-completions")
         ? "openrouter" : profile->contract;
     options->model_id = profile->model;
     options->base_url = profile->base_url;
-    options->credential_ref = profile->credential_ref;
-#define SET_LIMIT(member, bit, present) do { \
-    if ((present) && !(options->explicit_options & (bit))) { \
-        options->member = profile->limits.member; \
-        options->saved_limit_options |= (bit); \
-    } \
-} while (0)
-    SET_LIMIT(max_output_tokens, COG_CLI_OPT_OUTPUT_TOKENS, profile->limits.max_output_tokens);
-    SET_LIMIT(max_tool_rounds, COG_CLI_OPT_TOOL_ROUNDS, profile->limits.max_tool_rounds);
-    SET_LIMIT(max_turn_ms, COG_CLI_OPT_TURN_MS, profile->limits.max_turn_ms);
-    SET_LIMIT(max_tool_ms, COG_CLI_OPT_TOOL_MS, profile->limits.max_tool_ms);
-    SET_LIMIT(max_tool_output_bytes, COG_CLI_OPT_TOOL_OUTPUT, profile->limits.max_tool_output_bytes);
-    SET_LIMIT(max_context_bytes, COG_CLI_OPT_CONTEXT, profile->limits.max_context_bytes);
-    SET_LIMIT(max_retries, COG_CLI_OPT_RETRIES, profile->limits.retries_set);
-    SET_LIMIT(max_retry_elapsed_ms, COG_CLI_OPT_RETRY_MS, profile->limits.max_retry_elapsed_ms);
-#undef SET_LIMIT
+    options->credential_ref = *profile->credential_ref ? profile->credential_ref : NULL;
+    options->allow_unauthenticated = profile->schema_version && options->credential_ref == NULL;
     options->parallel_tool_calls_set = profile->parallel_tool_calls_set;
     options->parallel_tool_calls = profile->parallel_tool_calls;
+    if (profile->schema_version) {
+        options->model_context_window = profile->context_window_tokens;
+        options->model_output_ceiling = profile->max_model_output_tokens;
+        options->single_tool_call = profile->tool_calls == COG_SETTINGS_TOOL_CALLS_SINGLE;
+        options->parallel_tool_calls = profile->tool_calls == COG_SETTINGS_TOOL_CALLS_PARALLEL;
+        options->parallel_tool_calls_set = options->single_tool_call || options->parallel_tool_calls;
+        options->model_tools_disabled = !options->parallel_tool_calls_set;
+        options->restrict_workspace_tools = true;
+        for (size_t i = 0; i < profile->agent_count; ++i) {
+            if (*profile->agents[i].tools) {
+                rc = cog_settings_visit_array(profile->agents[i].tools, grant_workspace_tool, &options->workspace_tool_grants);
+                if (rc != COG_OK) return rc;
+            }
+        }
+        if (*profile->ca_bundle && profile->ca_bundle[0] != '/') {
+            rc = expand_path(selection->directory, profile->ca_bundle, profile->ca_bundle);
+            if (rc != COG_OK) return rc;
+        }
+    }
     options->explicit_options |= COG_CLI_OPT_MODEL | COG_CLI_OPT_BASE_URL |
         COG_CLI_OPT_ENDPOINT | COG_CLI_OPT_CREDENTIAL;
-    return COG_OK;
+    return apply_saved_options(options, profile);
+}
+
+cog_result_t cog_cli_load_defaults(cog_cli_options_t *options, cog_cli_saved_selection_t *selection,
+    bool select_profile)
+{
+    cog_result_t rc = settings_directory(NULL, selection->directory);
+    if (rc == COG_OK) rc = cog_settings_resolve_defaults(selection->directory, &selection->profile);
+    if (rc == COG_ERROR_NOT_FOUND) return COG_OK;
+    if (rc != COG_OK) return rc;
+    if (select_profile && *selection->profile.profile_name)
+        return cog_cli_load_selection(NULL, NULL, options, selection);
+    return apply_saved_options(options, &selection->profile);
 }
 
 cog_result_t cog_cli_load_child_profile(const char *name, uint64_t generation,
@@ -285,7 +394,7 @@ cog_result_t cog_cli_load_child_profile(const char *name, uint64_t generation,
     options.store_mode = COG_CLI_STORE_DISABLED;
     options.explicit_options |= COG_CLI_OPT_BACKEND | COG_CLI_OPT_STORE_MODE;
     rc = cog_cli_configuration_new(out, &options, generation);
-    if (rc == COG_OK && (inherited || saved.profile.system_prompt_file[0]))
+    if (rc == COG_OK && (inherited || saved.profile.system_prompt_file[0] || saved.profile.agent_count))
         rc = cli_runtime_child_snapshot(instructions, inherited, saved.directory,
             &saved.profile, cog_cli_configuration_options(*out), parent, ceiling);
     return rc;

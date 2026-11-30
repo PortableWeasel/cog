@@ -16,9 +16,10 @@ typedef struct cog_chat_completions_config {
     uint32_t service_quantum; /**< Events per poll; zero selects 16. */
     bool parallel_tool_calls_set; /**< Emit parallel_tool_calls on requests with tools. */
     bool parallel_tool_calls; /**< Effective model offering setting when present. */
+    bool allow_unauthenticated; /**< Explicitly allow a NULL endpoint credential. */
 } cog_chat_completions_config_t;
 /** @brief Reads canonical messages for each request; the caller owns history.
- * Uses the exact HTTP(S) endpoint and resolved bearer credential. Emits
+ * Uses the exact HTTP(S) endpoint and optional resolved bearer credential. Emits
  * text, structured tool calls, usage and FINISH. Locally preflights opaque
  * continuation compatibility before send. No previous-response IDs or
  * adapter-owned conversation state. Single choice, text and function tools.

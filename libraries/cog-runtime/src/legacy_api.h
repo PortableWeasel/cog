@@ -262,7 +262,15 @@ typedef struct cog_cli_options {
      * when workspace tools are enabled. Resumes use the saved directory. */
     const char *working_directory;
     const char *tool_scope_base; /**< Runtime-owned instruction scope prefix. */
-    uint32_t saved_limit_options; /**< Limit fields supplied by named settings, below config file precedence. */
+    uint32_t saved_limit_options; /**< Fields supplied by named settings. */
+    bool settings_v1; /**< Version 1 settings precede legacy launch sources. */
+    bool allow_unauthenticated; /**< Explicit settings connection without a bearer reference. */
+    bool model_tools_disabled; /**< The selected offering does not declare tool calls. */
+    bool single_tool_call; /**< Admit a maximum of one tool call from each response. */
+    uint32_t model_context_window; /**< Model context tokens, zero when unknown. */
+    uint32_t model_output_ceiling; /**< Model output tokens, zero when unknown. */
+    bool restrict_workspace_tools; /**< Filter workspace tools to the settings grants. */
+    uint32_t workspace_tool_grants; /**< Bit set for each granted built-in workspace tool. */
 } cog_cli_options_t;
 
 /**

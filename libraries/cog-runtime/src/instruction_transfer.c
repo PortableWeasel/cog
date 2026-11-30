@@ -241,7 +241,7 @@ static cog_result_t bootstrap_shape(const cog_cli_instruction_bootstrap_t *b,
   if (b->configuration == NULL || b->configuration_bytes < 4U)
     return COG_ERROR_PROTOCOL;
   if (memcmp(b->configuration, "CGB1", 4U) != 0 && memcmp(b->configuration, "CGB3", 4U) != 0 &&
-      memcmp(b->configuration, "CGB4", 4U) != 0)
+      memcmp(b->configuration, "CGB4", 4U) != 0 && memcmp(b->configuration, "CGB5", 4U) != 0)
     return memcmp(b->configuration, "CGB", 3U) == 0 ? COG_ERROR_UNSUPPORTED
                                                     : COG_ERROR_PROTOCOL;
   cog_result_t rc = capsule_valid(&b->instructions, true);

@@ -24,6 +24,9 @@ typedef struct cog_openrouter_config {
        the shared transport, but never ack/consume another adapter's bytes. */
     cog_provider_limits_t limits; /**< Explicit nonzero reservation ceilings. */
     uint32_t service_quantum; /**< Max decoded events per poll; zero means 16. */
+    bool parallel_tool_calls_set; /**< Emit parallel_tool_calls on requests with tools. */
+    bool parallel_tool_calls; /**< Effective model offering setting when present. */
+    bool allow_unauthenticated; /**< Explicitly allow a NULL endpoint credential. */
 } cog_openrouter_config_t;
 /**
  * @brief Static adapter implementation, no implicit global initialization.
@@ -41,8 +44,8 @@ typedef struct cog_openrouter_config {
  * The first release accepts limits.max_json_depth in 1..256; connect returns
  * INVALID_ARG for a larger value. Depth preflight bounds recursive duplicate
  * and opaque-value equality traversal before strict parsing/copying.
- * endpoint.base_url must be HTTPS, api_key resolved and nonempty, and config
- * non-NULL. Credential copied only into owned in-flight request headers and
+ * endpoint.base_url must be HTTPS and config non-NULL. Supply a resolved,
+ * nonempty api_key unless the adapter explicitly allows unauthenticated use. Credential copied only into owned in-flight request headers and
  * cleared when released. No automatic redirects to another host, proxy use,
  * model fallback, transport retry, or live request during connect. Tools use
  * complete validated argument objects; continuation fields are retained and

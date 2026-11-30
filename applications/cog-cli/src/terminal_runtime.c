@@ -106,7 +106,10 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
 {
     const cog_cli_options_t *options = cog_cli_configuration_options(startup);
     const size_t context = options->max_context_bytes;
-    const bool pinned = agent != NULL || saved->profile.system_prompt_file[0] != '\0';
+    const bool pinned = saved->agent_file[0] || saved->profile.system_prompt_file[0] ||
+        saved->profile.agent_count != 0U;
+    const char *legacy_agent = saved->agent_file[0] ? agent : NULL;
+    const bool durable = options->store_mode == COG_CLI_STORE_DURABLE;
     const bool jobs = options->background_job_timeout_ms != 0U;
     if (context > (SIZE_MAX - INSTRUCTION_BYTES) / 32U) return COG_ERROR_LIMIT;
     if (adopt_legacy && !options->previous_processes_fenced) return COG_ERROR_DENIED;
@@ -137,8 +140,9 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
             .max_tool_jobs = jobs ? options->max_tool_jobs : 0U,
             .max_tool_job_output_bytes = jobs ? options->max_tool_job_output_bytes : 0U,
             .working_directory = options->working_directory},
-        .store = {.base_dir = options->store_dir, .require_owner = true,
-            .required_capabilities = pinned ? COG_STORE_CAP_CONTEXT_V3 : 0U,
+        .store = {.base_dir = options->store_dir, .require_owner = durable,
+            .backend = durable ? NULL : &cog_store_null_backend,
+            .required_capabilities = pinned && durable ? COG_STORE_CAP_CONTEXT_V3 : 0U,
             .max_record_bytes = context * 16U + CONTEXT_SLOTS * INSTRUCTION_BYTES},
         .limits = terminal_limits(options),
         .instruction_limits = {64U, 32U, 4096U, 65536U, 8192U, 131072U, 128U, 16U, 16U, 16U},
@@ -175,6 +179,8 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
             if (!config.tool_scope_base) { rc = COG_ERROR_DENIED; goto done; }
             config.sources = &reader;
         }
+    }
+    if (options->workspace_root && durable) {
         config.tools.table = &cog_workspace_tools;
         config.tools.bindings = bindings;
         if (cog_workspace_tools.count > sizeof(scopes) / sizeof(scopes[0]) - 1U) {
@@ -184,7 +190,9 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
         for (size_t i = 0; i < config.tools.binding_count; ++i) {
             const cog_tool_t *tool = &cog_workspace_tools.tools[i];
             const bool file = i == 0U || i == 2U;
-            bindings[i] = (cog_prompt_tool_binding_t){tool, policy};
+            const bool granted = !options->model_tools_disabled &&
+                (!options->restrict_workspace_tools || (options->workspace_tool_grants & (1U << i)));
+            bindings[i] = (cog_prompt_tool_binding_t){tool, granted ? policy : COG_PROMPT_TOOL_DENY};
             scopes[i] = (cog_runtime_scope_binding_t){tool, i == 3U ? "cwd" : "path", file ? NULL : "", file};
         }
         if (pinned) {
@@ -195,8 +203,11 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
             bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){
                 &cog_runtime_delegation_tools.tools[0], policy};
         if (jobs) {
-            bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_workspace_start_background_tool, policy};
-            bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_runtime_background_status_tool, policy};
+            const bool command_granted = !options->model_tools_disabled &&
+                (!options->restrict_workspace_tools || (options->workspace_tool_grants & COG_CLI_CHILD_COMMAND));
+            const cog_prompt_tool_policy_t jobs_policy = command_granted ? policy : COG_PROMPT_TOOL_DENY;
+            bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_workspace_start_background_tool, jobs_policy};
+            bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_runtime_background_status_tool, jobs_policy};
             config.scopes = scopes;
             scopes[config.scope_count++] = (cog_runtime_scope_binding_t){&cog_workspace_start_background_tool, "cwd", "", false};
         }
@@ -206,14 +217,15 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
         config.tools.bindings = bindings;
         if (cog_runtime_delegation_tools.count > sizeof(bindings) / sizeof(bindings[0]) - config.tools.binding_count) return COG_ERROR_LIMIT;
         for (size_t i = 0; i < cog_runtime_delegation_tools.count; ++i)
-            bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_runtime_delegation_tools.tools[i], policy};
+            bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_runtime_delegation_tools.tools[i],
+                options->model_tools_disabled ? COG_PROMPT_TOOL_DENY : policy};
         if (host->workers) {
             workers = (cog_runtime_workers_t){.executable = host->executable, .socket_path = host->worker_socket,
                 .workspace_root = options->workspace_root, .net_config = host->net_config,
                 .workers = host->workers, .children = host->children ? host->children : 4U,
                 .request_budget = host->child_requests ? host->child_requests : 64U,
                 .tool_mask = host->child_profile.tools, .shutdown_ms = 3000U,
-                .frame_bytes = 8U * 1024U * 1024U + 512U, .instruction_bytes = INSTRUCTION_BYTES};
+                .frame_bytes = 8U * 1024U * 1024U + 512U, .instruction_bytes = pinned ? INSTRUCTION_BYTES : 0U};
             config.workers = &workers;
             config.session.max_payload_bytes = context * 16U;
         }
@@ -223,8 +235,8 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
         rc = cog_cli_configuration_bind(configuration, &cog_openrouter_provider_vtable, NULL, NULL, &provider_limits);
     if (rc != COG_OK) goto done;
     endpoint = *cog_cli_configuration_endpoint(configuration);
-    endpoint.name = saved->profile.provider_name;
-    if (host) {
+    if (*saved->profile.provider_name) endpoint.name = saved->profile.provider_name;
+    if (host && !options->model_tools_disabled) {
         model = endpoint.models->models[0];
         model.capabilities |= COG_MODEL_CAPABILITY_TOOLS; /* The coordinator supplies delegation. */
         models = (cog_model_table_t){&model, 1U};
@@ -235,11 +247,12 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     if (pinned && (fresh || adopt_legacy)) {
         const cog_runtime_settings_sources_t sources = {.directory = saved->directory,
             .system_prompt_file = saved->profile.system_prompt_file[0] ? saved->profile.system_prompt_file : NULL,
-            .agent_file = agent ? saved->agent_file : NULL, .catalog_generation = 1U,
-            .reader_limits = reader_limits, .workspace_reader = config.sources};
+            .agent_file = legacy_agent ? saved->agent_file : NULL, .catalog_generation = 1U,
+            .reader_limits = reader_limits, .workspace_reader = config.sources,
+            .profile_agents = saved->profile.agents, .profile_agent_count = saved->profile.agent_count};
         const cog_instruction_selection_t selection = {.snapshot_id = 1U,
             .workspace_root_id = config.workspace_root_id,
-            .scope = config.tool_scope_base ? config.tool_scope_base : "", .agent_name = agent,
+            .scope = config.tool_scope_base ? config.tool_scope_base : "", .agent_name = legacy_agent,
             .provider_connection = endpoint.name, .model_id = options->model_id,
             .template_id = config.provider.prompt_template->id,
             .template_revision = config.provider.prompt_template->revision,
@@ -270,8 +283,17 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     if (rc == COG_OK && pinned && !fresh && !adopt_legacy) {
         cog_instruction_manifest_t manifest;
         rc = cog_instruction_snapshot_view(runtime->instructions, &manifest);
-        if (rc == COG_OK && ((agent == NULL) != (manifest.agent_name == NULL) ||
-            (agent && strcmp(agent, manifest.agent_name) != 0))) rc = COG_ERROR_UNSUPPORTED;
+        if (rc == COG_OK && ((legacy_agent == NULL) != (manifest.agent_name == NULL) ||
+            (legacy_agent && strcmp(legacy_agent, manifest.agent_name) != 0))) rc = COG_ERROR_UNSUPPORTED;
+        if (rc == COG_OK && agent && !legacy_agent) {
+            char identity[sizeof("settings-agent.") + COG_SETTINGS_NAME_CAPACITY];
+            int bytes = snprintf(identity, sizeof(identity), "settings-agent.%s", agent);
+            bool found = false;
+            if (bytes > 0 && (size_t)bytes < sizeof(identity))
+                for (size_t i = 0; i < manifest.source_count; ++i)
+                    found |= strcmp(manifest.sources[i].root_id, identity) == 0;
+            if (!found) rc = COG_ERROR_UNSUPPORTED;
+        }
         if (rc == COG_OK && options->workspace_root) {
             const char *working = cog_session_working_directory(runtime->app->session);
             rc = cog_workspace_resolve_directory(root, working ? working : ".", directory, sizeof(directory));

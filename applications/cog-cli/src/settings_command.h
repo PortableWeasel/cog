@@ -12,6 +12,10 @@ typedef struct cog_cli_saved_selection {
 /** Resolve a committed named profile or agent without looking up secrets. */
 cog_result_t cog_cli_load_selection(const char *profile, const char *agent,
     cog_cli_options_t *options, cog_cli_saved_selection_t *selection);
+/** Load v1 defaults, optionally resolving its default profile. Legacy stores
+ * and an absent committed file leave previously supplied options unchanged. */
+cog_result_t cog_cli_load_defaults(cog_cli_options_t *options, cog_cli_saved_selection_t *selection,
+    bool select_profile);
 /** Pin a named child connection, credential, trust path and restricted instructions at grant. */
 cog_result_t cog_cli_load_child_profile(const char *name, uint64_t generation,
     const cog_cli_configuration_t *parent, const cog_cli_child_profile_t *ceiling,

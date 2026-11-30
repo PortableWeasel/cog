@@ -7,22 +7,26 @@
 cog_result_t cog_model_catalog_request(cog_net_ctx_t *net, const char *contract,
     const char *base_url, const char *token, cog_request_id_t *id)
 {
-    if (!net || !contract || !base_url || !token || !id) return COG_ERROR_NULL_PTR;
+    if (!net || !contract || !base_url || !id) return COG_ERROR_NULL_PTR;
     bool standard = !strcmp(contract, "openai.chat-completions");
     if (!standard && strcmp(contract, "openrouter.chat-completions")) return COG_ERROR_UNSUPPORTED;
-    if (!*token) return COG_ERROR_DENIED;
-    for (const unsigned char *p = (const unsigned char *)token; *p; ++p)
-        if (*p <= 32U || *p == 127U) return COG_ERROR_INVALID_ARG;
+    if (token != NULL) {
+        if (!*token) return COG_ERROR_DENIED;
+        for (const unsigned char *p = (const unsigned char *)token; *p; ++p)
+            if (*p <= 32U || *p == 127U) return COG_ERROR_INVALID_ARG;
+    }
     char url[4112], header[8192];
     size_t n = strlen(base_url);
     if (!n || n >= sizeof(url) - sizeof("/models")) return COG_ERROR_INVALID_ARG;
     memcpy(url, base_url, n);
     if (url[n-1] == '/') --n;
     memcpy(url+n, "/models", sizeof("/models"));
-    int written = snprintf(header, sizeof(header), "Authorization: Bearer %s", token);
-    if (written < 0 || (size_t)written >= sizeof(header)) return COG_ERROR_LIMIT;
+    if (token != NULL) {
+        int written = snprintf(header, sizeof(header), "Authorization: Bearer %s", token);
+        if (written < 0 || (size_t)written >= sizeof(header)) return COG_ERROR_LIMIT;
+    }
     return (standard ? cog_net_request_http_or_https : cog_net_request)(
-        net, "GET", url, header, NULL, 0, id);
+        net, "GET", url, token != NULL ? header : NULL, NULL, 0, id);
 }
 
 cog_result_t cog_model_catalog_decode(const char *data, size_t len, void *scratch,

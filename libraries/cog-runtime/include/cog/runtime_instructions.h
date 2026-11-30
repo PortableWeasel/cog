@@ -6,13 +6,15 @@
 #ifndef COG_RUNTIME_INSTRUCTIONS_H
 #define COG_RUNTIME_INSTRUCTIONS_H
 #include <cog/instructions.h>
+#include <cog/settings.h>
 #include <cog/tool.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
 /** @brief Explicit instruction sources selected from committed settings.
- * Files are relative to the same absolute settings directory. A selected
+ * Files are relative to the same absolute settings directory. A legacy
  * agent file must declare the name in cog_instruction_selection_t.agent_name.
+ * Profile agents instead use their committed settings record identity.
  */
 typedef struct cog_runtime_settings_sources {
     const char *directory;
@@ -23,6 +25,11 @@ typedef struct cog_runtime_settings_sources {
     /** Optional reader for the initial workspace AGENTS.md chain. The
      * selection supplies the workspace root identity and relative scope. */
     const cog_instruction_source_config_t *workspace_reader;
+    /** Ordered settings-owned Markdown roles. Each becomes a separate
+     * fragment after the prompt, with its optional YAML header removed.
+     * These sources do not consult file metadata for authority. */
+    const cog_settings_profile_agent_t *profile_agents;
+    size_t profile_agent_count;
 } cog_runtime_settings_sources_t;
 
 /** @brief Prepare an owned startup or replacement snapshot from saved sources.

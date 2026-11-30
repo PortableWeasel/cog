@@ -275,11 +275,13 @@ static cog_result_t validate_config(const cog_runtime_config_t *c, const cog_cli
         c->scope_count != 0U) && c->background_job_timeout_ms == 0U) || c->workspace_root_id != NULL)
       return COG_ERROR_INVALID_ARG;
   } else {
-    if (!c->store.require_owner || c->store.backend == &cog_store_null_backend)
+    if (c->store.backend == &cog_store_null_backend) {
+      if (c->mode != COG_RUNTIME_NEW || c->instruction_mode != COG_RUNTIME_INSTRUCTIONS_PINNED ||
+          c->tools.binding_count != 0U) return COG_ERROR_UNSUPPORTED;
+    } else if (!c->store.require_owner || (c->store.backend != NULL &&
+        (c->store.backend->capabilities & COG_STORE_CAP_CONTEXT_V3) == 0U)) {
       return COG_ERROR_UNSUPPORTED;
-    if (c->store.backend != NULL &&
-        (c->store.backend->capabilities & COG_STORE_CAP_CONTEXT_V3) == 0U)
-      return COG_ERROR_UNSUPPORTED;
+    }
     if (c->instruction_mode == COG_RUNTIME_INSTRUCTIONS_ADOPT_LEGACY &&
         c->mode != COG_RUNTIME_RESUME)
       return COG_ERROR_INVALID_ARG;

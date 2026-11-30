@@ -9,7 +9,8 @@ extern "C" {
 #endif
 /** @brief Submit GET /models for OpenRouter (HTTPS) or OpenAI Chat Completions
  * (HTTP/S). Unknown contracts return UNSUPPORTED before submitting a request.
- * The committed base URL and bearer token are borrowed during submission.
+ * The committed base URL and optional bearer token are borrowed during
+ * submission. Pass NULL for an unauthenticated endpoint.
  * The caller owns net, drives the request and releases its ID.
  */
 cog_result_t cog_model_catalog_request(cog_net_ctx_t *net, const char *contract,

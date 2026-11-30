@@ -85,6 +85,25 @@ int main(void)
     assert(strcmp(exported_copy->secret,"typed-secret")==0 && strcmp(exported_copy->options.workspace_root,"/workspace")==0);
     assert(exported_copy->tool_mask==1U && exported_copy->generation==8U);
     cog_cli_configuration_free(exported_copy);cog_cli_configuration_free(exported);
+    endpoint.api_key = NULL;
+    adapter.allow_unauthenticated = true;
+    adapter.parallel_tool_calls_set = true;
+    adapter.limits.max_tool_calls = 1U;
+    assert(cli_configuration_runtime_new(&exported, &typed) == COG_OK);
+    assert(cli_configuration_runtime_paths(exported, "/workspace", "/state") == COG_OK);
+    assert(cog_cli_configuration_bootstrap_encode(exported, &probe, &net, again, sizeof(again), &m) == COG_OK);
+    assert(memcmp(again, "CGB5", 4U) == 0);
+    assert(cog_cli_configuration_bootstrap_new(&exported_copy, again, m,
+        (cog_net_ctx_t *)(void *)&net, &decoded_probe) == COG_OK);
+    assert(exported_copy->options.allow_unauthenticated && exported_copy->options.credential_ref == NULL);
+    assert(exported_copy->options.single_tool_call && exported_copy->options.parallel_tool_calls_set);
+    assert(!exported_copy->options.parallel_tool_calls && exported_copy->tool_mask == 1U);
+    cog_cli_configuration_free(exported_copy);
+    cog_cli_configuration_free(exported);
+    again[m - 5U] = 8U; /* Unknown capability flag. */
+    assert(cog_cli_configuration_bootstrap_new(&exported_copy, again, m,
+        (cog_net_ctx_t *)(void *)&net, &decoded_probe) == COG_ERROR_PROTOCOL);
+    assert(exported_copy == NULL);
     typed.instruction_mode=COG_RUNTIME_INSTRUCTIONS_DISABLED;bindings[1].policy=COG_PROMPT_TOOL_ASK;
     assert(cli_configuration_runtime_new(&exported,&typed)==COG_ERROR_UNSUPPORTED && exported==NULL);
     cog_cli_configuration_free(decoded);cog_cli_configuration_free(clone);

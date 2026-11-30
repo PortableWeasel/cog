@@ -114,3 +114,41 @@ This adds a settings-editor path upstream of scenario 08. The 20 core
 scenarios keep their current transaction, runtime and provider interfaces.
 Contract coverage is in `unit-settings-durability`, which exercises both
 file sync boundaries and compares reopened draft and committed values.
+
+
+## Version 1 profile launch
+
+```mermaid
+sequenceDiagram
+    participant CLI
+    participant Settings
+    participant Runtime
+    participant Provider
+    CLI->>Settings: resolve a committed default or named profile
+    Settings-->>CLI: provider, effective model, ordered sources, defaults
+    CLI->>Runtime: prepare bounded instruction snapshot and host bindings
+    alt Selected source fails
+        Runtime-->>CLI: fail preparation
+    else All selected sources read
+        CLI->>Runtime: start one immutable generation
+        Runtime->>Provider: send service ID, output budget and ordered instructions
+    end
+```
+
+| Trace step | Public contract |
+|---|---|
+| Resolve one committed selection | [`cog_settings_resolve_profile`](../../libraries/cog-config/include/cog/settings.h) |
+| Compose ordered agent bodies | [`cog_runtime_settings_snapshot_new`](../../libraries/cog-runtime/include/cog/runtime_instructions.h) |
+| Apply model limits and protocol | [`cog_model_t`](../../libraries/cog-provider/include/cog/endpoint.h), [`cog_chat_completions_config_t`](../../libraries/cog-provider/include/cog/chat_completions.h) |
+
+Edited drafts never select a connection for an ordinary launch. An unknown
+model or an unreadable selected source stops preparation before wire I/O.
+Barring tool calls on a model or omitting an agent grant suppresses those
+declarations and prevents the corresponding workspace effects. Launch sources
+are bounded by the existing snapshot and provider limits. Cog caps output
+against the model's configured token ceilings. Provider-side tokenization
+determines how much of the remaining context budget a request consumes.
+
+CTest: `cli-chat-completions-history` captures typed profile launches with
+default and explicit model selection, ordered fragments, unauthenticated
+HTTP and HTTPS, scoped tool grants and failure before send.

@@ -52,8 +52,10 @@ typedef enum cog_runtime_instruction_mode {
        instructions/sources/workspace_root_id/scopes NULL, scope_count0. Existing
        CGB1 profile remains valid. Null store/mock usage keeps existing limits:
        no durable workspace effects without a guarded store. No instruction tools. */
-    COG_RUNTIME_INSTRUCTIONS_PINNED, /**< NEW requires initial snapshot and owned
-       context-aware store. RESUME requires NULL snapshot and exact durable
+    COG_RUNTIME_INSTRUCTIONS_PINNED, /**< NEW requires an initial snapshot. An
+       explicitly nondurable NEW retains it in memory without tool effects.
+       Durable sessions require a guarded context-aware store.
+       RESUME requires NULL snapshot and exact durable
        binding; missing context UNSUPPORTED. Offline inspect may view it without
        provider. Source-free resume allowed; any later scope/resource need lacking
        configured roots is DENIED before effect, not implicit discovery. */

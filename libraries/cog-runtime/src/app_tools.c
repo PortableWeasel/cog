@@ -115,7 +115,9 @@ cog_result_t cli_tools_binding(const cog_cli_app_t *app, const char *name,
                 strcmp(name, "delegate") == 0 && app->opts.backend == COG_CLI_BACKEND_REAL &&
                 app->opts.store_mode == COG_CLI_STORE_DURABLE && app->opts.workspace_root != NULL;
         }
-        if (!enabled) return COG_ERROR_NOT_FOUND;
+        if (!enabled || app->opts.model_tools_disabled ||
+            (t == 0U && app->opts.restrict_workspace_tools &&
+                !(app->opts.workspace_tool_grants & (1U << i)))) return COG_ERROR_NOT_FOUND;
         if (user != NULL) {
             *user = t == 0U ? (void *)app->workspace : h == NULL ? NULL : (void *)h->delegation;
             if (*user == NULL) return COG_ERROR_INVALID_STATE;

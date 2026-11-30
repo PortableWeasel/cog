@@ -55,8 +55,11 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            assert self.path == "/v1/models"
-            assert self.headers["Authorization"] == "Bearer first"
+            if self.path == "/v1/models":
+                assert self.headers["Authorization"] == "Bearer first"
+            else:
+                assert self.path == "/v2/models"
+                assert self.headers["Authorization"] is None
             body = b'{"data":[{"id":"router/model.v1","name":"Display Name"}]}'
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
@@ -639,6 +642,87 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                                  env=env, input="/job-status " + token + "\n/quit\n",
                                  text=True, capture_output=True, timeout=8, check=True)
         assert '"state":"cancelled"' in stopped.stdout
+        # Exercise the versioned store through ordinary launches, not by
+        # calling the resolver from the fixture.
+        env["XDG_CONFIG_HOME"] = str(root / "config-v1")
+        env["COG_MAX_OUTPUT_TOKENS"] = "7"
+        versioned = Path(env["XDG_CONFIG_HOME"]) / "cog"
+        versioned.mkdir(parents=True)
+        (versioned / "prompt.md").write_text("Versioned prompt fragment.")
+        (versioned / "first.md").write_text(
+            "---\nname: stale-name\ntools: [edit_file]\n---\nFirst role fragment.")
+        (versioned / "second.md").write_text("Second role fragment.")
+        (versioned / "trust.pem").write_bytes(cert.read_bytes())
+        schema = {
+            "schema-version": 1,
+            "models": {
+                "base": {"service-id": "local/base.v1", "context-window-tokens": 1024,
+                         "max-output-tokens": 90, "tool-calls": "parallel"},
+                "alternate": {"service-id": "local/alt.v1", "context-window-tokens": 2048,
+                              "tool-calls": "none"},
+            },
+            "providers": {
+                "lab": {"protocol": "openai.chat-completions",
+                        "base-url": f"http://localhost:{servers[1].server_port}/v2",
+                        "models": {"base": {"service-id": "local/base.v2", "max-output-tokens": 40,
+                                            "tool-calls": "single"},
+                                   "alternate": {}}},
+                "gateway": {"protocol": "openrouter.chat-completions",
+                            "base-url": f"https://localhost:{servers[0].server_port}/v2",
+                            "ca-bundle": "trust.pem", "models": {"base": {}}},
+            },
+            "profiles": {
+                "main": {"provider": "lab", "model": "base", "system-prompt": "house",
+                         "agents": ["second", "first"], "limits": {"max-output-tokens": 60}},
+                "remote": {"provider": "gateway", "model": "base"},
+            },
+            "prompts": {"house": {"file": "prompt.md"}},
+            "agents": {
+                "first": {"description": "First role", "instructions": "first.md",
+                          "preferred-models": ["base"], "tools": ["read_file"]},
+                "second": {"description": "Second role", "instructions": "second.md",
+                           "preferred-models": ["alternate"]},
+            },
+            "defaults": {"profile": "main", "tool-policy": "allow", "workspace": tmp,
+                         "store": {"mode": "durable", "directory": "~/versioned-store"},
+                         "limits": {"max-output-tokens": 35, "max-retries": 0},
+                         "jobs": {"timeout-ms": 0, "max-retained": 3, "output-bytes": 4096}},
+        }
+        (versioned / "settings.json").write_text(json.dumps(schema))
+        assert run("config", "models", "discover", "lab") == "router/model.v1\n"
+        assert run("config", "models", "discover", "gateway") == "router/model.v1\n"
+        assert run("--no-store", "--prompt", "Versioned default") == "complete\n"
+        request, authorization, path = requests[-1]
+        assert (request["model"], request["max_completion_tokens"], authorization, path) == (
+            "local/alt.v1", 60, None, "/v2/chat/completions")
+        assert "tools" not in request
+        prompt_text = request["messages"][0]["content"]
+        assert prompt_text.index("Versioned prompt fragment.") < prompt_text.index("Second role fragment.")
+        assert prompt_text.index("Second role fragment.") < prompt_text.index("First role fragment.")
+        assert "stale-name" not in prompt_text and "edit_file" not in prompt_text
+
+        assert run("--profile", "main", "--session", "versioned", "--max-output-tokens", "99",
+                   "--prompt", "Versioned explicit") == "complete\n"
+        request, authorization, path = requests[-1]
+        assert (request["model"], request["max_completion_tokens"], authorization) == ("local/base.v2", 40, None)
+        assert request["parallel_tool_calls"] is False
+        declared = {row["function"]["name"] for row in request["tools"]}
+        assert {"read_file"} <= declared
+        assert not ({"search", "edit_file", "run_command"} & declared)
+        assert "versioned" in run("--sessions")
+        assert (root / "versioned-store").is_dir()
+
+        assert run("--profile", "remote", "--no-store", "--prompt", "Versioned remote") == "complete\n"
+        request, authorization, path = requests[-1]
+        assert (request["model"], request["max_tokens"], authorization, path) == (
+            "local/base.v1", 35, None, "/v2/chat/completions")
+        assert run("--model", "base", "--no-store", "--prompt", "Versioned model override") == "complete\n"
+        assert requests[-1][0]["model"] == "local/base.v2"
+        before = len(requests)
+        run("--model", "unknown", "--no-store", "--prompt", "Unavailable model", ok=False)
+        (versioned / "first.md").write_text("---\nUnterminated header")
+        run("--no-store", "--prompt", "Unreadable instructions", ok=False)
+        assert len(requests) == before
     finally:
         for server in servers:
             server.shutdown()
