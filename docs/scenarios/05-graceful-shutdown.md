@@ -1,11 +1,5 @@
 # Scenario 05: Graceful shutdown with in-flight work
 
-Stage 14.D pass-2 retrace from public-contract baseline `29b41e8`.
-This replaces the earlier schematic SVG as the normative call trace. The SVG is
-retained as historical design material and is not current API coverage.
-
-## Sequence diagram
-
 ```mermaid
 sequenceDiagram
     participant Signal
@@ -28,11 +22,7 @@ sequenceDiagram
     App->>Host: release net then host dependency cleanup
 ```
 
-## Exact public-header coverage
-
-Names below are exact declared functions, types, enum members or struct fields;
-application-only policy/envelope steps are identified explicitly rather than
-presented as library calls. Each header path names the declaring public file.
+## Header coverage
 
 | Trace step | Exact declaration / member | Declaring header |
 |---|---|---|
@@ -47,7 +37,7 @@ presented as library calls. Each header path names the declaring public file.
 | Request/context destruction | `cog_net_request_release`; `cog_net_free` | [libraries/cog-net/include/cog/net.h](../../libraries/cog-net/include/cog/net.h) |
 | Nonblocking owned-process lifecycle | `cog_orchestrator_service`; `cog_orchestrator_request_shutdown`; `cog_orchestrator_config_t.service_quantum`; `cog_orchestrator_config_t.max_sessions` | [libraries/cog-orchestrator/include/cog/orchestrator.h](../../libraries/cog-orchestrator/include/cog/orchestrator.h) |
 
-## Ownership, errors and adversarial branches
+## Failure boundaries
 
 - Orchestrator spawn/stop admit nonblocking intent; readiness, heartbeat, timeout and reap progress through `cog_orchestrator_service`. UNKNOWN peers receive no session work. The legacy blocking shutdown helper is excluded from responsive hooks; use request_shutdown/service and free only after all owned children are reaped. Auto-replacement creates idle capacity, never restarts an unresolved task.
 
@@ -57,18 +47,17 @@ presented as library calls. Each header path names the declaring public file.
 - A saved STARTED effect can become indeterminate if cleanup/durability is uncertain; shutdown never labels an unconfirmed effect as safely retryable.
 - Retained provider/net bytes are consumed or explicitly discarded by teardown. Host dependency cleanup is last, after all Cog and non-Cog users.
 
-## Gap analysis and release amendment
+## Gap assessment
 
-The API expresses cooperative shutdown and explicit cleanup; it does not guarantee arbitrary callback/OS wall time. A final shutdown completion is only valid after owned child cleanup and persistence policy finish, not merely after core_stop returns.
+Cooperative shutdown covers accepted work. Completion depends on draining owned resources and has no unconditional wall-clock bound.
 
-## Executable evidence and required follow-up
+CTest: `scenario-test_05_graceful_shutdown`.
 
-Existing baseline test: [`tests/scenarios/test_05_graceful_shutdown.c`](../../tests/scenarios/test_05_graceful_shutdown.c). It exists as historical
-engine/mock application evidence. It was not rerun in this design-only pass and
-does not prove the new mandatory headers, real transport or durable-tool behavior.
+## R16: Stop and shutdown with active transport, tools and saved intent
 
-Future conformance requirements: Cancel during DNS/stream/backoff/tool; process-group reap; failed final save; stop under busy queue. Additional baseline regression: tests/scenarios/test_05b_shutdown_cancel_contract.c.
+- Core stop alone does not free application-owned work. app_run must perform cancel/drain/reap after core_run returns, including error/stop paths, before app_free preconditions hold.
+- After all execution borrowers, provider and children are drained, release the session owner guard before store_free. No thread except owner performs provider/net/tool cancel. Signal handler only records app/core stop. No curl global cleanup while Cog or other host users remain.
+- Active tool cancellation may leave effects; persist terminal outcome or INDETERMINATE. IO at shutdown is reported, never silently discarding durable STARTED history.
 
-Header tracing is complete only where the gap analysis says so. Production
-implementation and executable scenario migration remain gated by pass 3 and the
-independent final review; no passing runtime result is inferred from these tables.
+- Already queued provider success wins over cancellation; never enqueue a second FINISH. Full queues retain terminal outcomes during drain.
+- Unreapable/driver-error cleanup cannot claim success or destroy active handle; report failure and preserve explicit ownership. OS scheduling is not a hard wall-clock guarantee.

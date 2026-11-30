@@ -1,11 +1,5 @@
 # Scenario 16: Provider error propagation to user and durable state
 
-Stage 14.D pass-2 retrace from public-contract baseline `29b41e8`.
-This replaces the earlier schematic SVG as the normative call trace. The SVG is
-retained as historical design material and is not current API coverage.
-
-## Sequence diagram
-
 ```mermaid
 sequenceDiagram
     participant Provider
@@ -25,11 +19,7 @@ sequenceDiagram
     end
 ```
 
-## Exact public-header coverage
-
-Names below are exact declared functions, types, enum members or struct fields;
-application-only policy/envelope steps are identified explicitly rather than
-presented as library calls. Each header path names the declaring public file.
+## Header coverage
 
 | Trace step | Exact declaration / member | Declaring header |
 |---|---|---|
@@ -42,25 +32,24 @@ presented as library calls. Each header path names the declaring public file.
 | Explicit message status | `COG_MESSAGE_FAILED`; `COG_MESSAGE_INCOMPLETE`; `cog_message_t.status` | [libraries/cog-core/include/cog/message.h](../../libraries/cog-core/include/cog/message.h) |
 | Durable error state | `cog_store_save` | [libraries/cog-core/include/cog/session_store.h](../../libraries/cog-core/include/cog/session_store.h) |
 
-## Ownership, errors and adversarial branches
+## Failure boundaries
 
 - Provider error strings are sanitized stable metadata, not raw HTTP bodies/headers, credential-bearing URLs or private source text.
 - One terminal item ends a request. A fatal core service-hook error propagates separately; normal request failures arrive as terminal outcomes rather than being silently swallowed.
 - UI/log/store encoding must preserve classification and explicit incomplete status without secrets. Unknown usage must not be guessed.
 - User retry/abort events do not bypass replay safety, unresolved tool intent or elapsed/attempt limits. A retry after partial output is an explicit continuation decision, not hidden resend.
 
-## Gap analysis and release amendment
+## Gap assessment
 
-`cog_obs_log_error` and `cog_ipc_send` are nonexistent convenience names; this trace uses generic structured logging and endpoint sending. Application state names are application-defined static dispatch entries, not missing core enum values.
+Structured provider diagnostics cover failure propagation. Persist accepted partial output before choosing a continuation.
 
-## Executable evidence and required follow-up
+CTest: `scenario-test_16_error_propagation`.
 
-Existing baseline test: [`applications/cog-cli/tests/test_16_error_propagation.c`](../../applications/cog-cli/tests/test_16_error_propagation.c). It exists as historical
-engine/mock application evidence. It was not rerun in this design-only pass and
-does not prove the new mandatory headers, real transport or durable-tool behavior.
+## R15: Malformed, oversized or ambiguous provider data
 
-Future conformance requirements: Sanitization with credential-like error input; terminal/cancel race; partial-output failure persistence; infrastructure error propagation; no duplicate retry after accepted effects.
+- Invalid UTF-8/Unicode, duplicate nested keys, JSON depth, malformed SSE data and conflicting post-finish content fail before committing the frame. Unknown required continuation fails UNSUPPORTED, not silent drop.
+- Text/arguments/opaque/event retention limits are separate; a single unrepresentable item fails LIMIT. A temporarily full ring/queue pauses with retained cursors. A callback larger than TOTAL ring capacity terminates instead of pausing forever.
+- No raw peer error/body or secret-bearing URL becomes persisted error metadata. Accepted earlier text remains explicitly incomplete; successful earlier effects remain in their ledger and cannot retry.
 
-Header tracing is complete only where the gap analysis says so. Production
-implementation and executable scenario migration remain gated by pass 3 and the
-independent final review; no passing runtime result is inferred from these tables.
+- Fuzz split boundaries and all zero/size_t-overflow constructor capacities. Constructor OOM returns NULL/no wire effects; dependency runtime OOM becomes terminal error unless the whole driver fails.
+- next caller OVERFLOW is recoverable and changes only required capacity; cannot be confused with internal LIMIT or protocol error.

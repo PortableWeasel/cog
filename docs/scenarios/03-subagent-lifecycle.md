@@ -20,18 +20,6 @@ connection. For the same oversized local child reply, the headless parent
 reports a capture-limit failure and the standalone parent returns its durable
 reference. See the `cli-chat-completions-history` acceptance fixture.
 
-O9 executable update: the canonical CTest now runs actual local/native REAL
-child work, durable parent results and cancellation. Historical registry-only
-assertions remain in `component-agent_lifecycle`. See the
-joined evidence and exact limits (`tix show f63652b`).
-The contract/design-pass history below is retained as such.
-
-Stage 14.D pass-2 retrace from public-contract baseline `29b41e8`.
-This replaces the earlier schematic SVG as the normative call trace. The SVG is
-retained as historical design material and is not current API coverage.
-
-## Sequence diagram
-
 ```mermaid
 sequenceDiagram
     participant Parent
@@ -57,11 +45,7 @@ sequenceDiagram
     end
 ```
 
-## Exact public-header coverage
-
-Names below are exact declared functions, types, enum members or struct fields;
-application-only policy/envelope steps are identified explicitly rather than
-presented as library calls. Each header path names the declaring public file.
+## Header coverage
 
 | Trace step | Exact declaration / member | Declaring header |
 |---|---|---|
@@ -79,7 +63,7 @@ presented as library calls. Each header path names the declaring public file.
 | Bounded nonblocking frame service | `cog_ipc_endpoint_new_ex`; `cog_ipc_endpoint_config_t.max_frame_bytes`; `cog_ipc_endpoint_config_t.receive_frames`; `cog_ipc_endpoint_config_t.send_frames`; `cog_ipc_endpoint_config_t.service_quantum`; `cog_ipc_endpoint_service` | [libraries/cog-ipc/include/cog/ipc.h](../../libraries/cog-ipc/include/cog/ipc.h) |
 | Nonblocking owned-process lifecycle | `cog_orchestrator_service`; `cog_orchestrator_request_shutdown`; `cog_orchestrator_config_t.service_quantum`; `cog_orchestrator_config_t.max_sessions` | [libraries/cog-orchestrator/include/cog/orchestrator.h](../../libraries/cog-orchestrator/include/cog/orchestrator.h) |
 
-## Ownership, errors and adversarial branches
+## Failure boundaries
 
 - Orchestrator spawn/stop admit nonblocking intent; readiness, heartbeat, timeout and reap progress through `cog_orchestrator_service`. UNKNOWN peers receive no session work. The legacy blocking shutdown helper is excluded from responsive hooks; use request_shutdown/service and free only after all owned children are reaped. Auto-replacement creates idle capacity, never restarts an unresolved task.
 
@@ -91,118 +75,18 @@ presented as library calls. Each header path names the declaring public file.
 - `cog_agent_status` only queries. A result envelope is not permission for an application to mutate a private record.
 - Cancellation is cooperative and late results must be correlated to the still-current child attempt. A child with unresolved tool intent is not restarted automatically.
 
-## Gap analysis and release amendment
+## Gap assessment
 
-**O03-G1 resolved by pass-2 public agent update contract:** apply/copy/ack plus explicit owner peer, nonreused epoch, sequence and constructor capacities replace private-record mutation and unsafe borrowed notification lifetime. Terminal release is explicit and refuses active/unacknowledged records. No unresolved contract gap remains in this lifecycle trace; Stage 14.N/O implement the public protocol rather than invent it.
+Owner peer, attempt epoch and sequence distinguish a child update from a stale or duplicate delivery.
 
-## Executable evidence and required follow-up
+CTest: `scenario-test_03_subagent_lifecycle`.
 
-Existing baseline test: [`tests/scenarios/test_03_subagent_lifecycle.c`](../../tests/scenarios/test_03_subagent_lifecycle.c). It exists as historical
-engine/mock application evidence. It was not rerun in this design-only pass and
-does not prove the new mandatory headers, real transport or durable-tool behavior.
+## R14: Bounded remote child attempt, cancellation, crash and result ingress
 
-Future conformance requirements: Public-only child runtime; owned queued status storage; duplicate/late result; cancel/timeout race; no private agent record hooks.
+- Application validates source connection against immutable owner_peer and nonreused execution_epoch before ingress. Update sequence is contiguous; identical latest retry is idempotent, conflicting/stale update fails. No pointer-containing native update crosses IPC.
+- Apply copies bounded payload atomically. A prior pending notification backpressures new updates; copied event storage is independent, and ack occurs only after enqueue succeeds. Event queue OVERFLOW cannot release upstream data or repeat a mutation.
+- Cancel rejects later RUNNING/COMPLETED but permits one correlated drained CANCELLED/TIMEOUT/fenced FAILED terminal. Terminal accepted before cancel wins; no second completion. Release requires terminal state and notification ack.
+- Crash recovery fences/reaps owned local processes, records failed/indeterminate work and never automatically replays tool effects. Quiescent same-host migration is original17 with durable epoch ownership, not a restart shortcut.
 
-Header tracing is complete only where the gap analysis says so. Production
-implementation and executable scenario migration remain gated by pass 3 and the
-independent final review; no passing runtime result is inferred from these tables.
-
-## Pass-3 IPC ownership retrace (E02)
-
-Core constructor settings `cog_core_config_t.ipc_max_frame_bytes` and
-`cog_core_config_t.ipc_payload_bytes` bound admitted frames and queued payload
-bytes ([core.h](../../libraries/cog-core/include/cog/core.h)). Reserve an event
-slot and owned arena bytes before endpoint receive; if unavailable, consume
-nothing and service/dispatch other work. Bytes survive until handler return.
-An endpoint-retained frame above the core ceiling closes only that peer with
-reported LIMIT, rather than an endless OVERFLOW loop. Accepted endpoint
-constructors remain explicit and peer-count-bounded; private intrusive listener
-links need no additional public allocation surface. Test just-below/exact/above
-frame limits, full arena/full event queue, and caller payload mutation after enqueue.
-
-## Local-agent intent amendment (86f7a3c under bf7a450)
-
-The core queues intent; it does not invoke an application runtime or know a
-remote wire protocol. The static application dispatcher consumes these events.
-This is a targeted header gap amendment after E, not a new release-gate claim.
-
-```mermaid
-sequenceDiagram
-    App->>Core: cog_agent_spawn(config,id)
-    Core->>Core: reserve record/child/payload and atomically queue SPAWN
-    Core-->>App: SUBAGENT_SPAWN typed payload under dispatch lease
-    App->>Core: cog_agent_copy_config(id,config,owned bytes,capacity,required)
-    App->>Core: cog_agent_is_cancelled(id,cancelled) before effects
-    alt local and not cancelled
-      App->>Runtime: start copied task with actual nonzero local epoch
-    else remote and not cancelled
-      App->>Wire: forward copied correlated bounded application protocol
-    end
-    App->>Core: cog_agent_cancel(id)
-    Core-->>App: SUBAGENT_CANCEL leased identity/action
-    App->>Runtime: cancel or forward; drain/reap before terminal update
-    App->>Core: apply_update; copy_update; enqueue notification; ack_update
-    App->>Core: release only after terminal, notification ack and intent leases end
-```
-
-| Intent step | Exact public declaration | Declaring header |
-|---|---|---|
-| Static dispatch convention and leased payload | `COG_EVENT_SUBAGENT_SPAWN`; `COG_EVENT_SUBAGENT_CANCEL`; `cog_event_agent_intent_t.agent_id`; `cog_event_agent_intent_t.execution_epoch`; `cog_event_agent_intent_t.owner_peer`; `cog_event_agent_intent_t.action` | [event.h](../../libraries/cog-core/include/cog/event.h) |
-| Copy before deferred work / first update | `cog_agent_copy_config`; `cog_agent_config_t.task`; `cog_agent_config_t.parent_session_id`; `cog_agent_config_t.execution_epoch` | [agent.h](../../libraries/cog-core/include/cog/agent.h) |
-| Atomic admission and release lifetime | `cog_agent_spawn`; `cog_agent_cancel`; `cog_agent_is_cancelled`; `cog_agent_release` | [agent.h](../../libraries/cog-core/include/cog/agent.h) |
-| Origin and lease unwind | `cog_core_enqueue`; `cog_core_run`; `cog_core_free` | [core.h](../../libraries/cog-core/include/cog/core.h) |
-
-1. **Header pass 1:** append event kinds without renumbering earlier values.
-   Core-originated event ID is `(cog_event_id_t)kind`, source_id is agent ID;
-   static application rows handle those IDs, which are not globally reserved.
-   A pointer-free typed payload carries action and exact ID/epoch/placement.
-2. **Targeted trace pass 2:** local epoch=0 resolves to assigned agent ID, so
-   copy_config or the spawn event supplies it before the first update. Copy
-   OVERFLOW changes required bytes only; successful task/optional-parent bytes
-   remain caller-owned after dispatch/release. A remote handler forwards its
-   own protocol; arbitrary IPC delivery is not an agent execution grant.
-3. **Consistency pass 3:** queue-full spawn leaves no child/record/event/lease
-   or output ID; first cancel OVERFLOW changes no state. Repeated admitted
-   active cancel is OK without another event, terminal cancel is INVALID_STATE.
-   If cancel is admitted before spawn dispatch, the handler checks cancelled
-   and starts no effects. Terminal can be applied early, but release still
-   refuses queued/in-dispatch intent leases. Lease unwind occurs after every
-   dispatch result, including UNHANDLED/handler/transition error. Deferred work
-   must copy scalars and strings; destruction never executes queued intents.
-
-The core reserves one spawn and one cancel payload per bounded agent record;
-no per-intent allocation, dynamic registry or provider/orchestrator link is added.
-Public core_enqueue rejects these origin-controlled kinds with INVALID_ARG,
-preventing an unleased forged duplicate. Generic event queues still borrow the
-payload pointer, so this does not require a new deep-copy queue policy.
-
-Required bf7a450 executable checks: exact dispatch IDs/action/owner/assigned epoch;
-caller task mutation after spawn; config capacity retry before first update; full
-queue spawn/cancel rollback; duplicate cancellation; cancel-before-spawn; terminal
-release blocked until pending spawn/cancel handlers return (including errors);
-owned deferred config after release; no implicit remote wire send. This design
-commit supplies declarations/traces only; writer and independent code review
-must establish those runtime results before package completion.
-
-### Installed coordinator with saved settings
-
-The CLI resolves the named profile or agent, opens its durable session and binds the root prompt. The controller submits a task over the UI socket. The coordinator derives a child snapshot with its tool ceiling, authenticates the worker, and transfers the resolved adapter, credential and child instructions. The parent receives the correlated tool result. Compatible resume restores the saved prompt before accepting controller input.
-
-
-The [installed CLI fixture](../../applications/cog-cli/tests/run_chat_completions.py)
-attaches during worker startup, identifies the processes making the two HTTP
-child requests, checks the tool declarations and parent result, then resumes
-after removing the original instructions. An invalid profile fails before the
-provider request. Dispatch uses the existing [runtime](../../libraries/cog-runtime/include/cog/runtime.h)
-and [instruction selection](../../libraries/cog-runtime/include/cog/runtime_instructions.h) contracts.
-
-The installed coordinator accepts a committed profile name on each
-delegate task. The group reservation resolves all named connections before
-STARTED. An omitted name retains the parent generation. The child receives
-the parent's workspace and intersected tool and budget ceilings in either
-placement. The installed fixture switches a native child between HTTP and TLS
-connections, checks the credential and output ceiling on the wire, and runs
-both local and native children with a saved child prompt under plain and
-instruction-pinned parents. A failed lookup rejects the group before any child provider call.
-The controller discovers the coordinator in its workspace and receives the
-parent's correlated result over the same socket.
+- Spawn capacity/NOMEM sends no task. Oversized status/result returns LIMIT unchanged; caller must report bounded terminal failure rather than silently truncate task identity.
+- Late result for an older owner/epoch after a new attempt is rejected. Result/notification destination OVERFLOW retries only copying. Continuous queues still service heartbeat/cancel/reap.

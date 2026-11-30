@@ -59,14 +59,6 @@ runtime view exposes the incomplete node.
 identity, and uncertain job evidence. The GUI browser suite exercises browsing
 with a competing owner, resume, and branching.
 
-## Original snapshot trace
-
-Stage 14.D pass-2 retrace from public-contract baseline `29b41e8`.
-This replaces the earlier schematic SVG as the normative call trace. The SVG is
-retained as historical design material and is not current API coverage.
-
-### Sequence diagram
-
 ```mermaid
 sequenceDiagram
     participant App
@@ -85,11 +77,7 @@ sequenceDiagram
     end
 ```
 
-## Exact public-header coverage
-
-Names below are exact declared functions, types, enum members or struct fields;
-application-only policy/envelope steps are identified explicitly rather than
-presented as library calls. Each header path names the declaring public file.
+## Header coverage
 
 | Trace step | Exact declaration / member | Declaring header |
 |---|---|---|
@@ -100,7 +88,7 @@ presented as library calls. Each header path names the declaring public file.
 | Persisted text/tool/opaque/usage | `cog_message_t`; `cog_message_tool_call_t`; `cog_message_opaque_t`; `cog_usage_t` | [libraries/cog-core/include/cog/message.h](../../libraries/cog-core/include/cog/message.h) |
 | Uncertain effect state | `COG_TOOL_EXECUTION_STARTED`; `COG_TOOL_EXECUTION_INDETERMINATE` | [libraries/cog-core/include/cog/session.h](../../libraries/cog-core/include/cog/session.h) |
 
-## Ownership, errors and adversarial branches
+## Failure boundaries
 
 - Existing storage is v1, not unversioned. Text-only v1 can migrate in memory; explicit save writes v2. Unidentified v1 tools cannot receive invented IDs or silently become replay-safe.
 - v2 retains complete assistant/tool associations, exact opaque byte lengths/namespace/format, usage-known bits and branch-local execution ledger.
@@ -108,88 +96,7 @@ presented as library calls. Each header path names the declaring public file.
 - Save publishes one durable generation manifest after fsync; independently replacing node/index files is not atomic. IO around publication is uncertain and cannot admit effects.
 - STARTED loading becomes INDETERMINATE, even if a crash may have occurred before the actual effect. Missing derived index may rebuild only from validated authoritative log.
 
-## Gap analysis and release amendment
-
-No public `cog_session_save/load/serialize/deserialize` or `file_save` function exists; the store owns those boundaries. Custom backends require the new load_ex operation and must reject unsupported format/semantic capabilities. Actual v2 codec/migration remains gated delivery G.
-
-## Executable evidence and required follow-up
-
-Existing baseline test: [`applications/cog-cli/tests/test_13_session_persistence.c`](../../applications/cog-cli/tests/test_13_session_persistence.c). It exists as historical
-engine/mock application evidence. It was not rerun in this design-only pass and
-does not prove the new mandatory headers, real transport or durable-tool behavior.
-
-Future conformance requirements: v1 text migration/no implicit rewrite; unsafe v1 INSPECT; opaque exact roundtrip; crash at every STARTED/final save boundary; malformed middle/tail and manifest failure injection.
-
-Header tracing is complete only where the gap analysis says so. Production
-implementation and executable scenario migration remain gated by pass 3 and the
-independent final review; no passing runtime result is inferred from these tables.
-
-## Pass-3 recovery retrace (E01)
-
-A crash leaves STARTED as INDETERMINATE. Ordinary guard acquisition still refuses
-execution. After fencing/reaping the old incarnation and admitting a fresh epoch
-against the exact latest checkpoint, an explicitly authorized operator uses the
-restricted recovery path below; there is no automatic task or tool replay.
-
-```mermaid
-sequenceDiagram
-    App->>Store: cog_store_owner_acquire_recovery(id,current_owner,guard)
-    App->>Session: cog_session_reconcile_tool(assistant,id,resolution,identified_result)
-    App->>Store: cog_store_save(reconciliation only)
-    App->>Store: cog_store_owner_release(recovery_guard)
-    App->>Store: owner_read; owner_compare_exchange(NEW epoch,exact checkpoint)
-    App->>Store: cog_store_owner_acquire(normal guard) only after safe validation
-```
-
-| Recovery step | Exact declaration | Declaring header |
-|---|---|---|
-| Restricted ownership | `cog_store_owner_acquire_recovery`; `cog_store_owner_guard_borrow`; `cog_store_save` | [session_store.h](../../libraries/cog-core/include/cog/session_store.h) |
-| Atomic explicit result closure | `cog_session_reconcile_tool`; `COG_TOOL_EXECUTION_ACKNOWLEDGED` | [session.h](../../libraries/cog-core/include/cog/session.h) |
-
-Recovery guard cannot admit model/tool/child work or ordinary append/checkpoint.
-Only explicit monotonic ledger/result reconciliation is saveable; all original
-messages, opaque bytes and audit evidence remain. ACKNOWLEDGED preserves unknown
-effects in its result instead of claiming they did not happen. A failed save or
-crash retains uncertainty; it never repeats execution. Releasing recovery guard
-does not itself grant execution: a new durable epoch and normal guard are required.
-Future G/L tests must cover rejected execution borrows, wrong call IDs, capacity
-failure atomicity, failed final save and crash after every recovery boundary.
-
-## Independent final-review revision: committed identity (E08)
-
-Discard/reset cannot remove identified/admitted/effect-bearing/fork-shared state.
-Safe disposal remains limited to uncommitted text drafts, without rewinding node
-IDs. Save/append compare the locked committed generation even if the caller
-constructs an empty replacement with the same session ID: committed call/assistant/
-ancestor identity, arguments, opaque data, results and prior audit evidence cannot
-be removed/rebound or rolled backward. Only documented monotonic ledger progress
-is permitted; final results are immutable and INDETERMINATE closes only through
-explicit recovery. Newly indeterminate work halts new admission under an already
-held guard as well as during acquisition. Failed/uncertain save never makes prior
-intent erasable. Test discard/reset/replacement-save against a saved STARTED leaf
-with no result, and against a completed result/audit; expect refusal and zero reruns.
-
-## Independent final-review revision: public exact restore (E10)
-
-Custom save callbacks obtain complete records with `cog_session_snapshot_view`;
-load callbacks return a session through `cog_session_restore`, without private
-layout, ID setters or dummy-node burning. This includes sparse IDs, parent/sibling
-order, selected active leaf, node/audit high-water, exact identified ledger and
-audit/evidence bytes. STARTED conservatively normalizes to INDETERMINATE.
-
-| Public persistence boundary | Exact declaration | Declaring header |
-|---|---|---|
-| Complete bounded records | `cog_session_snapshot_t`; `cog_tool_ledger_record_t`; `cog_tool_audit_record_t`; `cog_session_snapshot_view` | [session.h](../../libraries/cog-core/include/cog/session.h) |
-| Explicit identity restore | `cog_session_restore`; `cog_session_snapshot_t.active_node_id`; `cog_session_snapshot_t.node_id_high_water`; `cog_session_snapshot_t.audit_high_water` | [session.h](../../libraries/cog-core/include/cog/session.h) |
-
-Snapshot arrays are borrowed and must be encoded/copied before mutation; restore
-transitively copies them into explicit constructor reservations. A larger restore
-may retry recovery LIMIT without changing identity/history or growing in place;
-keep the old object until construction succeeds. Test sparse IDs/active branch,
-wrong high-water, duplicate IDs, malformed audit chain, custom-context round trip
-and a last-node STARTED snapshot restored with enough room to append recovery.
-
-### Named limits across a restart
+## Named limits across a restart
 
 1. The editor stages a provider limit, a model override and a profile override.
    Commit validates each scalar and its record. A rejected draft remains
@@ -210,3 +117,21 @@ The installed CLI fixtures `cli-config-commands` and
 `cli-chat-completions-history` exercise the editor, wire requests, resume and
 delegated turns. The installed runtime-only consumer inspects the resolved
 fields, including explicit zero retries.
+
+## Gap assessment
+
+The store owns publication and restore. A custom backend must provide the capabilities required by the session, including fencing where applicable.
+
+CTest: `scenario-test_13_session_persistence`.
+
+## R10: Save, restart, version migration and safe recovery
+
+- v1 already exists; this is v1->v2 migration, not initial versioning. Text-only migration is lossless in memory; explicit save publishes v2. Never invent call IDs/effects for v1 tool records.
+- v2 atomically commits tree identity, associated results and ledger, usage availability and exact opaque bytes. No independent node/index publication. Unknown versions/unsupported custom backend fail UNSUPPORTED.
+- Tail recovery may discard only an unterminated record AFTER the manifest-validated committed prefix. Missing committed bytes/results/STARTED, middle corruption or malformed complete records fail. It must not erase an effect by calling it a tail.
+- Failed directory durability sync means IO/uncertain, never permission to execute after STARTED. Crash after a real effect but before final result publication loads INDETERMINATE without rerun.
+
+- Owned-session or ownership-anchor deletion returns UNSUPPORTED through both public and backend paths; require_owner=false is not a bypass. Race deletion against bootstrap/adoption and verify the stable anchor is never unlinked/recreated. Free the store only after all guards/borrowers are released.
+
+- Fixtures must include v1 text, v1 tools inspect/refusal, v2 complete, unknown version, STARTED, unknown opaque namespace, missing derived index and each atomic-publish crash point.
+- INSPECT is not a bypass for provider_send or tools. It allows observation only; replay_safe=false is propagated.

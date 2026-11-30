@@ -1,11 +1,5 @@
 # Scenario 20: User interrupt and queued input
 
-Stage 14.D pass-2 retrace from public-contract baseline `29b41e8`.
-This replaces the earlier schematic SVG as the normative call trace. The SVG is
-retained as historical design material and is not current API coverage.
-
-## Sequence diagram
-
 ```mermaid
 sequenceDiagram
     participant User
@@ -30,11 +24,7 @@ sequenceDiagram
     end
 ```
 
-## Exact public-header coverage
-
-Names below are exact declared functions, types, enum members or struct fields;
-application-only policy/envelope steps are identified explicitly rather than
-presented as library calls. Each header path names the declaring public file.
+## Header coverage
 
 | Trace step | Exact declaration / member | Declaring header |
 |---|---|---|
@@ -48,7 +38,7 @@ presented as library calls. Each header path names the declaring public file.
 | Append final status / narrow discard | `cog_session_append`; `cog_session_discard_node` | [libraries/cog-core/include/cog/session.h](../../libraries/cog-core/include/cog/session.h) |
 | Durable cancellation state | `cog_store_save` | [libraries/cog-core/include/cog/session_store.h](../../libraries/cog-core/include/cog/session_store.h) |
 
-## Ownership, errors and adversarial branches
+## Failure boundaries
 
 - Only app_stop/core_stop are signal/thread-safe; app_cancel and provider_cancel run on the owner thread. Interrupt progress remains bounded under a perpetually nonempty queue.
 - Provider cancellation preserves accepted queued deltas and emits one terminal unless successful completion already won. Do not report success and cancellation for the same turn.
@@ -56,44 +46,17 @@ presented as library calls. Each header path names the declaring public file.
 - Pending messages are copied, bounded, per-session FIFO. A short dequeue destination must not lose the next input or change order. Queue overflow is explicit, not silent eviction.
 - A queued prompt starts after the current turn and required tool/result durability complete. Cancelled or unresolved tool intent cannot be silently bypassed by dequeuing the next message.
 
-## Gap analysis and release amendment
+## Gap assessment
 
-The original obsolete discard-only interruption policy is superseded by explicit incomplete status. Pass-2 pending-queue amendments require transactional capacity retry: a short dequeue leaves the oldest entry and destination bytes unchanged; failed automatic event enqueue retains that same entry through subsequent service steps, so no prompt is lost or duplicated. Cancellation/terminal ordering and default persistence behavior are also traced in the R-series.
+Cancellation retains the incomplete assistant and the pending input queue. Queued text requires an eligible continuation boundary.
 
-## Executable evidence and required follow-up
+CTest: `scenario-test_20_interrupt_and_queue`.
 
-Existing baseline test: [`applications/cog-cli/tests/test_20_interrupt_and_queue.c`](../../applications/cog-cli/tests/test_20_interrupt_and_queue.c). It exists as historical
-engine/mock application evidence. It was not rerun in this design-only pass and
-does not prove the new mandatory headers, real transport or durable-tool behavior.
+## R08: Cancellation during DNS, connect, stream and backoff
 
-Future conformance requirements: Busy-queue cancel latency, completion-vs-cancel race, retained delta overflow, FIFO dequeue capacity retry, explicit cancelled persistence and no next turn after indeterminate effects.
+- Cancel detaches wire work without joining resolver threads or waiting for peer. Only the c-ares-only admitted profile is valid. Cancel is owner-thread; only app/core stop are signal-safe.
+- Queued earlier deltas remain deliverable, followed by one FINISH/ABORTED; already queued completion wins. A full ordinary typed queue cannot suppress terminal cancellation.
+- CLI CANCEL enqueue overflow is explicit; its caller can retry after dispatch. Signal-safe stop reaches the core at a fairness boundary and app_run performs owned cleanup before returning.
 
-Header tracing is complete only where the gap analysis says so. Production
-implementation and executable scenario migration remain gated by pass 3 and the
-independent final review; no passing runtime result is inferred from these tables.
-
-## Pass-3 explicit continuation and queued text (E05)
-
-An explicitly authorized continuation forks from the failed model turn's last
-replay-safe ancestor, preserves the incomplete aggregate on its original branch,
-and appends the new user input. It never relabels a failed wire turn COMPLETE or
-replays partial tools/opaque data; unresolved effects use E01 recovery instead.
-Automatic queued prompts cannot make that decision. FIFO auto-injection leases
-the original backing text until its handler returns (or copies into another
-reserved owner); successful enqueue alone is not permission to overwrite it.
-Future tests enqueue a second prompt before dispatching the first and verify
-unchanged text, plus explicit continuation/cancel branch isolation.
-
-## Independent final-review revision: committed identity (E08)
-
-Discard/reset cannot remove identified/admitted/effect-bearing/fork-shared state.
-Safe disposal remains limited to uncommitted text drafts, without rewinding node
-IDs. Save/append compare the locked committed generation even if the caller
-constructs an empty replacement with the same session ID: committed call/assistant/
-ancestor identity, arguments, opaque data, results and prior audit evidence cannot
-be removed/rebound or rolled backward. Only documented monotonic ledger progress
-is permitted; final results are immutable and INDETERMINATE closes only through
-explicit recovery. Newly indeterminate work halts new admission under an already
-held guard as well as during acquisition. Failed/uncertain save never makes prior
-intent erasable. Test discard/reset/replacement-save against a saved STARTED leaf
-with no result, and against a completed result/audit; expect refusal and zero reruns.
+- DNS blackhole, TCP/TLS stall, full SSE ring and timer backoff all remain responsive to service. No retry is issued on cancel. IDs remain retained until release, so active_count=0 does not mean slot is free.
+- Hook errors leave explicit owned handles; cleanup drains/cancels rather than assuming run freed them.

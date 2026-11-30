@@ -1,11 +1,5 @@
 # Scenario 02: Network stall → detection → recovery → resume
 
-Stage 14.D pass-2 retrace from public-contract baseline `29b41e8`.
-This replaces the earlier schematic SVG as the normative call trace. The SVG is
-retained as historical design material and is not current API coverage.
-
-## Sequence diagram
-
 ```mermaid
 sequenceDiagram
     participant Core
@@ -26,11 +20,7 @@ sequenceDiagram
     end
 ```
 
-## Exact public-header coverage
-
-Names below are exact declared functions, types, enum members or struct fields;
-application-only policy/envelope steps are identified explicitly rather than
-presented as library calls. Each header path names the declaring public file.
+## Header coverage
 
 | Trace step | Exact declaration / member | Declaring header |
 |---|---|---|
@@ -42,25 +32,24 @@ presented as library calls. Each header path names the declaring public file.
 | Incomplete saved message | `COG_MESSAGE_INCOMPLETE`; `cog_message_t.status` | [libraries/cog-core/include/cog/message.h](../../libraries/cog-core/include/cog/message.h) |
 | Only application retry budget | `cog_cli_options_t.max_retries`; `cog_cli_options_t.max_retry_elapsed_ms`; `cog_cli_options_t.max_turn_ms` | [applications/cog-cli/include/cog_cli/cli.h](../../applications/cog-cli/include/cog_cli/cli.h) |
 
-## Ownership, errors and adversarial branches
+## Failure boundaries
 
 - Net `max_retries` and `retry_backoff_ms` must be zero. A transport restart is not a safe stream resume and cannot silently resend accepted output.
 - The application owns one total attempt/elapsed budget. `retryable` is insufficient without `replay_safe`, no accepted output/effects, and time remaining.
 - A retry is a new request with a deadline, not blocking sleep inside a handler. Timer, IPC and cancellation service continue even while events remain queued.
 - After partial visible output, preserve the incomplete assistant and report failure. Recovery notifications do not imply an executed tool or streamed turn is replayed.
 
-## Gap analysis and release amendment
+## Gap assessment
 
-The baseline claim that cog-net retries autonomously is withdrawn. Recovery policy is covered by generic error metadata and application deadlines; no universal network-resume API is claimed. Future tests must distinguish retry-before-output from explicit user continuation after output.
+The transport reports stall and error facts. The application owns retry deadlines and decides whether replay is safe.
 
-## Executable evidence and required follow-up
+CTest: `scenario-test_02_network_recovery`.
 
-Existing baseline test: [`tests/scenarios/test_02_network_recovery.c`](../../tests/scenarios/test_02_network_recovery.c). It exists as historical
-engine/mock application evidence. It was not rerun in this design-only pass and
-does not prove the new mandatory headers, real transport or durable-tool behavior.
+## R07: Accepted partial output followed by network loss
 
-Future conformance requirements: 429/timeout before output, partial-stream loss, budget exhaustion, retry deadline under sustained queue, no duplicate output or effect.
+- An accepted text delta is enough to disable transparent retry even if no durable complete assistant exists yet. Header output_accepted must not be interpreted as only already-rendered text.
+- Keep exactly one incomplete assistant aggregate; unfinished tool fragments never become executable. Ordinary copy_history refuses unsafe incomplete paths.
+- A new explicit continuation must acknowledge the incomplete turn; it cannot silently reconstruct an earlier request or rerun old tools.
 
-Header tracing is complete only where the gap analysis says so. Production
-implementation and executable scenario migration remain gated by pass 3 and the
-independent final review; no passing runtime result is inferred from these tables.
+- Network loss while next destination is too small must retain the earlier selected text sequence before the error FINISH. Retry copying the same delta, then observe terminal failure once.
+- Cancel after a terminal completion is already queued does not create a second FINISH. Save failure reports incomplete state and blocks automatic next request.

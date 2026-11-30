@@ -1,11 +1,5 @@
 # Scenario 01: User prompt → LLM → streaming → UI
 
-Stage 14.D pass-2 retrace from public-contract baseline `29b41e8`.
-This replaces the earlier schematic SVG as the normative call trace. The SVG is
-retained as historical design material and is not current API coverage.
-
-## Sequence diagram
-
 ```mermaid
 sequenceDiagram
     participant UI
@@ -32,11 +26,7 @@ sequenceDiagram
     Core->>Store: cog_store_save(store,session)
 ```
 
-## Exact public-header coverage
-
-Names below are exact declared functions, types, enum members or struct fields;
-application-only policy/envelope steps are identified explicitly rather than
-presented as library calls. Each header path names the declaring public file.
+## Header coverage
 
 | Trace step | Exact declaration / member | Declaring header |
 |---|---|---|
@@ -52,7 +42,7 @@ presented as library calls. Each header path names the declaring public file.
 | Durable structure | `cog_message_t`; `cog_message_status_t`; `cog_usage_t` | [libraries/cog-core/include/cog/message.h](../../libraries/cog-core/include/cog/message.h) |
 | Explicit save | `cog_store_save` | [libraries/cog-core/include/cog/session_store.h](../../libraries/cog-core/include/cog/session_store.h) |
 
-## Ownership, errors and adversarial branches
+## Failure boundaries
 
 - Send copies all nested request data before returning. Endpoint generation remains borrowed until disconnect; history views may be released after send.
 - A short delta destination changes only required capacity, not destination metadata/bytes or queue position. Retry across poll preserves sequence; display is committed once after successful copy.
@@ -61,31 +51,26 @@ presented as library calls. Each header path names the declaring public file.
 - Core service continues under a permanently nonempty input queue. A bounded application assembly buffer retains copied deltas if its event queue is full.
 - Streaming display is separate from durable history. Store one assistant with text, tools, continuation and usage; errors/cancel retain an explicit incomplete status. Unknown usage is not zero billing.
 
-## Gap analysis and release amendment
+## Gap assessment
 
-No additional public primitive is required for this single-provider trace. Provider/CLI implementation and queue-retention conformance remain future work; exact shared-net demultiplexing and terminal backpressure are traced in the R-series. The old SVG's `cog_ipc_send` and implicit `cog_net_poll` progress are superseded by this diagram.
+The retained delta and explicit save APIs cover one provider turn. A streaming update can be visible before the assistant message is durable.
 
-## Executable evidence and required follow-up
+CTest: `scenario-test_01_user_prompt`.
 
-Existing baseline test: [`tests/scenarios/test_01_user_prompt.c`](../../tests/scenarios/test_01_user_prompt.c). It exists as historical
-engine/mock application evidence. It was not rerun in this design-only pass and
-does not prove the new mandatory headers, real transport or durable-tool behavior.
+## R02: Prompt through HTTPS, streaming display and complete durable turn
 
-Future conformance requirements: Copied-input destruction after send; retained OVERFLOW across poll; one completed assistant; sustained-queue progress and explicit incomplete save.
+- send deep-copies all nested request inputs before return; freeing caller request storage cannot corrupt asynchronous work. Streaming text is display data; only one assistant message is assembled per turn.
+- Only successful FINISH after wire DONE/EOF allows COMPLETE. Repeated identical finish metadata is idempotent; USAGE replaces cumulative snapshots, never adds them. Unknown usage remains explicitly unknown.
+- Backpressure propagates next->provider queue->id-local net ring; no accepted delta disappears during core queue overflow. The service hook stages caller-owned delta storage until the queued event is handled.
 
-Header tracing is complete only where the gap analysis says so. Production
-implementation and executable scenario migration remain gated by pass 3 and the
-independent final review; no passing runtime result is inferred from these tables.
+- History array OVERFLOW changes count only; retry before send, no hidden allocation/pruning. next OVERFLOW leaves metadata/storage/sequence unchanged across poll. Internal workspace LIMIT is terminal, not a resize retry.
+- Network loss after displayed text produces INCOMPLETE, preserves accepted output and forbids transparent resend. Save failure propagates and stops continuation.
 
-## Pass-3 IPC ownership retrace (E02)
+## R03: Fragmented SSE, UTF-8, tool identity and opaque data
 
-Core constructor settings `cog_core_config_t.ipc_max_frame_bytes` and
-`cog_core_config_t.ipc_payload_bytes` bound admitted frames and queued payload
-bytes ([core.h](../../libraries/cog-core/include/cog/core.h)). Reserve an event
-slot and owned arena bytes before endpoint receive; if unavailable, consume
-nothing and service/dispatch other work. Bytes survive until handler return.
-An endpoint-retained frame above the core ceiling closes only that peer with
-reported LIMIT, rather than an endless OVERFLOW loop. Accepted endpoint
-constructors remain explicit and peer-count-bounded; private intrusive listener
-links need no additional public allocation surface. Test just-below/exact/above
-frame limits, full arena/full event queue, and caller payload mutation after enqueue.
+- Synthetic fragments: index0 ID "call_" then "7"; name "edit_" then "file"; arguments may start before the second identity fragment. No partial/guessed BEGIN is published. After validated wire turn, exactly one BEGIN establishes call_7/edit_file, then arguments and END. Two interleaved indices retain independent assembly.
+- EOF or finish before a required nonempty identity/complete strict argument object fails. Duplicate IDs/keys, invalid UTF-8, ambiguous continuation metadata or unknown required opaque format fail closed.
+- Each frame is committed once even if it expands beyond queue entry count. Private bounded cursor resumes expansion as next frees slots; an independent FINISH slot guarantees terminal error/cancel after earlier retained items.
+
+- Every byte split of UTF-8, CRLF, comment and multiline data is legal transport fragmentation. A frame above max_frame_bytes or a single delta above retention capacity fails LIMIT; queue fullness alone pauses without dropping.
+- Opaque fixture in fixtures/real-client-contracts.json specifies text/summary reconstruction and discrete encrypted entries. It is synthetic protocol metadata, not requested/rendered model reasoning.

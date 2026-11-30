@@ -1,11 +1,5 @@
 # Scenario 12: Provider rate limit → bounded backoff → queue
 
-Stage 14.D pass-2 retrace from public-contract baseline `29b41e8`.
-This replaces the earlier schematic SVG as the normative call trace. The SVG is
-retained as historical design material and is not current API coverage.
-
-## Sequence diagram
-
 ```mermaid
 sequenceDiagram
     participant App
@@ -23,11 +17,7 @@ sequenceDiagram
     end
 ```
 
-## Exact public-header coverage
-
-Names below are exact declared functions, types, enum members or struct fields;
-application-only policy/envelope steps are identified explicitly rather than
-presented as library calls. Each header path names the declaring public file.
+## Header coverage
 
 | Trace step | Exact declaration / member | Declaring header |
 |---|---|---|
@@ -39,25 +29,24 @@ presented as library calls. Each header path names the declaring public file.
 | Due-deadline service | `cog_service_fn`; `cog_idle_fn`; `cog_core_config_t.service_interval` | [libraries/cog-core/include/cog/core.h](../../libraries/cog-core/include/cog/core.h) |
 | Queue notifications | `COG_EVENT_PROVIDER_ERROR`; `COG_EVENT_QUEUE_MSG`; `COG_EVENT_MSG_QUEUED` | [libraries/cog-core/include/cog/event.h](../../libraries/cog-core/include/cog/event.h) |
 
-## Ownership, errors and adversarial branches
+## Failure boundaries
 
 - HTTP 429 is a valid HTTP response, not automatically a DNS/TLS failure. Only sanitized classification/header-derived retry metadata crosses the provider error boundary.
 - Net retries are disabled. The application permits at most its one configured additional attempt by default, within both elapsed retry and total-turn deadlines.
 - Parse/validate Retry-After and cap waits by remaining budget; never sleep inside a handler or let a backoff timer starve behind queued events.
 - Cancel during backoff removes retry admission. Accepted output or any executed tool blocks automatic request replay even if the error is marked retryable.
 
-## Gap analysis and release amendment
+## Gap assessment
 
-Backoff scheduling is application-owned and expressed through fair service/deadline hooks; no implicit transport retry is assumed. Presence bits are required to preserve an explicit zero retry override from CLI/programmatic input over configuration.
+Provider retry metadata and the application deadline cover rate limiting. Retry requires both remaining time and replay-safe history.
 
-## Executable evidence and required follow-up
+CTest: `scenario-test_12_rate_limit`.
 
-Existing baseline test: [`applications/cog-cli/tests/test_12_rate_limit.c`](../../applications/cog-cli/tests/test_12_rate_limit.c). It exists as historical
-engine/mock application evidence. It was not rerun in this design-only pass and
-does not prove the new mandatory headers, real transport or durable-tool behavior.
+## R06: 429, finite application backoff and exhaustion
 
-Future conformance requirements: Malformed/unknown Retry-After, explicit zero retries, elapsed exhaustion, queued-message fairness, cancellation before deadline and no double retry layer.
+- HTTP 429 is not a transport failure; provider classifies sanitized error and parsed retry delay. retryable by itself is insufficient: app independently rejects replay after accepted output or any tool effects.
+- Net max_retries and retry_backoff_ms are zero. Default max_retries=1 means two total attempts, not one at every layer. Explicit zero is representable and stops after first failure.
+- Deadline=min(backoff,remaining retry elapsed,remaining turn). Service continues cancel/timer/IPC work under an always-nonempty event queue; no blocking sleep.
 
-Header tracing is complete only where the gap analysis says so. Production
-implementation and executable scenario migration remain gated by pass 3 and the
-independent final review; no passing runtime result is inferred from these tables.
+- Repeated 429 reaches a final error within both attempt and elapsed bounds. Invalid Retry-After uses bounded app policy, never an unbounded delay.
+- Cancellation during backoff prevents another send. Fatal hook error propagates; AGAIN is normal no progress.

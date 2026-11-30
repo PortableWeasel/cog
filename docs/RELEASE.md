@@ -1,22 +1,34 @@
-# Release validation and assertion map
+# Release verification
 
-Whole O is independently accepted and merged on main. Supported-profile release
-validation passed; this manifest records the evidence and `77adfec` tracks acceptance.
-The whole-O evidence below describes that historical snapshot.
+Build and test from a clean checkout using the [quickstart](../README.md).
+Record the commit, compiler, dependency pins, build flags, registered test
+inventory and results. Run separate strict GCC and Clang builds, sanitizer
+profiles, header smoke and installed-consumer checks. Keep loopback tests and
+credentialed provider runs distinct. Attach dated evidence to the release ticket.
 
-Instruction/runtime integration is tracked in `7eb6cf9`, following header gate
-`04800f5`. Its validation passes 204 GCC tests and all 201 tests registered in
-the ASan/UBSan profile with leak detection enabled. Focused Clang and CLI-OFF
-profiles each pass 19 tests; 44 strict standalone checks cover the changed
-contracts under GCC/Clang C11 and C++17. The native integration fixture uses
-a real child process and a local TLS provider oracle, with no external model
-request. It exercises local/native named children through skill activation,
-resource loading, changed-scope refusal and unchanged-scope retry.
+Use a separate build directory for each compiler and instrumentation profile.
+Pass `-DCOG_ENABLE_ASAN=ON` for the address/undefined behavior suite or
+`-DCOG_ENABLE_TSAN=ON` for thread checks. Build each profile before running
+CTest. A release report should record any exclusions and their reasons.
 
-[Instruction traces](scenarios/P01-instruction-support.md) map the maintained
-new test targets. The original scenario assertions below remain regression
-requirements. Native V1 limitations are documented in the public runtime
-header; this does not extend the historical whole-O transport profile.
+```sh
+cmake --build build --target critic-header-smoke
+ctest --test-dir build -L headers --output-on-failure
+ctest --test-dir build -L scenario --output-on-failure
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-asan --output-on-failure
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-tsan --output-on-failure
+```
+
+See the [live-provider fixture](../tests/live-client/README.md) for opt-in
+validation and the [transport recipe](../libraries/cog-net/cmake/relocatable/README.md)
+for reproducing a qualified dependency profile.
+
+## Historical evidence
+
+The whole-O result applies to the revisions below. The
+[machine test manifest](REAL_CLIENT_M_TEST_MANIFEST.json) and
+[live receipt](REAL_CLIENT_M_LIVE_RECEIPT.json) describe the earlier M client.
+Retrieve the original release tables with `git show 3e5ac06e:docs/RELEASE.md`.
 
 ## Exact identities
 
@@ -38,112 +50,14 @@ runtime evidence. Full historical receipts are preserved in the cited tickets.
 Machine-readable receipts retain their original bytes and historical document
 paths; `tix show bcc629b` resolves those paths to the archived source records.
 
-## Independent supported-profile results
-
-All producer builds use Release, strict C11 warnings/Werror and at most two
-build jobs. The full three profiles have no exclusions, disabled tests, skips
-or failures. Exact commands, log hashes and actual conditional-registration
-inventory are retained in the independent receipt above.
-
-| Profile | Actual result | Seconds |
-|---|---:|---:|
-| GCC14.2.0 Release | 185/185 | 95.54 |
-| Clang19.1.7 Release | 185/185 | 94.51 |
-| Clang19.1.7 Release ASan/UBSan/LSan | 185/185 | 99.85 |
-| Separate GCC14.2.0 Release TSan | 36/36 selected | 150.08 |
-| Public headers: GCC/Clang C11 and G++/Clang++ C++17 | 28 headers ×4 compilers = 112 checks | — |
-
-The TSan selection covers stop/cooperative core ownership, registry/config,
-toolkit, IPC/orchestrator, child cancel/crash/mailboxes/fanout, reconnect,
-migration/fencing, process-owner controls and the installed consumer. It is not
-185 TSan tests. All 58 production compilation units are instrumented in the
-corresponding sanitizer build. External curl/c-ares/system libraries are not;
-deliberately killed processes cannot supply an exit-time leak report.
-
-Normal full installs and two relocations pass in each profile. Both public
-C11 consumers, CLI-only transitive orchestrator closure, custom fenced
-release/preallocation negatives, actual relocated native READY/PID/UID/inode,
-reap/retirement, two-request REAL app/tool/durable result and separate installed
-MOCK headless/attach/watch roles are exercised. Positive process proof reports
-cleanup true with zero infrastructure child kills. No private host-runtime
-header or trust bypass is part of installed embedding.
-
-## Admitted dependency and live evidence
-
-| Artifact | SHA-256 |
-|---|---|
-| curl | `ae1a9e77488254d744c9064972b025d8eb7210e73ea900cd5f3632995bb29d18` |
-| c-ares | `b4d2377241c646dc2054e864e403f162d4b5969823bdd86ec5ff49ecf7e79f53` |
-| [Sanitized M live receipt](REAL_CLIENT_M_LIVE_RECEIPT.json) | `187516695653a1efaacfaa12aa76c93a41def0c7eb6b0bd410f2f5b0ce1e8d12` |
-
-The accepted profile is Linux/POSIX with c-ares as primary resolver,
-`ENABLE_ARES=ON`, `ENABLE_THREADED_RESOLVER=OFF`, fresh HTTP/1.1, no connection
-pooling/HTTP2 and application-only retry ownership. Installed metadata and
-actual loader paths use the relocated admitted objects without manual staging
-or loader overrides. OpenSSL/libc/zlib/zstd/CA trust remain host dependencies.
-Third-party dynamic memory is declared; no total dependency-memory cap exists.
-These tested artifacts/profile results are not a universal platform guarantee.
-
-M's dated live application record (`tix show 80e782e`) remains
-exactly three generations: two initial read/edit/build requests and one
-fresh-process resume. It uses the installed public app, not a literal CLI
-hard-cap proof or a remote-child paid/live run. No additional paid call was made
-for whole-O review or this manifest; local REAL TLS scripts remain offline
-protocol/effect evidence.
-
-## Finite behavior boundaries
-
-The [assertion map](RELEASE.md#assertion-map) distinguishes canonical
-same-group/retired sibling IDs from component live foreign-group refusal.
-Test-only constructor admission staging keeps original frames/deadlines and
-still requires all three actual children active together; an allowed
-pre-STARTED AGAIN is not a production retry promise. Admitted worker failure
-retains INDETERMINATE and does not authorize automatic replay/replacement or
-external-effect rollback. Migration is same-host exact-checkpoint transfer,
-not cross-host/live-handle migration. Installed native lifecycle and separate
-public REAL app do not claim installed remote-worker REAL HTTP or composed
-handoff; those are actual O9 in-tree joins. Standalone C++ header conformance
-does not turn the C11 installed runtime hosts into a C++ runtime proof.
-
-All current builds/logs/TLS scratch stay in checkout-local `build*` directories.
-Dated M/F/H/O evidence, including older counts/paths/failures, remains intact.
 
 ## Assertion map
 
-This map joins the twenty original scenarios, shutdown regression 05b and
-R01–R18: 39 assertion rows, not 39 independently named CTests. It describes the
-accepted main `c052b172`, with whole-O code `5df4069` independently approved by
-`5cd1d25`. Supported-profile release validation passed; `77adfec` tracks
-acceptance. A target name or design
-trace alone is not runtime evidence. See the
-[current release manifest](RELEASE.md) for exact identities.
-
-## Evidence and profile boundaries
-
-| Record | Established scope |
-|---|---|
-| M offline (`tix show d8bddea`) and [manifest](REAL_CLIENT_M_TEST_MANIFEST.json) | Dated single-process GCC/Clang Release and ASan/UBSan/LSan 129 applicable cases, separate 13-case TSan, maintained headers and installed consumer. Its six O exceptions remain visible in that historical record. |
-| M bounded live app (`tix show 80e782e`) | Exactly three real generation requests: installed public app read/edit/build, then fresh-process resume. It is not a literal CLI paid-request-cap proof or a remote-child live-model run. |
-| Focused M joins (`tix show 83b30aa`) | Actual ASK/output faults, shared retry/tool budgets, real transport cancellation phases, completed-effect/opaque fork and terminal/signal ownership assertions. |
-| O9 case map (`tix show f63652b`) and accepted integration (`tix show 8537bc9`) | Actual REAL loopback/native replacements for 03/07/09/10/11/17, five extra modes and preserved components. Postmerge strict GCC Release 184/184; exact separate compiler/sanitizer/repetition scopes remain in those receipts. |
-| Installed public integration (`tix show f016189`) | Accepted integrated GCC Release 185/185 with no disabled/skipped/excluded cases. Actual normal installs/two relocations, public-only CLI closure, owned native lifecycle, custom fenced backend, separate REAL TLS app and installed MOCK UI roles. |
-| Whole-O independent review (`tix show 5cd1d25`) | Exact code `5df4069`: full GCC 185/185, Clang 185/185 and ASan/UBSan/LSan 185/185; separate meaningful TSan 36/36; all 28 public headers in 112 strict C11/C++17 combinations. Final installed proof independently passes in each profile. |
-
-The 185 count is conditional on the admitted curl/c-ares, CLI/Linux and installed
-fixture configuration. Real HTTPS/OOM/net cases require
-`COG_NET_CURL_BUILD_DIR` and `COG_NET_CURL_LIBRARY`; installed proof additionally
-requires `COG_TEST_CARES_BUILD_DIR`. An unsupported-profile `unit-net` refusal
-does not substitute for these tests. The current full suite does not retain M's
-six exceptions. Whole-O supported-profile validation is accepted; its fresh
-results are distinct from older M scopes. The release manifest records
-supported-profile validation; `77adfec` tracks acceptance.
-
-## Original 01–20 and 05b
+### Original 01–20 and 05b
 
 Canonical stems below have the CTest prefix `scenario-`. Source01–10/05b live in
 `tests/scenarios`;11–20 live in `applications/cog-cli/tests`. Supplementary names
-are exact registered CTests. Each row names the observable assertion, with M/O9/
-installed scope supplied above.
+are exact registered CTests. Each row describes the observable assertion for that release.
 
 | ID | Canonical / supplementary executable cases | Actual oracle |
 |---|---|---|
@@ -182,7 +96,8 @@ deadline. It must still observe all three actual children active together on
 the distinct placements. A legal pre-STARTED store-lock AGAIN remains a factual
 admission refusal; fixture scheduling is not a production retry guarantee.
 
-## R01–R18
+
+### R01–R18
 
 | ID | Exact executable cases / source | Actual oracle |
 |---|---|---|
@@ -212,16 +127,3 @@ For07/R14, a no-effect marker before worker death still leaves an admitted task
 INDETERMINATE. Migration is same-host exact-checkpoint transfer; no cross-host,
 live handle transfer, automatic retry/replacement or external-effect rollback is
 claimed. Loopback REAL scripts are not paid/live model behavior.
-
-## Final gate record
-
-The accepted whole-O review froze code and admitted dependency provenance,
-checked the actual enabled inventory, ran the full supported GCC/Clang/ASan
-suites without old M exceptions, and retained exact TSan/process-stress scopes.
-It verified C11/C++ headers, assertion/allocator controls, normal installed
-closure and these unchanged 39 assertion rows. Main `c052b172` preserves the
-approved integration tree. Supported-profile release validation passed;
-`77adfec` tracks acceptance.
-The [release manifest](RELEASE.md) indexes exact hashes and
-limits. Runnable commands are in [README.md](README.md); dated M/F/H/O receipts
-and old paths/counts remain historical evidence rather than being edited.

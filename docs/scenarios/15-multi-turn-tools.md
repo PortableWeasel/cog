@@ -1,11 +1,5 @@
 # Scenario 15: Multi-turn tool use with durable at-most-once admission
 
-Stage 14.D pass-2 retrace from public-contract baseline `29b41e8`.
-This replaces the earlier schematic SVG as the normative call trace. The SVG is
-retained as historical design material and is not current API coverage.
-
-## Sequence diagram
-
 ```mermaid
 sequenceDiagram
     participant App
@@ -30,11 +24,7 @@ sequenceDiagram
     App->>Provider: send history with matching results and exact opaque data
 ```
 
-## Exact public-header coverage
-
-Names below are exact declared functions, types, enum members or struct fields;
-application-only policy/envelope steps are identified explicitly rather than
-presented as library calls. Each header path names the declaring public file.
+## Header coverage
 
 | Trace step | Exact declaration / member | Declaring header |
 |---|---|---|
@@ -51,7 +41,7 @@ presented as library calls. Each header path names the declaring public file.
 | Owned continuation history / next request | `cog_session_copy_history` | [libraries/cog-core/include/cog/session.h](../../libraries/cog-core/include/cog/session.h) |
 | Copied request | `cog_provider_send` | [libraries/cog-provider/include/cog/provider_vtable.h](../../libraries/cog-provider/include/cog/provider_vtable.h) |
 
-## Ownership, errors and adversarial branches
+## Failure boundaries
 
 - Fragmented tool IDs/names are privately buffered through wire-turn validation: `id="call_"` then `id="42"`, `name="ed"` then `name="it"`, interleaved with argument fragments, yields exactly one TOOL_BEGIN with `call_42`/`edit`, then ARGUMENTS and TOOL_END. The first argument fragment does not establish identity completion.
 - Fragmented tool arguments never execute. Provider validates identity and strict JSON; toolkit independently validates complete arguments/schema and resolves a static descriptor without effects.
@@ -61,81 +51,36 @@ presented as library calls. Each header path names the declaring public file.
 - Denial and invalid call produce explicit identified outcomes without execution. Unknown opaque format or missing required continuation fails before effects.
 - The next request replays one assistant with its call list, matching TOOL results, and separately owned opaque continuation; it does not synthesize unidentified legacy tool nodes.
 
-## Gap analysis and release amendment
+## Gap assessment
 
-**O15-G1 resolved by pass-2 CLI store-mode amendment:** REAL now defaults to a durable XDG/HOME file store; explicit DISABLED is text-only and cannot grant ALLOW. This resolves the pass-1 no-store contradiction without an unsafe unsaved-execution bypass. Fragmented ID/name assembly is also explicit in the OpenRouter contract. No remaining contract gap is claimed for this tool loop; implementation conformance remains gated.
+Durable intent covers at-most-once admission. An uncertain STARTED effect requires explicit reconciliation.
 
-## Executable evidence and required follow-up
+CTest: `scenario-test_15_multi_turn_tools`.
 
-Existing baseline test: [`applications/cog-cli/tests/test_15_multi_turn_tools.c`](../../applications/cog-cli/tests/test_15_multi_turn_tools.c). It exists as historical
-engine/mock application evidence. It was not rerun in this design-only pass and
-does not prove the new mandatory headers, real transport or durable-tool behavior.
+## R04: Complete tool call, durable intent, policy, effect and result
 
-Future conformance requirements: Split ID/name/arguments, policy denial, no-store default, failed STARTED save, crash after effect before result save, repeated result-copy overflow and exact opaque continuation request replay.
+- Execution key is (assistant node ID,call ID), never tool name. Schema validation/construction has no effects. Tool admission waits for successful terminal wire validation and policy.
+- In require_owner mode execution_new borrows the matching live guard until free; legacy synchronous execution is UNSUPPORTED and cannot bypass it. Persist STARTED before ALLOW start. Crash before save: no invocation; after successful save but before invocation: load INDETERMINATE; during/after effect before result commit: same; after final durable result: replay result without invoking again.
+- After a side effect, a too-small destination retries execution_result only. Retained capture/truncation never authorizes another start. Result+terminal ledger must be durably committed before another provider send.
+- If session result insertion/save fails after an effect, retain the execution result, mark/keep unresolved state and stop continuation; do not free the only result and execute again.
 
-Header tracing is complete only where the gap analysis says so. Production
-implementation and executable scenario migration remain gated by pass 3 and the
-independent final review; no passing runtime result is inferred from these tables.
+- No-store mode omits tool schemas and cannot satisfy STARTED precondition. Null-backend save is UNSUPPORTED. Disk error or denied policy causes zero invocations.
+- Internal capture limit may mean effects occurred; output.truncated/side_effects_possible makes that explicit. Destination OVERFLOW changes required lengths only and is safely repeatable.
 
-## Pass-3 parser/process bounds retrace (E03)
+## R05: Denied policy, invalid schema and unsolicited tools
 
-`cog_tool_async_config_t` now fixes argument/schema bytes, JSON depth and codec
-workspace capacity ([tool.h](../../libraries/cog-core/include/cog/tool.h)).
-Construction rejects over-limit input before effects, duplicate keys and invalid
-UTF-8. Scalar-count string lengths, finite numeric semantics and unsupported
-schema keywords are pinned in [toolkit_exec.h](../../libraries/cog-toolkit/include/cog/toolkit_exec.h).
-No remote schema fetch or hidden parser growth occurs. Process-tree supervision
-keeps subreaper/signal changes inside an owned helper, never the embedding host;
-the cancellation profile requires descendants remain in the owned group. Test
-ordinary inherited-group grandchildren outliving the shell, exact parser/depth
-limits, unsupported numeric ranges and result resize with one effect.
+- UNDECIDED is never ALLOW; noninteractive ASK denies. Invalid schema/unsupported keyword/unknown tool never invokes start.
+- DENY is a no-effect terminal outcome. It does not need a STARTED save; save denial+identified result before next request when durable mode is enabled. No-store mode keeps denial only in volatile history.
+- Malformed wire argument JSON fails the turn before this trace (R15); syntactically valid but schema-invalid arguments can receive an explicit tool error result.
 
-## Independent final-review revision: committed identity (E08)
+- Test traversal/symlink/absolute paths and disabled command descriptor before effects. No unsolicited tool can bypass no-store mode, absent workspace root or command enablement.
+- OVERFLOW copying a denied result repeats only copying; constructor NOMEM leaves *exec=NULL and zero effects.
 
-Discard/reset cannot remove identified/admitted/effect-bearing/fork-shared state.
-Safe disposal remains limited to uncommitted text drafts, without rewinding node
-IDs. Save/append compare the locked committed generation even if the caller
-constructs an empty replacement with the same session ID: committed call/assistant/
-ancestor identity, arguments, opaque data, results and prior audit evidence cannot
-be removed/rebound or rolled backward. Only documented monotonic ledger progress
-is permitted; final results are immutable and INDETERMINATE closes only through
-explicit recovery. Newly indeterminate work halts new admission under an already
-held guard as well as during acquisition. Failed/uncertain save never makes prior
-intent erasable. Test discard/reset/replacement-save against a saved STARTED leaf
-with no result, and against a completed result/audit; expect refusal and zero reruns.
+## R17: Context, token, turn, output and tool-round limits
 
-## Independent final-review revision: active path and unstarted work (E09/E11)
+- Finite nonzero max_tokens and explicit context/turn/tool bounds are admission conditions. Explicit zero is invalid, not a default when present. Limit exhaustion cannot silently prune history or switch model.
+- Token-limit/content-filter finish retains display text but does not authorize partially assembled tools; successful wire FINISH outcome and semantic finish reason are both examined.
+- Max_tool_rounds counts completed model->tool rounds per user turn; retry budget never resets max_turn_ms. Tool output limits are capture bounds, not output-buffer resize instructions.
 
-While any call/result is unresolved, `cog_session_fork` and arbitrary-parent
-`cog_session_add_message` cannot switch to a safe sibling or ancestor. Only a
-matching TOOL result at the active leaf, or atomic reconcile_tool, may extend
-that path. REPLAY load rejects off-active unresolved state; no recovery target
-can be stranded. An incomplete text-only turn without tool ledger still permits
-an explicit fork from its safe ancestor. Crash oracle: create a safe sibling,
-then save active STARTED; attempted sibling switch must fail before the crash,
-and restored INDETERMINATE remains reachable for reconciliation.
-
-PROPOSED is unresolved lifecycle state but proves no STARTED admission happened:
-normal guard acquisition may resume that current policy/denial phase. It cannot
-start unrelated model/user/branch work. Crashed STARTED becomes INDETERMINATE and
-requires recovery. Cancelled unstarted proposals receive identified no-effect
-DENIED results; they are never mistaken for uncertain executed effects. Test the
-crash before STARTED save and cancel-after-proposal boundaries with zero effects.
-
-### H typed mock fixture retrace
-
-The H mock amendment (`tix show 055211c`) declares the typed
-script constructor before implementation, pins bounded request ownership and
-retained overflow/cancel behavior, and supplies deterministic identified tool
-and opaque events through generic provider callbacks. K retains responsibility
-for durable message aggregation and actual tool admission/execution.
-
-## K typed application fixture admission
-
-The application options `mock_deltas`/`mock_delta_count` borrow a bounded typed
-script through app destruction. MOCK uses `cog_mock_provider_new_deltas`; REAL
-refuses fixture inputs, and legacy `script` is mutually exclusive. Each turn
-ends with FINISH before policy, durable STARTED, tool execution, identified
-result and continuation. This exercises application composition without wire
-traffic or relaxing durable tool admission. Pass 3 checks pointer/count pairs,
-4096-entry ceiling, fixture lifetime and REAL rejection.
+- Context one byte over limit produces LIMIT before network send. Too many nodes/payload fails atomic session append; old branch remains intact.
+- Unknown token/cost usage does not become zero billing. Report exact provider data only.

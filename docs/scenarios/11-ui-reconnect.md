@@ -1,17 +1,5 @@
 # Scenario 11: UI disconnect → bounded buffer → reconnect → replay
 
-O9 executable update: the canonical CTest uses the actual host/client sockets,
-real GAP/replacement, retained ASK and lost-final command retry without repeated
-effects. Historical buffer/queue assertions remain in `component-ui_buffer`.
-See the joined evidence and exact limits (`tix show f63652b`).
-The contract/design-pass history below is retained as such.
-
-Stage 14.D pass-2 retrace from public-contract baseline `29b41e8`.
-This replaces the earlier schematic SVG as the normative call trace. The SVG is
-retained as historical design material and is not current API coverage.
-
-## Sequence diagram
-
 ```mermaid
 sequenceDiagram
     participant UI
@@ -39,11 +27,7 @@ sequenceDiagram
     Note over UI,App: Replay never executes tools or retries model turns
 ```
 
-## Exact public-header coverage
-
-Names below are exact declared functions, types, enum members or struct fields;
-application-only policy/envelope steps are identified explicitly rather than
-presented as library calls. Each header path names the declaring public file.
+## Header coverage
 
 | Trace step | Exact declaration / member | Declaring header |
 |---|---|---|
@@ -59,7 +43,7 @@ presented as library calls. Each header path names the declaring public file.
 | Portable full-display codec | `cog_cli_display_snapshot_encode`; `cog_cli_display_snapshot_decode` | [applications/cog-cli/include/cog_cli/cli.h](../../applications/cog-cli/include/cog_cli/cli.h) |
 | Bounded nonblocking frame service | `cog_ipc_endpoint_new_ex`; `cog_ipc_endpoint_config_t.max_frame_bytes`; `cog_ipc_endpoint_config_t.receive_frames`; `cog_ipc_endpoint_config_t.send_frames`; `cog_ipc_endpoint_config_t.service_quantum`; `cog_ipc_endpoint_service` | [libraries/cog-ipc/include/cog/ipc.h](../../libraries/cog-ipc/include/cog/ipc.h) |
 
-## Ownership, errors and adversarial branches
+## Failure boundaries
 
 - Every endpoint has constructor-reserved frame queues and bounded nonblocking service. A peer that sends a partial length prefix or stalls halfway through payload retains its own cursor and cannot block unrelated peers. Send OK copies one frame exactly once; retry only AGAIN, which accepted nothing. Receive OVERFLOW reports required bytes and retains the same complete frame across service calls.
 - Provider progress and durable history cannot depend on the UI staying connected. Application buffers are bounded and have stable session/sequence identity.
@@ -71,31 +55,18 @@ presented as library calls. Each header path names the declaring public file.
 - Snapshot/codec capacity failure is explicit and publishes no partial display. Provider history is not a display snapshot and cannot substitute for unresolved/active aggregates.
 - Borrowed provider/IPC storage is copied before buffering. A slow UI cannot hold transport views forever and starve unrelated work.
 
-## Gap analysis and release amendment
+## Gap assessment
 
-**O11-G1 resolved by pass-2 bounded replay and CGR1 codec contracts:** constructor-owned ring, explicit lifetime/cursor identity, transactional copying, portable encode/decode and GAP window metadata cover reconnect without hidden loss. CGD1 full-display snapshots atomically bind visible state, active/incomplete text and replay anchor; this closes the history-vs-display gap and must complete before later display deltas. No remaining public contract gap is claimed; runtime implementation and adversarial reconnect tests remain gated.
+A bounded replay cursor covers a temporary disconnect. An expired cursor requires a complete replacement view.
 
-## Executable evidence and required follow-up
+CTest: `scenario-test_11_ui_reconnect`.
 
-Existing baseline test: [`applications/cog-cli/tests/test_11_ui_reconnect.c`](../../applications/cog-cli/tests/test_11_ui_reconnect.c). It exists as historical
-engine/mock application evidence. It was not rerun in this design-only pass and
-does not prove the new mandatory headers, real transport or durable-tool behavior.
+## R13: UI detach, bounded replay gap and active-display resynchronization
 
-Future conformance requirements: Window exhaustion emits gap, reconnect sequence deduplication, late/stale UI handshake, headless completion and bounded memory under slow reader.
+- Replay ring copies bounded display records; eviction reports GAP, never silently presents a contiguous stream. Identity is (session_id,generation,sequence). Empty ring mismatch returns GAP with first=last=sequence=0.
+- GAP cannot be repaired by provider copy_history: it may reject incomplete/unresolved turns and has no active text. Instead app owns complete visible display plus active aggregate and returns an atomic replay anchor with a bounded scratch snapshot, excluding opaque/credential data.
+- Client validates session identity, decodes full snapshot transactionally, replaces display and then requests data after through_sequence. New gap during snapshot transfer triggers another snapshot; never re-execute model/tools to reconstruct output.
+- App snapshot views are encoded/copied before any later app mutation/service. UI cursor advances only after successful render; reconnect duplicates at/below cursor are ignored.
 
-Header tracing is complete only where the gap analysis says so. Production
-implementation and executable scenario migration remain gated by pass 3 and the
-independent final review; no passing runtime result is inferred from these tables.
-
-## Pass-3 IPC ownership retrace (E02)
-
-Core constructor settings `cog_core_config_t.ipc_max_frame_bytes` and
-`cog_core_config_t.ipc_payload_bytes` bound admitted frames and queued payload
-bytes ([core.h](../../libraries/cog-core/include/cog/core.h)). Reserve an event
-slot and owned arena bytes before endpoint receive; if unavailable, consume
-nothing and service/dispatch other work. Bytes survive until handler return.
-An endpoint-retained frame above the core ceiling closes only that peer with
-reported LIMIT, rather than an endless OVERFLOW loop. Accepted endpoint
-constructors remain explicit and peer-count-bounded; private intrusive listener
-links need no additional public allocation surface. Test just-below/exact/above
-frame limits, full arena/full event queue, and caller payload mutation after enqueue.
+- Replay copy/codec/recv destination OVERFLOW changes required size only and preserves source. Output send AGAIN accepts no frame, so caller retains exact encoded bytes for retry; send OK accepts once despite future partial writes.
+- Slow peer sends only prefix or never reads: bounded nonblocking endpoint_service must still permit unrelated net, timer, tool and cancellation progress. Snapshot LIMIT is an explicit failed resync, never partial state publication.
