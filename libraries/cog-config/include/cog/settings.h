@@ -201,7 +201,9 @@ typedef struct cog_settings_assignment {
  */
 cog_result_t cog_settings_set_many(cog_settings_t *settings,
     const cog_settings_assignment_t *assignments, size_t count);
-/** @brief Stage removal of a leaf or an entire named subtree. */
+/** @brief Stage removal of a leaf or an entire named subtree.
+ * The required schema-version marker cannot be removed from a version 1 draft.
+ */
 cog_result_t cog_settings_delete(cog_settings_t *settings, const char *path);
 /** @brief Read a candidate leaf. The borrow lasts until mutation or close. */
 cog_result_t cog_settings_get(cog_settings_t *settings, const char *path, const char **value);

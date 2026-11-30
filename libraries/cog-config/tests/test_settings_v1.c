@@ -68,6 +68,8 @@ static void exercise_editor(const char *directory)
     cog_settings_t *editor = NULL;
     CHECK(cog_settings_open(&editor, directory, "draft") == COG_OK);
     CHECK(cog_settings_set_many(editor, candidate, sizeof(candidate) / sizeof(candidate[0])) == COG_OK);
+    CHECK(cog_settings_delete(editor, "schema-version") == COG_ERROR_INVALID_ARG);
+    CHECK(!strcmp(cog_settings_invalid_field(editor), "schema-version"));
     cog_settings_close(editor);
     CHECK(cog_settings_open(&editor, directory, "draft") == COG_OK);
     expect(editor, offering, "{}");

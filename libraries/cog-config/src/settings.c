@@ -355,6 +355,10 @@ cog_result_t cog_settings_delete(cog_settings_t *s, const char *path)
 {
     if (!s || !path) return COG_ERROR_NULL_PTR;
     if (s->failed) return COG_ERROR_INVALID_STATE;
+    if (!strcmp(path, "schema-version") && (s->json || cog_settings_v1_tree(s->candidate))) {
+        remember_field(s, path);
+        return COG_ERROR_INVALID_ARG;
+    }
     return stage(s, cog_config_delete(s->candidate, path));
 }
 cog_result_t cog_settings_get(cog_settings_t *s, const char *path, const char **value)
