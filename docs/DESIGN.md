@@ -313,3 +313,7 @@ Prepare and preflight replacement provider and instruction settings together
 before publishing them for the next eligible request. A failed edit or preflight
 leaves the old generation usable. See [reload](scenarios/08-config-reload.md)
 and the [CLI guide](../applications/cog-cli/CONFIGURATION.md).
+
+The [proposed settings tree](configuration/README.md) defines a candidate
+schema for shared model definitions, per-provider offerings and profile
+selection. It is a design target for a later implementation review.

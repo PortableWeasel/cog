@@ -1,0 +1,35 @@
+{
+  "schema-version": 1,
+  "models": {
+    "coder": {
+      "service-id": "example/coder.v2",
+      "context-window-tokens": 32768,
+      "max-output-tokens": 4096,
+      "tool-calls": "parallel"
+    }
+  },
+  "providers": {
+    "gateway": {
+      "protocol": "openrouter.chat-completions",
+      "base-url": "https://gateway.example/v1",
+      "credential-ref": "env:GATEWAY_TOKEN",
+      "models": { "coder": {} }
+    },
+    "lab": {
+      "protocol": "openai.chat-completions",
+      "base-url": "http://localhost:8000/v1",
+      "models": {
+        "coder": { "service-id": "coder-q4", "max-output-tokens": 2048, "tool-calls": "single" }
+      }
+    }
+  },
+  "prompts": { "review": { "file": "prompts/review.md" } },
+  "profiles": {
+    "local-review": { "provider": "lab", "model": "coder", "system-prompt": "review" },
+    "remote-review": { "provider": "gateway", "model": "coder" }
+  },
+  "agents": {
+    "reviewer": { "instructions": "agents/reviewer.md", "preferred-profiles": ["local-review"] }
+  },
+  "defaults": { "profile": "remote-review", "limits": { "max-output-tokens": 3072 } }
+}

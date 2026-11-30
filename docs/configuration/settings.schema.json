@@ -1,0 +1,352 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Cog settings (proposed version 1)",
+  "description": "One committed settings revision, represented as typed JSON.",
+  "type": "object",
+  "properties": {
+    "schema-version": {
+      "description": "Version of the settings vocabulary.",
+      "type": "integer",
+      "const": 1
+    },
+    "models": {
+      "description": "Shared model definitions keyed by local model ID.",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/id"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/model"
+      }
+    },
+    "providers": {
+      "description": "Endpoint connections keyed by local provider ID.",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/id"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/provider"
+      }
+    },
+    "profiles": {
+      "description": "Named selections of a provider and one model it serves.",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/id"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/profile"
+      }
+    },
+    "prompts": {
+      "description": "Reusable system prompt sources.",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/id"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/prompt"
+      }
+    },
+    "agents": {
+      "description": "Named agent definitions and their profile preferences.",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/id"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/agent"
+      }
+    },
+    "defaults": {
+      "$ref": "#/$defs/defaults"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema-version"
+  ],
+  "$defs": {
+    "id": {
+      "description": "Case-sensitive local ID usable as one dotted-path segment.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z][a-z0-9_-]*$",
+      "not": {
+        "pattern": "[^a-z0-9_-]"
+      }
+    },
+    "model": {
+      "description": "Shared definition of a model. Its service ID is the default spelling sent to endpoints.",
+      "$ref": "#/$defs/modelFields",
+      "required": [
+        "service-id"
+      ]
+    },
+    "modelFields": {
+      "description": "Fields shared by a model and its sparse provider override.",
+      "type": "object",
+      "properties": {
+        "service-id": {
+          "description": "Exact model identifier sent on the wire. Punctuation such as dots and slashes is preserved.",
+          "type": "string",
+          "minLength": 1
+        },
+        "context-window-tokens": {
+          "description": "Maximum combined input and output tokens the serving model accepts.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "max-output-tokens": {
+          "description": "Maximum generated tokens supported in one response.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "tool-calls": {
+          "description": "Tool-call capability for one assistant response.",
+          "type": "string",
+          "enum": [
+            "none",
+            "single",
+            "parallel"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "provider": {
+      "description": "A connection to one endpoint and the models offered on that connection.",
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "description": "Wire protocol implemented by the endpoint.",
+          "type": "string",
+          "enum": [
+            "openai.chat-completions",
+            "openrouter.chat-completions"
+          ]
+        },
+        "base-url": {
+          "description": "Absolute HTTP(S) service root with a host. OpenRouter requires HTTPS.",
+          "type": "string",
+          "minLength": 1,
+          "format": "uri",
+          "pattern": "^https?://"
+        },
+        "credential-ref": {
+          "description": "Bearer credential location in the launch environment. Omit for an unauthenticated endpoint.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^env:[A-Za-z_][A-Za-z0-9_]*$",
+          "not": {
+            "pattern": "[^A-Za-z0-9_:]"
+          }
+        },
+        "ca-bundle": {
+          "description": "Path to a PEM trust bundle. Omit to use the system trust store.",
+          "type": "string",
+          "minLength": 1
+        },
+        "models": {
+          "description": "Membership declares availability. The key refers to a shared model. An empty object inherits every field.",
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/id"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/modelFields"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "protocol",
+        "base-url"
+      ]
+    },
+    "profile": {
+      "description": "A reusable launch selection and optional request budgets.",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/id",
+          "description": "ID in the providers collection."
+        },
+        "model": {
+          "$ref": "#/$defs/id",
+          "description": "Model ID offered by the selected provider."
+        },
+        "system-prompt": {
+          "$ref": "#/$defs/id",
+          "description": "ID in the prompts collection."
+        },
+        "limits": {
+          "$ref": "#/$defs/limits",
+          "description": "Overrides of the default execution budgets for this profile."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "model"
+      ]
+    },
+    "prompt": {
+      "description": "A named system prompt.",
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "Prompt source path relative to the settings directory.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "file"
+      ]
+    },
+    "agent": {
+      "description": "A named agent whose instruction source owns its role and tool grants.",
+      "type": "object",
+      "properties": {
+        "instructions": {
+          "description": "Agent definition path relative to the settings directory.",
+          "type": "string",
+          "minLength": 1
+        },
+        "preferred-profiles": {
+          "description": "Ordered list of profile IDs, highest preference first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "instructions"
+      ]
+    },
+    "limits": {
+      "description": "Per-turn execution budgets. Missing fields inherit individually.",
+      "type": "object",
+      "properties": {
+        "max-output-tokens": {
+          "description": "Maximum generated tokens requested per response.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "max-tool-rounds": {
+          "description": "Maximum tool rounds admitted in one turn.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "max-turn-ms": {
+          "description": "Deadline for one turn in milliseconds.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "max-tool-ms": {
+          "description": "Deadline for one foreground tool call in milliseconds.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "max-tool-output-bytes": {
+          "description": "Maximum retained output bytes per foreground tool call.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "max-context-bytes": {
+          "description": "Maximum context storage in bytes.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "max-retries": {
+          "description": "Maximum additional attempts per turn. Zero disables retries.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max-retry-elapsed-ms": {
+          "description": "Time budget for retries in milliseconds.",
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "defaults": {
+      "description": "Site or user defaults shared by launches using this settings tree.",
+      "type": "object",
+      "properties": {
+        "profile": {
+          "$ref": "#/$defs/id",
+          "description": "Profile to use in the absence of an explicit or agent-selected profile."
+        },
+        "limits": {
+          "$ref": "#/$defs/limits"
+        },
+        "tool-policy": {
+          "description": "Default response to a tool request, subject to the agent's grants.",
+          "type": "string",
+          "enum": [
+            "ask",
+            "deny",
+            "allow"
+          ]
+        },
+        "workspace": {
+          "description": "Default workspace root for tools.",
+          "type": "string",
+          "minLength": 1
+        },
+        "store": {
+          "description": "Session persistence preferences.",
+          "type": "object",
+          "properties": {
+            "mode": {
+              "description": "Session persistence mode.",
+              "type": "string",
+              "enum": [
+                "durable",
+                "disabled"
+              ]
+            },
+            "directory": {
+              "description": "Directory for durable session data.",
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        "jobs": {
+          "description": "Background tool job budgets.",
+          "type": "object",
+          "properties": {
+            "timeout-ms": {
+              "description": "Job deadline in milliseconds. Zero disables background jobs.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "max-retained": {
+              "description": "Maximum retained job records.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            },
+            "output-bytes": {
+              "description": "Maximum output bytes retained per background job.",
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
