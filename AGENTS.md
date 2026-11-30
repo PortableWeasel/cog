@@ -12,6 +12,10 @@ Read the scoped AGENTS.md files along the path to changed code. Use the
 affected entry points and checks. Track decisions, gaps and work in git tix.
 Commit as `type(scope): summary` and explain why the change is needed.
 
+Before setting up a CLI session or suggesting profile creation, check existing
+profiles with `cog config list profiles` and inspect relevant settings. Reuse a
+compatible committed profile when available; avoid overwriting existing settings.
+
 ## Public contracts
 
 Design public headers before implementing behavior. Make three passes: draft
