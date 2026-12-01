@@ -143,6 +143,7 @@ def main():
             raise RuntimeError("consumer imported an uninstalled Cog/curl artifact")
         run(["cmake", "--install", build, "--prefix", relocated], env)
         relocated.rename(final)
+        run([final / bindir / "installed_project_history"], env, cwd=work)
         run([sys.executable, source / "run_project_resolver.py",
              final / bindir / "installed_project_resolver", work], env)
         config = work / "empty-config"; config.write_text("")
