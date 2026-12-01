@@ -102,7 +102,9 @@ The per-session directory is `sessions/<id>/` beneath the metadata tree. It
 contains an immutable binding and a `store/` for the existing file backend.
 The binding records workspace ID, session ID, original folder ID, label and
 absolute launch CWD and directory identity (device and inode on Linux).
-A removed worktree replaced at the same spelling does not match that binding.
+A different reported directory identity at the same path fails RESUME.
+Filesystems can reuse inode numbers. Retire a folder ID before deliberately
+replacing its worktree and register the replacement with a new ID.
 The store path derives from the current metadata location.
 Metadata components must be owner-controlled and opened without following
 links. Fresh preparation atomically creates an immutable binding. A racing or
