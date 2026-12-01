@@ -628,6 +628,10 @@ add_test(NAME cli-coordinator-core-begin-failure COMMAND ${Python3_EXECUTABLE}
     $<TARGET_FILE:test_coordinator_core_begin_failure_critic> $<TARGET_FILE:cog-cli> ${CMAKE_BINARY_DIR})
 set_tests_properties(cli-coordinator-core-begin-failure PROPERTIES TIMEOUT 20)
 
+add_test(NAME cli-project-commands COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/run_project_commands.py $<TARGET_FILE:cog-cli> ${CMAKE_BINARY_DIR})
+set_tests_properties(cli-project-commands PROPERTIES TIMEOUT 20 LABELS "scenario;project")
+
 add_test(NAME cli-config-commands COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/run_config_commands.py ${CMAKE_BINARY_DIR})
 set_tests_properties(cli-config-commands PROPERTIES TIMEOUT 60 LABELS "scenario")

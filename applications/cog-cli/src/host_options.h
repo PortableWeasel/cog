@@ -24,6 +24,9 @@ typedef struct cog_cli_host_options {
     cog_cli_host_client_config_t client;
     cog_cli_worker_startup_t worker;
     const char *profile; /**< Explicit committed standalone or headless profile. */
+    const char *project_path; /**< Explicit project metadata directory. */
+    const char *folder_id; /**< Project folder selection, global when no path was given. */
+    bool global_project; /**< Explicit global metadata selector. */
     const char *agent; /**< Explicit committed standalone or headless agent. */
     char default_ui[4096], default_worker[4096]; /**< Derived from effective workspace. */
     bool adopt_legacy; /**< Explicit initial context adoption on resume. */

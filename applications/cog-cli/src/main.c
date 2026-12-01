@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "app_internal.h"
 #include "settings_command.h"
+#include "project_command.h"
 #include "terminal_runtime.h"
 #include <string.h>
 #include "host_output.h"
@@ -121,6 +122,8 @@ static const host_role_run_fn host_roles[] = {
 int main(int argc, char **argv)
 {
     if (argc > 1 && strcmp(argv[1], "config") == 0) return cog_cli_settings_command(argc - 2, argv + 2);
+    if (argc > 1 && strcmp(argv[1], "project") == 0) return cog_cli_project_command(argc - 2, argv + 2);
+    cog_cli_project_launch_t launch = {0};
     cog_cli_options_t options;
     cog_cli_host_options_t host_options = {0};
     int status = 0, signal_fd = -1;
@@ -141,6 +144,8 @@ int main(int argc, char **argv)
     rc = cog_cli_host_options_open(&host_options, argc, argv, &status);
     if (rc == COG_ERROR_ABORTED) { rc = COG_OK; goto done; }
     if (rc != COG_OK) { status = 2; goto done; }
+    rc = cog_cli_project_select(&launch, &host_options);
+    if (rc != COG_OK) goto done;
     options = host_options.application;
     cog_cli_saved_selection_t selection = {0};
     if (host_options.profile || host_options.agent) {
@@ -157,6 +162,8 @@ int main(int argc, char **argv)
             "cog-cli: could not resolve saved settings\n", stderr);
         goto done;
     }
+    rc = cog_cli_project_enter(&launch, &host_options, &options);
+    if (rc != COG_OK) goto done;
     bool pinned = selection.agent_file[0] || selection.profile.system_prompt_file[0] ||
         selection.profile.agent_count != 0U;
     bool composed_host = (pinned || options.restrict_workspace_tools) &&
@@ -288,6 +295,7 @@ done:
     cog_cli_configuration_free(candidate);
     cog_cli_app_free(app);
     cog_cli_host_options_close(&host_options);
+    cog_project_close(launch.project);
     if (observer != NULL) {
         cog_result_t observed = cog_cli_observer_status(observer);
         if (rc == COG_OK) rc = observed;

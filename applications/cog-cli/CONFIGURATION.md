@@ -33,6 +33,20 @@ the profile, the versioned defaults and existing host fallbacks. Saving a new
 revision affects the next launch. A resumed session uses its checkpointed
 instructions.
 
+## Project launches
+
+`cog project init --project PATH` creates or opens a metadata directory.
+Register an existing folder with `cog project add --project PATH --folder ID --name LABEL --path DIRECTORY`.
+Use `--global-project` in place of `--project PATH` for the global workspace.
+
+`cog --headless --project PATH --folder ID --session S` starts in that folder.
+`--resume S` opens its original durable store and rechecks its folder identity.
+An explicit profile takes priority over the project's default. Both read global
+committed settings. A supervisor that already admitted a folder can set
+`COG_PROJECT_EXPECT_CWD` to its absolute canonical path in the child. The CLI
+checks that ceiling as it resolves the folder. The [project workspace contract](../../docs/PROJECT-WORKSPACES.md)
+describes folder defaults, global selection and explicit legacy paths.
+
 ## Legacy launch configuration
 
 Execution limits resolve per field, from highest to lowest priority: explicit CLI flag, environment variable, legacy `--config` file, saved profile, selected model alias, provider, built-in default. CLI authority is exactly

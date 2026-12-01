@@ -25,6 +25,16 @@ static int roles(void)
     CHECK(o.runtime.children == 16U && o.runtime.child_requests == UINT64_MAX && o.runtime.child_profile.tools == 9U && o.runtime.child_profile.policy == COG_CLI_CHILD_POLICY_ASK);
     CHECK(strcmp(o.application.prompt, "--attach") == 0 && o.runtime.signal_fd == -1);
     cog_cli_host_options_close(&o);
+    char *project[] = {ARG("cog"), ARG("--headless"), ARG("--project=/metadata"),
+        ARG("--folder"), ARG("code"), ARG("--resume"), ARG("S")};
+    CHECK(PARSE(project) == COG_OK && !strcmp(o.project_path, "/metadata") &&
+          !strcmp(o.folder_id, "code") && o.application.session_action == COG_CLI_SESSION_RESUME);
+    cog_cli_host_options_close(&o);
+    char *value_looks_like_project[] = {ARG("cog"), ARG("--headless"), ARG("--working-directory"),
+        ARG("--global-project")};
+    CHECK(PARSE(value_looks_like_project) == COG_OK && !o.global_project);
+    CHECK(!strcmp(o.application.working_directory, "--global-project"));
+    cog_cli_host_options_close(&o);
     char *attach[] = {ARG("cog"), ARG("--attach"), ARG("/ui"), ARG("--projection-bytes=16777216"), ARG("--reconnect-ms=1")};
     CHECK(PARSE(attach) == COG_OK && o.role == COG_CLI_HOST_ATTACH && !o.client.watch);
     CHECK(o.client.projection_bytes == 16777216U && o.client.reconnect_ms == 1U && o.client.output == stdout && o.client.input_fd == 0 && o.client.signal_fd == -1);
@@ -74,6 +84,11 @@ static int invalid(void)
         {"--attach=/ui", "--watch=/ui", NULL}, {"--headless", "--attach=/ui", NULL},
         {"--attach=/ui", "--reconnect-ms=0", NULL}, {"--attach=/ui", "--projection-bytes=16777217", NULL},
         {"--worker", NULL}, {"--worker", "--prompt=forbidden", NULL}, {"--headless=yes", NULL},
+        {"--headless", "--project=relative", NULL},
+        {"--headless", "--global-project", "--project=/absolute", NULL},
+        {"--headless", "--global-project", "--working-directory=.", NULL},
+        {"--headless", "--project=/root", "--store-mode=durable", NULL},
+        {"--attach=/ui", "--global-project", NULL}, {"--folder=x", NULL},
         {"--workers=0", NULL}, {"--watch=", NULL}
     };
     FILE *capture = tmpfile(); int saved = dup(STDERR_FILENO);

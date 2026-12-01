@@ -11,7 +11,7 @@ enum host_flag {
     H_HEADLESS, H_ATTACH, H_WATCH, H_WORKER, H_WORKERS, H_WORKER_SOCKET,
     H_CHILDREN, H_REQUESTS, H_TOOLS, H_POLICY, H_RECONNECT, H_PROJECTION,
     H_CONTROL_SOCKET, H_INCARNATION, H_NUMBER, H_PARENT, H_SLOTS, H_FRAME, H_INSTRUCTIONS,
-    H_PROFILE, H_AGENT, H_ADOPT_LEGACY, H_JOB_CONTROL, H_COUNT
+    H_PROFILE, H_AGENT, H_ADOPT_LEGACY, H_JOB_CONTROL, H_PROJECT, H_FOLDER, H_GLOBAL, H_COUNT
 };
 typedef struct host_flag_spec { const char *name; bool value; } host_flag_spec_t;
 static const host_flag_spec_t host_flags[H_COUNT] = {
@@ -21,7 +21,8 @@ static const host_flag_spec_t host_flags[H_COUNT] = {
     {"--reconnect-ms", true}, {"--projection-bytes", true}, {"--control-socket", true},
     {"--worker-incarnation", true}, {"--worker-number", true}, {"--parent-pid", true},
     {"--executor-slots", true}, {"--frame-bytes", true}, {"--instruction-bytes", true},
-    {"--profile", true}, {"--agent", true}, {"--adopt-legacy", false}, {"--job-control", false}
+    {"--profile", true}, {"--agent", true}, {"--adopt-legacy", false}, {"--job-control", false},
+    {"--project", true}, {"--folder", true}, {"--global-project", false}
 };
 static bool flag_match(const char *arg, const char *flag)
 {
@@ -34,7 +35,7 @@ static bool public_value(const char *arg)
 {
     static const char *const simple[] = { "--resume", "--fork", "--recover", "--from-node",
         "--prompt", "-p", "--session", "-s", "--log", "-l", "--socket", "-S",
-        "--config", "--chunks", "-c", "--queue", "-q", "--mock-mode", "-M" };
+        "--config", "--working-directory", "--chunks", "-c", "--queue", "-q", "--mock-mode", "-M" };
     for (size_t i = 0U; i < cog_cli_field_count; ++i)
         if (flag_match(arg, cog_cli_fields[i].flag) || flag_match(arg, cog_cli_fields[i].short_flag))
             return true;
@@ -94,6 +95,9 @@ static cog_result_t set_host(cog_cli_host_options_t *o, enum host_flag flag,
             COG_CLI_HOST_ATTACH : flag == H_WATCH ? COG_CLI_HOST_WATCH : COG_CLI_HOST_WORKER;
         if (flag == H_ATTACH || flag == H_WATCH) o->client.socket_path = value;
         return COG_OK;
+    case H_PROJECT: o->project_path = value; return COG_OK;
+    case H_FOLDER: o->folder_id = value; return COG_OK;
+    case H_GLOBAL: o->global_project = true; return COG_OK;
     case H_PROFILE: o->profile = value; return COG_OK;
     case H_AGENT: o->agent = value; return COG_OK;
     case H_ADOPT_LEGACY: o->adopt_legacy = true; return COG_OK;
@@ -152,13 +156,13 @@ static cog_result_t set_host(cog_cli_host_options_t *o, enum host_flag flag,
 }
 static uint32_t bit(enum host_flag flag) { return UINT32_C(1) << (unsigned int)flag; }
 static cog_result_t host_finish(cog_cli_host_options_t *o, uint32_t seen,
-    char **filtered, int count, bool interactive, size_t sockets, int *exit_code)
+    char **filtered, int count, bool interactive, bool explicit_cwd, size_t sockets, int *exit_code)
 {
     uint32_t permitted = 0U;
     cog_result_t rc;
     if (o->role == COG_CLI_HOST_HEADLESS) {
         for (enum host_flag f = H_WORKERS; f <= H_POLICY; f = (enum host_flag)(f + 1)) permitted |= bit(f);
-        permitted |= bit(H_HEADLESS) | bit(H_PROFILE) | bit(H_AGENT);
+        permitted |= bit(H_HEADLESS) | bit(H_PROFILE) | bit(H_AGENT) | bit(H_PROJECT) | bit(H_FOLDER) | bit(H_GLOBAL);
         if ((seen & ~permitted) != 0U) return host_bad(exit_code);
     } else if (o->role == COG_CLI_HOST_ATTACH || o->role == COG_CLI_HOST_WATCH) {
         permitted = bit(H_ATTACH) | bit(H_WATCH) | bit(H_RECONNECT) | bit(H_PROJECTION);
@@ -207,6 +211,14 @@ static cog_result_t host_finish(cog_cli_host_options_t *o, uint32_t seen,
             o->application.session_action == COG_CLI_SESSION_RECOVER)) return host_bad(exit_code);
         return COG_OK;
     }
+    if (o->project_path || o->global_project || o->folder_id) {
+        if ((o->project_path && (o->project_path[0] != '/' || o->global_project)) ||
+            explicit_cwd || (o->application.explicit_options &
+            (COG_CLI_OPT_WORKSPACE | COG_CLI_OPT_STORE_DIR | COG_CLI_OPT_STORE_MODE)) ||
+            (o->application.session_action != COG_CLI_SESSION_NEW &&
+             o->application.session_action != COG_CLI_SESSION_RESUME))
+            return host_usage_error(exit_code, "cog-cli: project launches use a registered folder and its durable store; check selectors and scope options\n");
+    }
     if (interactive || sockets > 1U ||
         o->application.store_mode == COG_CLI_STORE_DISABLED ||
         o->application.session_action == COG_CLI_SESSION_LIST ||
@@ -229,7 +241,7 @@ cog_result_t cog_cli_host_options_open(cog_cli_host_options_t *out,
     int count = 0;
     size_t bytes = 0U, sockets = 0U;
     uint32_t seen = 0U;
-    bool interactive = false;
+    bool interactive = false, explicit_cwd = false;
     if (out == NULL || exit_code == NULL) return COG_ERROR_NULL_PTR;
     *exit_code = 0;
     if (argc < 0 || (argc > 0 && argv == NULL)) return COG_ERROR_INVALID_ARG;
@@ -276,11 +288,12 @@ cog_result_t cog_cli_host_options_open(cog_cli_host_options_t *out,
         if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0 ||
             strcmp(arg, "--version") == 0 || strcmp(arg, "-V") == 0) break;
         if (strcmp(arg, "--interactive") == 0 || strcmp(arg, "-i") == 0) interactive = true;
+        if (flag_match(arg, "--working-directory")) explicit_cwd = true;
         if (flag_match(arg, "--socket") || flag_match(arg, "-S")) ++sockets;
         if (public_value(arg) && strchr(arg, '=') == NULL && i + 1 < argc)
             filtered[count++] = argv[++i];
     }
-    return host_finish(out, seen, filtered, count, interactive, sockets, exit_code);
+    return host_finish(out, seen, filtered, count, interactive, explicit_cwd, sockets, exit_code);
 }
 void cog_cli_host_options_close(cog_cli_host_options_t *options)
 {
