@@ -162,6 +162,11 @@ int main(int argc, char **argv)
             "cog-cli: could not resolve saved settings\n", stderr);
         goto done;
     }
+    if (launch.project) {
+        host_options.runtime.project = launch.project;
+        host_options.runtime.project_profile = selection.profile.provider_name[0] ?
+            selection.profile.profile_name : "";
+    }
     rc = cog_cli_project_enter(&launch, &host_options, &options);
     if (rc != COG_OK) goto done;
     bool pinned = selection.agent_file[0] || selection.profile.system_prompt_file[0] ||

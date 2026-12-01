@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -105,8 +106,20 @@ static void ipc_unlink_peer(cog_ipc_endpoint_t *ep)
     ep->next = NULL;
     ep->previous = NULL;
 }
+/* An operator may move or unlink a bound socket and start a replacement at
+ * the original name. Release only the filesystem entry from this bind. */
+static void ipc_retire_listener_path(cog_ipc_endpoint_t *ep)
+{
+    if (!ep->path[0]) return;
+    struct stat current;
+    if (lstat(ep->path, &current) == 0 && S_ISSOCK(current.st_mode) &&
+        current.st_dev == ep->path_device && current.st_ino == ep->path_inode)
+        (void)unlink(ep->path);
+    ep->path[0] = '\0';
+}
 static cog_result_t ipc_fail(cog_ipc_endpoint_t *ep, cog_result_t rc)
 {
+    ipc_retire_listener_path(ep);
     if (ep->fd >= 0) {
         (void)close(ep->fd);
         ep->fd = -1;
@@ -240,9 +253,7 @@ cog_result_t cog_ipc_endpoint_disconnect(cog_ipc_endpoint_t *ep)
         p->previous = NULL;
         p = next;
     }
-    if (ep->listener_role && ep->path[0] != '\0') {
-        (void)unlink(ep->path);
-    }
+    ipc_retire_listener_path(ep);
     if (ep->fd >= 0) {
         (void)close(ep->fd);
     }
@@ -328,15 +339,22 @@ cog_result_t cog_ipc_endpoint_listen(cog_ipc_endpoint_t *ep, const char *path)
         (void)close(fd);
         return COG_ERROR_IO;
     }
-    if (listen(fd, 16) < 0) {
+    struct stat bound;
+    if (lstat(path, &bound) < 0 || !S_ISSOCK(bound.st_mode)) {
         (void)close(fd);
-        (void)unlink(path);
+        return COG_ERROR_IO;
+    }
+    ep->path_device = bound.st_dev;
+    ep->path_inode = bound.st_ino;
+    memcpy(ep->path, path, strlen(path) + 1U);
+    if (listen(fd, 16) < 0) {
+        ipc_retire_listener_path(ep);
+        (void)close(fd);
         return COG_ERROR_IO;
     }
     ep->fd = fd;
     ep->listener_role = 1;
     ep->next_peer = 1U;
-    memcpy(ep->path, path, strlen(path) + 1U);
     return COG_OK;
 }
 cog_result_t cog_ipc_endpoint_accept(cog_ipc_endpoint_t *listener,

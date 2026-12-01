@@ -14,6 +14,7 @@
 #include "legacy_api.h"
 #include <cog/orchestrator.h>
 #include <cog/runtime.h>
+#include <cog/project.h>
 #include "child_profile.h"
 
 #ifdef __cplusplus
@@ -62,6 +63,8 @@ typedef struct cog_cli_host_runtime_config {
     bool durable_child_results; /**< Parent can retrieve a bounded page from a saved child reply. */
     bool headless; /**< Explicit embedded host: no UI endpoint or automatic root-view ACK. */
     const cog_runtime_config_t *runtime_config; /**< Borrowed constructor override for resolved root admission; NULL for legacy host. */
+    cog_project_t *project; /**< Optional CLI project; borrowed through host close. */
+    const char *project_profile; /**< Effective committed name or empty, borrowed through begin. */
     const char *ui_socket; /**< Required unless headless, then must be NULL. Copied local Unix path. One UI endpoint
        belongs to the coordinator core. Never aliases the worker socket. */
     const char *worker_socket; /**< Required iff workers>0; orchestrator-owned. */

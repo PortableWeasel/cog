@@ -5,6 +5,7 @@
 #ifndef COG_PRIVATE_IPC_INTERNAL_H
 #define COG_PRIVATE_IPC_INTERNAL_H
 #include <cog/ipc.h>
+#include <sys/types.h>
 #include <sys/un.h>
 
 /* Native capture: once per connection after native connect success, before
@@ -71,6 +72,8 @@ struct cog_ipc_endpoint {
     size_t identity_used;
     unsigned int direction;
     cog_ipc_endpoint_t *parent, *next, *previous, *peers, *service_peer;
+    dev_t path_device;
+    ino_t path_inode;
     char path[sizeof(((struct sockaddr_un *)0)->sun_path)];
 };
 

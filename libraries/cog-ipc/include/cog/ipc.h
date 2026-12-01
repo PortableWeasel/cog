@@ -186,7 +186,8 @@ cog_result_t cog_ipc_endpoint_new(cog_ipc_endpoint_t **out);
  * @brief Destroy an IPC endpoint.
  *
  * If the endpoint is still connected or listening, it is disconnected
- * before being freed.
+ * before being freed. A listener retains a replacement socket that has
+ * been bound at its original path by a different listener.
  *
  * @param[in,out] endpoint Endpoint to destroy; if NULL, no resources are
  *                         held and @c COG_ERROR_NULL_PTR is returned.

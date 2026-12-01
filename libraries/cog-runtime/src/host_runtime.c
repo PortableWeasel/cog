@@ -1343,6 +1343,11 @@ cog_result_t cog_cli_host_runtime_close(cog_cli_host_runtime_t **owner, cog_resu
     if (r == NULL) return primary;
     if (r->in_step || (r->begun && !r->done)) return COG_ERROR_INVALID_STATE;
     cog_result_t rc = primary;
+    if (r->project_endpoint_published) {
+        rc = host_first(rc, cog_project_endpoint_retire(r->fixed.project, r->primary_session,
+                                                        r->runtime_incarnation));
+        r->project_endpoint_published = false;
+    }
     if (r->handoff != NULL) {
         cog_result_t end = cog_cli_handoff_close(&r->handoff, COG_OK);
         if (r->handoff != NULL) return end;
@@ -1740,6 +1745,18 @@ cog_result_t cog_cli_host_runtime_begin(cog_cli_host_runtime_t *r)
             return rc;
         }
         worker->used = true;
+    }
+    if (r->fixed.project) {
+        /* Both installed headless launch paths reach begin after the root's
+         * durable guard and actual UI listener have been acquired. */
+        rc = cog_project_endpoint_publish(r->fixed.project, r->primary_session,
+                                          r->fixed.project_profile, r->ui_path, r->runtime_incarnation);
+        r->project_endpoint_published = rc == COG_OK || rc == COG_ERROR_INDETERMINATE;
+        if (rc != COG_OK) {
+            r->primary = rc;
+            (void)cog_cli_host_runtime_request_shutdown(r);
+            return rc;
+        }
     }
     return COG_OK;
 }

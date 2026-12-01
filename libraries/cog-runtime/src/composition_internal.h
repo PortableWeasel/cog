@@ -80,6 +80,7 @@ struct cog_cli_host_runtime {
     cli_host_reservations_t bounds;
     cog_result_t primary;
     bool begun, done, shutdown, in_step, admission_frozen, coordinator_failed;
+    bool project_endpoint_published;
     bool control_drive_ended; /**< Set after the sole drive_end call on a done
        core (including fatal return). Thereafter never step/end/restart that
        core; executor/native cleanup continues independently until runtime done. */

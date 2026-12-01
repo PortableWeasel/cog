@@ -1086,6 +1086,27 @@ static void test_listener_disconnect_detaches(void)
 /* main                                                               */
 /* ------------------------------------------------------------------ */
 
+static void test_replaced_listener_path(void)
+{
+    char path[128];
+    cog_ipc_endpoint_t *original = NULL, *replacement = NULL;
+    cog_ipc_endpoint_t *client = NULL, *accepted = NULL;
+    CHECK("replacement path", make_socket_path(path, sizeof(path)) == 0);
+    CHECK_RESULT("original create", COG_OK, cog_ipc_endpoint_new(&original));
+    CHECK_RESULT("original bind", COG_OK, cog_ipc_endpoint_listen(original, path));
+    CHECK("release original name", unlink(path) == 0);
+    CHECK_RESULT("replacement create", COG_OK, cog_ipc_endpoint_new(&replacement));
+    CHECK_RESULT("replacement bind", COG_OK, cog_ipc_endpoint_listen(replacement, path));
+    CHECK_RESULT("original close", COG_OK, cog_ipc_endpoint_free(original));
+    CHECK_RESULT("replacement client", COG_OK, cog_ipc_endpoint_new(&client));
+    CHECK_RESULT("replacement connection", COG_ERROR_AGAIN, cog_ipc_endpoint_connect(client, path, NULL));
+    CHECK_RESULT("replacement accepts", COG_OK, cog_ipc_endpoint_accept(replacement, &accepted, NULL));
+    CHECK_RESULT("accepted close", COG_OK, cog_ipc_endpoint_free(accepted));
+    CHECK_RESULT("client close", COG_OK, cog_ipc_endpoint_free(client));
+    CHECK_RESULT("replacement close", COG_OK, cog_ipc_endpoint_free(replacement));
+    CHECK("replacement name removed", access(path, F_OK) != 0);
+}
+
 int main(void)
 {
     test_message_new_free();
@@ -1106,6 +1127,7 @@ int main(void)
     test_disconnect_reconnect();
     test_crash_like();
     test_listener_disconnect_detaches();
+    test_replaced_listener_path();
 
     if (g_failures == 0U) {
         (void)printf("test_ipc: ok\n");
