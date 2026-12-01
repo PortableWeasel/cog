@@ -52,6 +52,10 @@ composition also uses net. Orchestrator links core/IPC. Runtime joins
 these libraries and the instruction loader. The CLI links runtime. Core only borrows forward-declared provider types and does
 not link provider, toolkit or net implementations.
 
+The [project workspace contract](PROJECT-WORKSPACES.md) assigns workspace
+selection, durable folder identity, endpoint discovery and the committed project
+catalog to the runtime SDK. CLI and GUI share these interfaces.
+
 ## Invariants and resource lifecycle
 
 - Public headers precede implementation. Dispatch/vtables are `static const`;

@@ -11,6 +11,9 @@ foreach(component result ipc obs core net provider config toolkit orchestrator c
         message(FATAL_ERROR "Missing installed Cog target cog::${component}")
     endif()
 endforeach()
+# Compile the proposed project API in a consumer of the installed runtime.
+add_library(installed_project_contract OBJECT project_contract.c)
+target_link_libraries(installed_project_contract PRIVATE cog::runtime)
 add_executable(installed_embedder consumer.c)
 target_link_libraries(installed_embedder PRIVATE
     cog::cli cog::orchestrator cog::config cog::toolkit cog::provider cog::net)
