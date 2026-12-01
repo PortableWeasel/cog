@@ -130,7 +130,8 @@ parser. Apply the admitted CWD/tool scope through the project launch path.
 
 The durable store guard arbitrates ownership for each session. After
 acquiring that guard and opening the listener, the server publishes its UI
-endpoint under `sockets/`. A registration binds project/session/folder,
+endpoint under `sockets/registrations/`. A workspace supports up to 1,024
+registrations. Readers report LIMIT if the bound is exceeded. A registration binds project/session/folder,
 CWD, effective profile, actual transport/address, publishing PID and unique
 nonzero server incarnation. Linux evidence binds that observation to this boot,
 the process start time and the bound socket's filesystem identity. Discovery

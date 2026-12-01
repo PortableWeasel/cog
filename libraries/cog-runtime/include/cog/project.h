@@ -146,6 +146,8 @@ cog_result_t cog_project_socket_path(cog_project_t *project, const char *session
                                      bool worker, char *path, size_t capacity);
 /** @brief Publish the calling process's bound UI listener after durable
  * admission. Record kernel process/socket identity and the supplied incarnation.
+ * The calling process must be in the bound CWD and own the listening Unix
+ * socket. A still-live competing registration returns INVALID_STATE.
  * @param session_id Bound session. @param profile Effective profile name.
  * @param address Actual absolute bound socket. @param incarnation Nonzero token.
  */
@@ -153,7 +155,8 @@ cog_result_t cog_project_endpoint_publish(cog_project_t *project, const char *se
                                           const char *profile, const char *address,
                                           uint64_t incarnation);
 /** @brief Conditional removal by the publisher. An older incarnation cannot
- * remove its replacement's registration. */
+ * remove its replacement's registration. A mismatched publisher or token
+ * returns DENIED. An already absent registration succeeds. */
 cog_result_t cog_project_endpoint_retire(cog_project_t *project, const char *session_id,
                                          uint64_t incarnation);
 /** @brief List this project's registrations in session ID order, rechecking
