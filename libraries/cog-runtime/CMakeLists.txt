@@ -4,6 +4,8 @@ add_library(cog-runtime
     $<TARGET_OBJECTS:cog-runtime-yyjson>
     src/project.c
     src/project_files.c
+    src/project_session.c
+    src/project_socket.c
  src/instruction_transfer.c
  src/resource_exchange.c
  src/resource_owner.c
@@ -59,7 +61,7 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
- foreach(fixture resource_proof instruction_transfer configuration_capsule child_capsule instruction_resolver resource_exchange resource_worker)
+ foreach(fixture project_session resource_proof instruction_transfer configuration_capsule child_capsule instruction_resolver resource_exchange resource_worker)
   add_executable(test_runtime_${fixture} tests/test_${fixture}.c)
   target_include_directories(test_runtime_${fixture} PRIVATE src)
   target_link_libraries(test_runtime_${fixture} PRIVATE cog::runtime)

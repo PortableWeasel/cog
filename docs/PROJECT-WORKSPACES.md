@@ -99,16 +99,23 @@ preferences. CLI and GUI use the same committed settings directory. Profiles,
 providers, models and prompt definitions remain there. A blank GUI profile
 uses this resolution and passes the resulting profile to the packaged CLI.
 
+A NEW launch with no session ID generates a fresh portable ID. Use an
+explicit session ID to retry the same preparation after interruption.
+
 The per-session directory is `sessions/<id>/` beneath the metadata tree. It
 contains an immutable binding and a `store/` for the existing file backend.
 The binding records workspace ID, session ID, original folder ID, label and
 absolute launch CWD and directory identity (device and inode on Linux).
+Launchers compare the open execution directory against the returned
+`cwd_device` and `cwd_inode` before entering it with `fchdir`.
 A different reported directory identity at the same path fails RESUME.
 Filesystems can reuse inode numbers. Retire a folder ID before deliberately
 replacing its worktree and register the replacement with a new ID.
 The store path derives from the current metadata location.
 Metadata components must be owner-controlled and opened without following
-links. Fresh preparation atomically creates an immutable binding. A racing or
+links. Fresh preparation publishes the binding and its empty store together by
+renaming a staged session directory. Only portable session IDs are visible
+to catalog readers. A racing or
 retried identical NEW preparation can reuse the binding. Only ordinary
 guarded NEW can create the session and acquire its execution rights. An
 interruption before the first checkpoint can leave a binding with no history.

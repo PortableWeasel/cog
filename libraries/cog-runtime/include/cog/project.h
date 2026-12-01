@@ -105,11 +105,14 @@ typedef struct cog_project_session {
     char folder_id[COG_PROJECT_ID_CAP];
     char folder_name[COG_PROJECT_NAME_CAP]; /**< At NEW, retained after removal. */
     char cwd[COG_PROJECT_PATH_CAP]; /**< Absolute admitted directory at NEW. */
+    uint64_t cwd_device; /**< Device of admitted directory, compare with fstat before fchdir. */
+    uint64_t cwd_inode; /**< Inode of the same directory at NEW. */
     char store[COG_PROJECT_PATH_CAP]; /**< Absolute store in the current metadata tree. */
 } cog_project_session_t;
 
 /** @brief Resolve and bind a NEW launch or check an existing RESUME binding.
- * @param project Open project. @param session_id Portable durable ID.
+ * @param project Open project. @param session_id Portable durable ID. NULL on
+ * NEW generates a fresh ID returned in out->session_id. RESUME requires an ID.
  * @param folder_id NULL selects the NEW default or the RESUME original.
  * @param resume True requires the saved folder ID, canonical CWD and directory identity.
  * @param out Copied binding. Does not grant store ownership. The caller must
