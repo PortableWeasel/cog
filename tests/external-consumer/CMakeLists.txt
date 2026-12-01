@@ -1,4 +1,15 @@
 set(COG_TEST_CARES_BUILD_DIR "" CACHE PATH "Relocatable c-ares build for the R18 installed consumer fixture")
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    add_executable(test_project_resolver project/project_resolver.c)
+    target_link_libraries(test_project_resolver PRIVATE cog::runtime)
+    target_enable_warnings(test_project_resolver)
+    add_test(NAME runtime-project-resolver
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/project/run_project_resolver.py
+            $<TARGET_FILE:test_project_resolver> ${PROJECT_BINARY_DIR})
+    set_tests_properties(runtime-project-resolver PROPERTIES LABELS "runtime;contract;embedding" TIMEOUT 30)
+endif()
+
 if(BUILD_TESTING)
     add_executable(test_public_ui_fixture runtime-only/ui_fixture.c)
     target_link_libraries(test_public_ui_fixture PRIVATE cog::runtime)

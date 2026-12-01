@@ -143,6 +143,8 @@ def main():
             raise RuntimeError("consumer imported an uninstalled Cog/curl artifact")
         run(["cmake", "--install", build, "--prefix", relocated], env)
         relocated.rename(final)
+        run([sys.executable, source / "run_project_resolver.py",
+             final / bindir / "installed_project_resolver", work], env)
         config = work / "empty-config"; config.write_text("")
         env["XDG_CONFIG_HOME"] = str(work / "xdg-config")
         libraries = list((final / libdir).glob("libcurl.so.*"))
@@ -150,7 +152,8 @@ def main():
         if digest(actual_curl) != digest(args.curl_library):
             raise RuntimeError("normal installed curl bytes differ from admitted final artifact")
         runtime = {}
-        for binary in (final / bindir / "installed_embedder", final / bindir / "installed_cli_only", final / bindir / "cog-cli", actual_curl):
+        for binary in (final / bindir / "installed_embedder", final / bindir / "installed_cli_only",
+                       final / bindir / "installed_project_resolver", final / bindir / "cog-cli", actual_curl):
             runtime[binary.name] = loader(binary, final, env, [*forbidden, relocated])
         expected_cares = next(path for path in (final / libdir).glob("libcares.so.*") if path.is_file())
         cares_prefix = pathlib.Path(cache(args.cares_build)["CMAKE_INSTALL_PREFIX"])
