@@ -13,7 +13,7 @@ set(host_source "${COG_SOURCE_ROOT}/applications/cog-cli/src/host_options.c")
 function(profile_target name)
     target_include_directories(${name} PRIVATE "${COG_SOURCE_ROOT}/applications/cog-cli/src"
         "${COG_SOURCE_ROOT}/applications/cog-cli/include")
-    foreach(module core provider toolkit net obs ipc orchestrator config)
+    foreach(module core provider toolkit net obs ipc orchestrator config runtime instructions)
         target_include_directories(${name} PRIVATE "${COG_SOURCE_ROOT}/libraries/cog-${module}/include")
     endforeach()
     target_compile_options(${name} PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wconversion
@@ -27,7 +27,9 @@ function(profile_target name)
 endfunction()
 add_executable(o6-profiles test_profiles.c ${profile_sources})
 profile_target(o6-profiles)
-add_executable(o6-host-options test_host_options.c "${COG_SOURCE_ROOT}/applications/cog-cli/src/options.c" ${host_source})
+add_executable(o6-host-options test_host_options.c
+    "${COG_SOURCE_ROOT}/applications/cog-cli/src/options.c"
+    "${COG_SOURCE_ROOT}/libraries/cog-runtime/src/option_values.c" ${host_source})
 profile_target(o6-host-options)
 add_executable(o6-memory test_memory.c ${profile_sources} ${host_source})
 profile_target(o6-memory)
