@@ -29,7 +29,8 @@ New project session IDs use the same alphabet and at most 127 bytes so the
 headless host can store a terminating NUL. This alphabet excludes reserved
 store filenames. Names
 and profile references use nonempty UTF-8 text within the public capacities.
-Defaults can be absent. An empty project has empty folder arrays. The file
+Defaults can be absent. An empty project has empty folder arrays. The resolver accepts up to 512 active folders, 16,384 retired IDs and a
+4 MiB manifest. Exceeding a bound returns LIMIT before publication. The file
 contains no credentials. A frontend edits the project through the public API.
 
 Relative paths resolve against the metadata directory. `..` is useful for an

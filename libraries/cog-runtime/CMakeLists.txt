@@ -1,5 +1,9 @@
 include(GNUInstallDirs)
+cog_vendor_yyjson(cog-runtime-yyjson runtime)
 add_library(cog-runtime
+    $<TARGET_OBJECTS:cog-runtime-yyjson>
+    src/project.c
+    src/project_files.c
  src/instruction_transfer.c
  src/resource_exchange.c
  src/resource_owner.c
@@ -35,9 +39,12 @@ target_compile_features(cog-runtime PUBLIC c_std_11)
 target_include_directories(cog-runtime PUBLIC
  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
- PRIVATE ${PROJECT_SOURCE_DIR}/libraries/cog-ipc/src ${PROJECT_SOURCE_DIR}/libraries/cog-ipc/private)
+ PRIVATE ${PROJECT_SOURCE_DIR}/vendor/yyjson ${PROJECT_SOURCE_DIR}/vendor/yyjson/upstream/src
+ ${PROJECT_SOURCE_DIR}/libraries/cog-ipc/src ${PROJECT_SOURCE_DIR}/libraries/cog-ipc/private)
 target_link_libraries(cog-runtime PUBLIC cog::core cog::provider cog::instructions cog::toolkit cog::net cog::obs cog::config cog::orchestrator)
 target_enable_warnings(cog-runtime)
+install(FILES "${PROJECT_SOURCE_DIR}/vendor/yyjson/upstream/LICENSE"
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/cog-runtime RENAME yyjson-LICENSE)
 install(TARGETS cog-runtime EXPORT cog-runtime-targets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/cog DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(EXPORT cog-runtime-targets FILE cog-runtime-targets.cmake NAMESPACE cog:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/cog-runtime)
