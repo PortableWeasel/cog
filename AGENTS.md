@@ -14,12 +14,17 @@ Commit as `type(scope): summary` and explain why the change is needed.
 
 ## Public contracts
 
-Design public headers before implementing behavior. Make three passes: draft
-the headers, trace all [20 scenarios](docs/scenarios/README.md) and amend gaps,
-then review consistency and edge cases. Repeat to zero gaps and review once
-more before implementation. Every new feature gets a trace. Retain its sequence
-diagram, header coverage, failure boundaries, gap assessment and executable test.
-All scenarios must pass the Phase 6 gate.
+Draft changed public headers before implementing behavior. Trace affected
+[scenarios](docs/scenarios/README.md) through their real entry points and cover
+success and relevant failure or recovery paths. Add a trace and executable
+verification for new behavior that crosses a public boundary.
+
+For major public contract changes, make three passes. Draft the headers, trace
+affected scenarios and amend gaps, then review consistency and edge cases.
+Resolve any remaining gaps before implementation.
+
+For public contract changes, run the affected header, scenario, and consumer
+checks. For a release, follow [docs/RELEASE.md](docs/RELEASE.md).
 
 Read [DESIGN.md](docs/DESIGN.md) before changing state dispatch, provider
 selection, tool execution or configuration. Update it in the same commit when
