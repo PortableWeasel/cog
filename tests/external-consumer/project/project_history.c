@@ -108,6 +108,9 @@ static void check_projection(fixture_t *f)
     assert(cog_store_save(f->writer, f->conversation) == COG_OK);
     assert(cog_store_stream_append(f->guard, 1U, 0U, "draft", 5U) == COG_OK);
     commit_one(&f->second, "committed two");
+    cog_project_session_t child = f->first;
+    strcpy(child.session_id, "delegated-child");
+    commit_one(&child, "child in the same store");
     assert(cog_project_history_refresh(f->project, 2U) == COG_OK);
     cog_project_history_entry_t list[2];
     rows(f, list);

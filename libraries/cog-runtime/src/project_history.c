@@ -63,8 +63,16 @@ static cog_result_t inspect(int sessions, const char *id, cog_session_t **out,
     else rc = cog_store_new(&store, &(cog_store_config_t){.base_dir = path});
     char **ids = NULL;
     size_t count = 0U;
-    if (rc == COG_OK) rc = cog_store_history_list(store, 1U, &ids, &count);
-    if (rc == COG_OK && count && strcmp(id, ids[0])) rc = COG_ERROR_PROTOCOL;
+    /* A root and its delegated children can share one durable store. The
+     * immutable project binding selects the root from that bounded list. */
+    if (rc == COG_OK) rc = cog_store_history_list(store, 4096U, &ids, &count);
+    if (rc == COG_OK) {
+        bool present = false;
+        for (size_t i = 0; i < count; ++i) {
+            if (!strcmp(ids[i], id)) { present = true; break; }
+        }
+        if (!present) rc = COG_ERROR_NOT_FOUND;
+    }
     if (rc == COG_OK) rc = cog_store_history_load(store, id, out, report);
     for (size_t i = 0; i < count; ++i) free(ids[i]);
     free(ids);
