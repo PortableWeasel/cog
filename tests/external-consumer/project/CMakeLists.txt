@@ -14,6 +14,9 @@ endforeach()
 # Compile the proposed project API in a consumer of the installed runtime.
 add_library(installed_project_contract OBJECT project_contract.c)
 target_link_libraries(installed_project_contract PRIVATE cog::runtime)
+add_executable(installed_project_history project_history.c)
+target_link_libraries(installed_project_history PRIVATE cog::runtime)
+target_compile_options(installed_project_history PRIVATE -UNDEBUG)
 add_executable(installed_project_resolver project_resolver.c)
 target_link_libraries(installed_project_resolver PRIVATE cog::runtime)
 add_executable(installed_embedder consumer.c)
@@ -27,7 +30,7 @@ if(NOT "cog::orchestrator" IN_LIST cli_public_links)
 endif()
 add_executable(installed_cli_only cli_only.c fenced_store.c orchestrator.c real_app.c)
 target_link_libraries(installed_cli_only PRIVATE cog::cli)
-foreach(host installed_embedder installed_cli_only installed_project_resolver)
+foreach(host installed_embedder installed_cli_only installed_project_resolver installed_project_history)
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(${host} PRIVATE
         -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Wsign-conversion
@@ -56,6 +59,6 @@ file(GENERATE OUTPUT "imports.txt" CONTENT
 file(RELATIVE_PATH embedder_library_path
     "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}"
     "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}")
-set_target_properties(installed_embedder installed_cli_only installed_project_resolver PROPERTIES
+set_target_properties(installed_embedder installed_cli_only installed_project_resolver installed_project_history PROPERTIES
     INSTALL_RPATH "$ORIGIN/${embedder_library_path}")
-install(TARGETS installed_embedder installed_cli_only installed_project_resolver RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS installed_embedder installed_cli_only installed_project_resolver installed_project_history RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

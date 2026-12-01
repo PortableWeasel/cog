@@ -164,7 +164,10 @@ without publishing an incomplete replacement. A prior source with a lower
 observed generation than its cached generation is unavailable pending repair.
 
 Serialize refreshes across processes and publish a complete, synced snapshot
-under `history/` by atomic replacement. First access, manual refresh and a
+in `history/index.json` by atomic replacement. The v1 projection supports up
+to 4,096 committed rows and 32 MiB of encoded index data. Each store inspection
+uses the core file backend’s default 16 MiB record bound. Exceeding a bound
+returns LIMIT and preserves the preceding snapshot. First access, manual refresh and a
 30-second GUI timer use the same API. Removing the derived catalog permits a
 full rebuild from bindings and readable committed stores. Load the selected
 session by ID for its latest committed tree and actual generation. A source

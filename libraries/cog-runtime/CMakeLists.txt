@@ -6,6 +6,8 @@ add_library(cog-runtime
     src/project_files.c
     src/project_session.c
     src/project_socket.c
+    src/project_catalog.c
+    src/project_history.c
  src/instruction_transfer.c
  src/resource_exchange.c
  src/resource_owner.c
