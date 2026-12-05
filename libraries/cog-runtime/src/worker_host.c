@@ -1606,7 +1606,15 @@ static cog_result_t bridge_output(cli_delegation_handle_t *h,const cog_cli_contr
         if(*effects && *outcome!=COG_ERROR_INDETERMINATE) return COG_ERROR_PROTOCOL;
     } else if(m->kind==COG_CLI_CONTROL_MESSAGE_RESULT) {
         *outcome=cli_wire_signed(cli_wire_get(&r,4U));uint64_t state=cli_wire_get(&r,1U);
-        if(!cli_wire_result(*outcome) || (state!=1U && state!=2U)) return COG_ERROR_PROTOCOL;
+        if(!cli_wire_result(*outcome)) return COG_ERROR_PROTOCOL;
+        if (state==3U && h->wait_for_reply) {
+            size_t n;
+            const char *reply=cli_wire_read_string(&r,&n);
+            if (!r.valid || r.used!=r.length || !reply || !n) return COG_ERROR_PROTOCOL;
+            cli_wire_bytes(w,reply,n);
+            return w->valid ? COG_OK : COG_ERROR_LIMIT;
+        }
+        if (state!=1U && state!=2U) return COG_ERROR_PROTOCOL;
         if(!r.valid || r.used!=r.length) return COG_ERROR_PROTOCOL;
         if(state==1U) return *outcome==COG_ERROR_AGAIN?COG_ERROR_AGAIN:COG_ERROR_PROTOCOL;
         bridge_literal(w,*outcome==COG_OK?"{\"sent\":true}":"{\"sent\":false}");
@@ -1631,7 +1639,9 @@ static void bridge_request(cli_delegation_handle_t *h,cog_cli_control_kind_t kin
     cog_store_checkpoint_t checkpoint,cli_wire_writer_t *w)
 {
     if(kind==COG_CLI_CONTROL_CHILD_MESSAGE) {
-        cli_wire_put(w,h->destination,8U);cli_wire_string(w,h->message,h->message_length);return;
+        cli_wire_put(w,h->destination,8U);cli_wire_string(w,h->message,h->message_length);
+        if (h->wait_for_reply) cli_wire_put(w,h->deadline_ms,8U);
+        return;
     }
     if(kind==COG_CLI_CONTROL_MAILBOX_POLL) return;
     cli_wire_put(w,h->request.owner.epoch,8U);cli_wire_put(w,h->request.owner.instance_id,8U);

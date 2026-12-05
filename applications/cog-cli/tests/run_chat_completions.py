@@ -3,6 +3,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import ssl
 import subprocess
 import sys
@@ -28,6 +29,11 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
     durable_reply = "A durable child reply. " * 240
     durable_pages = []
     child_sessions = {}
+    release_reply = threading.Event()
+
+    def tool_answer(name, arguments, call_id):
+        return {"tool_calls": [{"index": 0, "id": call_id, "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)}}]}, "tool_calls"
 
     child_senders = {}
 
@@ -209,6 +215,44 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 delta = {"tool_calls": [{"index": 0, "id": "launch_job", "type": "function",
                           "function": {"name": "start_background", "arguments": json.dumps(arguments)}}]}
                 finish = "tool_calls"
+            text = last.get("content") or ""
+            if text in ("Coordinate callbacks", "Cancel waiting child", "Resolve foreground question"):
+                foreground = text == "Resolve foreground question"
+                tasks = [{"task": "Send a progress note"}, {"task": "Ask which color to use"}]
+                if foreground:
+                    tasks = [{"task": "Ask from a foreground task"}]
+                names = {entry["function"]["name"] for entry in req["tools"]}
+                assert "reply_to_child" in names and "receive_messages" not in names and "send_message" not in names
+                delta, finish = tool_answer("delegate", {"background": not foreground, "tasks": tasks}, "callbacks")
+            elif text == "Send a progress note":
+                delta, finish = tool_answer("send_message", {"agent_id": "parent", "message": "Progress note"}, "notify")
+            elif text in ("Ask which color to use", "Ask from a foreground task"):
+                names = {entry["function"]["name"] for entry in req["tools"]}
+                assert "send_message" in names and "reply_to_child" not in names
+                delta, finish = tool_answer("send_message", {"agent_id": "parent", "message": "Which color?",
+                                        "wait_for_reply": True}, "ask-color")
+            elif last.get("tool_call_id") == "ask-color":
+                if "foreground" in text:
+                    assert "status=denied" in text
+                    delta = {"content": "Foreground task returned its question"}
+                else:
+                    assert text.endswith("\ncerulean"), text
+                    delta = {"content": "Child chose cerulean"}
+            elif last.get("tool_call_id") == "callbacks" and "Foreground task returned its question" in text:
+                delta = {"content": "Foreground join finished"}
+            if any(m.get("content") in ("Coordinate callbacks", "Cancel waiting child") for m in req["messages"]):
+                asking = next((m for m in req["messages"] if (m.get("name") or "").endswith("-message")
+                               and "Which color?" in (m.get("content") or "")), None)
+                replied = any(m.get("tool_call_id") == "color-reply" for m in req["messages"])
+                cancelled = any(m.get("content") == "Cancel waiting child" for m in req["messages"])
+                if asking and not replied and not cancelled:
+                    assert release_reply.wait(8), "wait state never reached the observer"
+                    key = re.search(r"with request_id ([^\s]+)\.\n", asking["content"]).group(1)
+                    delta, finish = tool_answer("reply_to_child", {"request_id": key, "message": "cerulean"}, "color-reply")
+                elif (last.get("name") or "").endswith("-result") and "Child chose cerulean" in text:
+                    delta = {"content": "Parent confirmed the color"}
+                elif asking and cancelled and (last.get("name") or "").endswith("-result") and "status=4 " in text:
+                    delta = {"content": "Parent confirmed cancellation"}
             body = ("data: " + json.dumps({"choices": [{"index": 0, "delta": delta,
                     "finish_reason": finish}]}) + "\n\ndata: [DONE]\n\n").encode()
             self.send_response(200)
@@ -440,6 +484,15 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                             wait_for_host(lambda: replacements(views), [host, controller])
                             controller.stdin.write(prompt + "\n")
                             controller.stdin.flush()
+                            if prompt in ("Coordinate callbacks", "Cancel waiting child"):
+                                def waiting_child():
+                                    return next((a[0] for v in replacements(views) for a in v["agents"]
+                                                 if a[7] == "Waiting for parent reply"), None)
+                                child_id = wait_for_host(waiting_child, [host, controller], 12)
+                                if prompt == "Cancel waiting child":
+                                    controller.stdin.write(f"/cancel {child_id}\n")
+                                    controller.stdin.flush()
+                                release_reply.set()
                             if prompt == "Truncate this response":
                                 def incomplete():
                                     return next((item[0] for view in replacements(views)
@@ -463,13 +516,20 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 finally:
                     host.terminate()
                     _, diagnostic = host.communicate(timeout=8)
-                    assert host.returncode == 0, diagnostic
+                    assert host.returncode == 0, (prompt, diagnostic)
                     if prompt == "Unknown dispatch":
                         assert b"unknown child profile" in diagnostic
             return host.pid
 
         headless_turn(["--headless", "--socket", ui, *retrieval, "--session", "headless-long"],
                       "Headless long reply", "Headless capture limit")
+        for prompt, expected, arguments, session in (
+                ("Coordinate callbacks", "Parent confirmed the color", ["--headless", "--socket", ui, *common], "callbacks-local"),
+                ("Coordinate callbacks", "Parent confirmed the color", native, "callbacks-native"),
+                ("Cancel waiting child", "Parent confirmed cancellation", native, "callbacks-cancel"),
+                ("Resolve foreground question", "Foreground join finished", ["--headless", "--socket", ui, *common], "callbacks-join")):
+            release_reply.clear()
+            headless_turn([*arguments, "--profile", "pinned", "--session", session], prompt, expected)
         headless_turn(["--headless", "--socket", ui, *common, "--profile", "pinned", "--session", "truncated"],
                       "Truncate this response", "complete")
         before = len(requests)

@@ -896,6 +896,8 @@ cog_result_t cli_runtime_scope(cog_cli_app_t *app,
   cog_runtime_t *r = app->runtime_owner;
   if (r == NULL || r->instructions == NULL)
     return COG_OK;
+  if (strcmp(call->name, cli_runtime_reply_tool.name) == 0 && app->headless &&
+      app->headless->delegation_capabilities.background) return COG_OK;
   if (r->coordinated_root != NULL && strcmp(call->name, cli_runtime_child_result_tool.name) == 0)
     return COG_OK;
   const cog_tool_t *descriptor = NULL;

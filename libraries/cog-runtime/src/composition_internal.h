@@ -152,7 +152,7 @@ struct cog_cli_worker_host {
 };
 
 typedef enum cli_delegation_operation {
-    CLI_DELEGATE = 1, CLI_SEND_MESSAGE, CLI_RECEIVE_MESSAGES
+    CLI_DELEGATE = 1, CLI_SEND_MESSAGE, CLI_RECEIVE_MESSAGES, CLI_REPLY_TO_CHILD
 } cli_delegation_operation_t;
 typedef struct cli_delegation_handle cli_delegation_handle_t;
 /** App owns installed context; toolkit handles borrow until destroy. Exactly one
@@ -195,6 +195,8 @@ struct cli_delegation_handle {
     cog_agent_id_t destination;
     const char *message; /**< Borrow into this handle's copied argument arena. */
     size_t message_length;
+    const char *reply_id;
+    bool wait_for_reply;
     bool prepared, started, cancelled, done, output_cached, result_saved, background;
     cog_tool_output_t result;
 };
@@ -263,6 +265,7 @@ cog_result_t cli_runtime_release(cog_cli_host_runtime_t *runtime,
  * No allocation/new turn, pointer to worker-local mailbox, repeated dequeue or
  * prefix truncation. Retain immutable reply until consumed under MAILBOX lane.
  */
+void cli_runtime_cancel_parent_wait(cog_cli_host_runtime_t *runtime, cog_agent_id_t agent);
 cog_result_t cli_runtime_mailbox_step(cog_cli_host_runtime_t *runtime,
     cli_delegation_handle_t *handle);
 /** @brief delegation.c observe exact parent's TOOL+terminal-ledger save.

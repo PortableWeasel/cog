@@ -72,12 +72,18 @@ static void restrict_prompt_tools(cog_runtime_t *r, cog_prompt_bundle_t *prompt,
   for (size_t i = 0U; i < prompt->tool_count; i++) {
     const cog_prompt_tool_binding_t binding = prompt->tools[i];
     if (cli_runtime_tool_disabled(r, binding.descriptor)) continue;
+    if (project && r->app->headless->delegation && !r->app->headless->delegation->agent &&
+        (binding.descriptor == &cog_runtime_delegation_tools.tools[1] ||
+         binding.descriptor == &cog_runtime_delegation_tools.tools[2])) continue;
     r->prompt_bindings[count++] = binding;
     if (binding.descriptor == &cog_runtime_delegation_tools.tools[0]) {
       child_result_policy = binding.policy;
       if (project) r->prompt_bindings[count - 1U].descriptor = cli_delegation_declaration(caps);
     }
   }
+  if (project && caps.background && r->app->headless->delegation &&
+      r->app->headless->delegation->coordinator && child_result_policy != COG_PROMPT_TOOL_DENY)
+    r->prompt_bindings[count++] = (cog_prompt_tool_binding_t){&cli_runtime_reply_tool, child_result_policy};
   if (project && caps.durable_results && child_result_policy != COG_PROMPT_TOOL_DENY)
     r->prompt_bindings[count++] = (cog_prompt_tool_binding_t){
         &cli_runtime_child_result_tool, child_result_policy};
@@ -554,7 +560,7 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
   for (size_t i = 0; i < config->tools.binding_count; ++i)
     if (config->tools.bindings[i].descriptor == &cog_runtime_delegation_tools.tools[0]) has_delegate = true;
   if (has_delegate || (config->mutable_tool_availability && config->tools.binding_count)) {
-    r->prompt_bindings = calloc(config->tools.binding_count + 1U, sizeof(*r->prompt_bindings));
+    r->prompt_bindings = calloc(config->tools.binding_count + 2U, sizeof(*r->prompt_bindings));
     if (r->prompt_bindings == NULL) { rc = COG_ERROR_NOMEM; goto fail; }
   }
   for(size_t i=0U;override==NULL && i<config->tools.binding_count;i++)

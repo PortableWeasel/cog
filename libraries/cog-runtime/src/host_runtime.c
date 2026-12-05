@@ -277,6 +277,8 @@ cog_result_t cli_runtime_reserve(cog_cli_host_runtime_t *r,
         }
         memcpy(member->profile_name, name, length + 1U);
     }
+    if (r->instruction_owner && r->instruction_owner->config.session.max_turn_events)
+        g->parent_branch = r->instruction_owner->app->turn_branch;
     if (q->background) {
         cog_runtime_t *owner = r->instruction_owner;
         if (!owner || !owner->config.session.max_turn_events || q->parent_node > UINT64_MAX / 256U) {
@@ -294,7 +296,6 @@ cog_result_t cli_runtime_reserve(cog_cli_host_runtime_t *r,
             }
         }
         g->background = true;
-        g->parent_branch = owner->app->turn_branch;
     }
     g->phase = CLI_GROUP_GRANTED;
     g->id = r->next_group++; g->reservation = r->next_reservation++;
@@ -407,7 +408,7 @@ static cog_result_t parent_event(cog_cli_host_runtime_t *r, cli_group_record_t *
     size_t member, cog_turn_event_kind_t kind, uint64_t ordinal, const char *text, size_t bytes)
 {
     cog_runtime_t *owner = r->instruction_owner;
-    if (!owner || !group->background || group->parent_node > UINT64_MAX / 256U ||
+    if (!owner || !owner->config.session.max_turn_events || group->parent_node > UINT64_MAX / 256U ||
         member >= group->submitted || strcmp(group->parent_session, cog_session_id(owner->app->session)))
         return COG_ERROR_INVALID_STATE;
     /* The parent history node, call index and task index survive host restart. */
@@ -417,37 +418,104 @@ static cog_result_t parent_event(cog_cli_host_runtime_t *r, cli_group_record_t *
     return cli_runtime_admit_event(owner,group->parent_branch,&event,&sequence);
 }
 
+static cog_result_t message_result(cli_delegation_handle_t *h, const char *text, cog_result_t status)
+{
+    size_t bytes = strlen(text);
+    if (bytes >= h->output.capacity) return COG_ERROR_LIMIT;
+    memcpy(h->output.data, text, bytes + 1U);
+    host_mailbox_result(h, bytes);
+    h->result.status = status;
+    return COG_OK;
+}
+
+static cog_result_t parent_reply(cog_cli_host_runtime_t *r, cli_delegation_handle_t *h)
+{
+    if (h->context->agent || !r->instruction_owner || h->context->app != r->instruction_owner->app ||
+        !h->reply_id || !h->message_length) return COG_ERROR_DENIED;
+    for (size_t i = 2; i < r->bounds.executors; ++i) {
+        cli_executor_slot_t *slot = &r->executors[i];
+        if (slot->phase != CLI_SLOT_STARTED || slot->cancel_latched || !slot->parent_request[0] ||
+            strcmp(slot->parent_request,h->reply_id) || r->now_ms >= slot->parent_wait_deadline) continue;
+        cli_group_record_t *g = host_slot_group(r,slot);
+        if (!g || g->parent_branch != h->context->app->turn_branch ||
+            strcmp(g->parent_session,cog_session_id(h->context->app->session))) return COG_ERROR_DENIED;
+        if (slot->parent_answer[0]) return COG_ERROR_INVALID_STATE;
+        if (h->message_length >= sizeof(slot->parent_answer) || h->message_length >= slot->mailbox.reply.capacity)
+            return COG_ERROR_LIMIT;
+        cog_result_t rc = message_result(h,"{\"delivered\":true}",COG_OK);
+        if (rc == COG_OK) memcpy(slot->parent_answer,h->message,h->message_length + 1U);
+        return rc;
+    }
+    return message_result(h,"No outstanding request with this ID on the current branch.",COG_ERROR_NOT_FOUND);
+}
+
+static cog_result_t message_parent(cog_cli_host_runtime_t *r, cli_delegation_handle_t *h,
+    cli_executor_slot_t *source)
+{
+    cli_group_record_t *g = host_slot_group(r,source);
+    if (!g || !h->message || !h->message_length || h->message_length > 4095U) return COG_ERROR_INVALID_ARG;
+    if (h->wait_for_reply && !g->background)
+        return message_result(h,"The parent is joining this foreground task. Return your question as the task result, or notify without waiting.",COG_ERROR_DENIED);
+    if (!r->instruction_owner || !r->instruction_owner->config.session.max_turn_events)
+        return message_result(h,"This parent has no conversation inbox. Return your message as the task result.",COG_ERROR_UNSUPPORTED);
+    if (!h->request_wire && (h->request.parent_node > UINT64_MAX / 16U || h->request.ordinal >= 16U))
+        return COG_ERROR_LIMIT;
+    uint64_t ordinal = h->request_wire ? h->request_wire : h->request.parent_node * 16U + h->request.ordinal;
+    char id[sizeof(source->parent_request)], notification[4352];
+    const char *text = h->message;
+    size_t bytes = h->message_length;
+    if (h->wait_for_reply) {
+        int n = snprintf(id,sizeof(id),"%s/%llu",source->session,(unsigned long long)ordinal);
+        if (n < 0 || (size_t)n >= sizeof(id)) return COG_ERROR_LIMIT;
+        if (source->parent_request[0]) {
+            if (strcmp(id,source->parent_request)) return COG_ERROR_INVALID_STATE;
+            if (!source->parent_answer[0]) {
+                if (r->now_ms < h->deadline_ms) return COG_ERROR_AGAIN;
+                source->parent_request[0]=0;
+                return message_result(h,"No parent reply arrived before this tool's deadline.",COG_ERROR_TIMEOUT);
+            }
+            cog_result_t rc = message_result(h,source->parent_answer,COG_OK);
+            if (rc == COG_OK) { source->parent_request[0]=0; source->parent_answer[0]=0; }
+            return rc;
+        }
+        if (r->now_ms >= h->deadline_ms)
+            return message_result(h,"The parent request expired before delivery.",COG_ERROR_TIMEOUT);
+        n = snprintf(notification,sizeof(notification),"Child %llu is waiting for a reply. Call reply_to_child with request_id %s.\n%.*s",
+            (unsigned long long)source->agent,id,(int)bytes,text);
+        if (n < 0 || (size_t)n >= sizeof(notification)) return COG_ERROR_LIMIT;
+        text=notification; bytes=(size_t)n;
+    }
+    for (size_t i=0; i<g->submitted; ++i) {
+        if (g->members[i].agent != source->agent) continue;
+        cog_result_t rc=parent_event(r,g,i,COG_TURN_CHILD_MESSAGE,ordinal,text,bytes);
+        if (rc != COG_OK) return rc;
+        if (!h->wait_for_reply) return message_result(h,"{\"sent\":true}",COG_OK);
+        strcpy(source->parent_request,id);
+        source->parent_wait_deadline = h->deadline_ms;
+        return COG_ERROR_AGAIN;
+    }
+    return COG_ERROR_INVALID_STATE;
+}
+
+void cli_runtime_cancel_parent_wait(cog_cli_host_runtime_t *r, cog_agent_id_t agent)
+{
+    cli_executor_slot_t *s = host_agent(r,agent);
+    if (s) { s->parent_request[0]=0; s->parent_answer[0]=0; }
+}
+
 cog_result_t cli_runtime_mailbox_step(cog_cli_host_runtime_t *r,
     cli_delegation_handle_t *h)
 {
     if (r == NULL || h == NULL || h->context == NULL) return COG_ERROR_NULL_PTR;
     if (h->context->coordinator != r || !h->started) return COG_ERROR_INVALID_STATE;
     if (h->output_cached) return COG_OK;
+    if (h->operation == CLI_REPLY_TO_CHILD) return parent_reply(r,h);
     cli_executor_slot_t *source = host_agent(r, h->context->agent);
     if (source == NULL) return COG_ERROR_NOT_FOUND;
     if (source->group == 0U || source->group != h->context->group || source->cancel_latched ||
         source->phase != CLI_SLOT_STARTED) return COG_ERROR_INVALID_STATE;
     if (h->operation == CLI_SEND_MESSAGE) {
-        if (h->destination == 0U) {
-            cli_group_record_t *group = host_slot_group(r, source);
-            if (!group || !group->background) return COG_ERROR_DENIED;
-            if (!h->message || !h->message_length || h->message_length > 4095U || h->output.capacity < 14)
-                return COG_ERROR_INVALID_ARG;
-            for (size_t i = 0; i < group->submitted; ++i) {
-                if (group->members[i].agent != source->agent) continue;
-                if (!h->request_wire && (h->request.parent_node > UINT64_MAX / 16U ||
-                    h->request.ordinal >= 16U)) return COG_ERROR_LIMIT;
-                uint64_t ordinal = h->request_wire ? h->request_wire :
-                    h->request.parent_node * 16U + h->request.ordinal;
-                cog_result_t rc = parent_event(r,group,i,COG_TURN_CHILD_MESSAGE,ordinal,
-                    h->message,h->message_length);
-                if (rc != COG_OK) return rc;
-                memcpy(h->output.data,"{\"sent\":true}",14U);
-                host_mailbox_result(h,13U);
-                return COG_OK;
-            }
-            return COG_ERROR_INVALID_STATE;
-        }
+        if (h->destination == 0U) return message_parent(r,h,source);
         cli_executor_slot_t *target = host_agent(r, h->destination);
         if (target == NULL) return COG_ERROR_NOT_FOUND;
         if (target->group != source->group || strcmp(target->parent_session, source->parent_session) != 0 ||
@@ -1825,7 +1893,9 @@ static size_t host_agent_rows(cog_cli_host_runtime_t *r, cog_cli_agent_view_t *a
         cog_cli_agent_view_t row = {.agent_id = slot->agent, .execution_epoch = slot->attempt,
             .group_id = slot->group, .configuration_generation = slot->configuration_generation,
             .session_id = slot->session, .status = slot->accepted_status, .outcome = slot->accepted_outcome,
-            .status_text = (const char *)slot->status.data, .result_text = (const char *)slot->result.data};
+            .status_text = slot->parent_request[0] && !slot->parent_answer[0] && !slot->cancel_latched &&
+                slot->phase == CLI_SLOT_STARTED && r->now_ms < slot->parent_wait_deadline ?
+                "Waiting for parent reply" : (const char *)slot->status.data, .result_text = (const char *)slot->result.data};
         size_t at = count;
         while (at != 0U && agents[at - 1U].agent_id > row.agent_id) { agents[at] = agents[at - 1U]; --at; }
         agents[at] = row; ++count;
@@ -3163,12 +3233,25 @@ static cog_result_t host_remote_mailbox(cog_cli_host_runtime_t *r, cli_executor_
         cli_wire_reader_t reader = {m->payload, m->payload_len, 0U, true};
         cog_agent_id_t target = cli_wire_get(&reader, 8U);
         size_t n; const char *text = cli_wire_read_string(&reader, &n);
+        bool wait = reader.used < reader.length;
+        uint64_t deadline = wait ? cli_wire_get(&reader,8U) : 0U;
+        if (wait && (!deadline || target != 0)) return COG_ERROR_PROTOCOL;
         if (!reader.valid || reader.used != reader.length) return COG_ERROR_PROTOCOL;
         cog_cli_delegation_context_t context = {.coordinator = r, .agent = slot->agent, .group = slot->group};
         cli_delegation_handle_t request = {.context = &context, .operation = CLI_SEND_MESSAGE,
             .started = true, .request_wire = m->wire_id, .destination = target, .message = text, .message_length = n,
+            .wait_for_reply = wait, .deadline_ms = deadline,
             .output = {.data = r->projection_scratch.data, .capacity = r->projection_scratch.capacity}};
         rc = cli_runtime_mailbox_step(r, &request);
+        if (wait && rc == COG_OK && request.done) {
+            unsigned char result[4104];
+            cli_wire_writer_t w={result,0U,true};
+            if (request.result.output_len > sizeof(result)-9U) return COG_ERROR_LIMIT;
+            cli_wire_put(&w,(uint32_t)request.result.status,4U); cli_wire_put(&w,3U,1U);
+            cli_wire_string(&w,request.result.output,request.result.output_len);
+            return host_request_finish(r,slot,m->lane,COG_CLI_CONTROL_MESSAGE_RESULT,result,w.used);
+        }
+        if (rc == COG_OK && request.done) rc = request.result.status;
         unsigned char body[5]; cli_wire_writer_t writer = {body, 0U, true};
         cli_wire_put(&writer, (uint32_t)rc, 4U); cli_wire_put(&writer, rc == COG_ERROR_AGAIN ? 1U : 2U, 1U);
         if (rc == COG_ERROR_AGAIN) {

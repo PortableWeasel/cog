@@ -84,6 +84,8 @@ struct cog_runtime {
 /** Standalone parent capability derived from an effective delegate grant.
  * Read bounded pages of a durable reply only when the active parent branch
  * contains a delegate result naming that child. No child execution or writes. */
+extern const cog_tool_t cli_runtime_reply_tool;
+extern const cog_tool_table_t cli_runtime_reply_tools;
 extern const cog_tool_t cli_runtime_child_result_tool;
 extern const cog_tool_table_t cli_runtime_child_result_tools;
 struct cog_runtime_instruction_change {

@@ -156,28 +156,47 @@ static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *reque
         if (!have_tasks) return COG_ERROR_INVALID_ARG;
         if(!json_token(&p,'}')) return COG_ERROR_INVALID_ARG;
     } else {
-        bool have_agent=false,have_message=false;
-        for(size_t i=0U;i<2U;++i) {
-            size_t n=0U;const char *key=json_string(&p,&n);
-            if(key==NULL || !json_token(&p,':')) return COG_ERROR_INVALID_ARG;
-            bool agent=key_is(key,n,"agent_id"),message=key_is(key,n,"message");
-            if((!agent && !message) || (agent && have_agent) || (message && have_message)) return COG_ERROR_INVALID_ARG;
-            const char *value=json_string(&p,&n);if(value==NULL) return COG_ERROR_INVALID_ARG;
-            if(agent) {
-                if (key_is(value,n,"parent")) { h->destination=0U; have_agent=true; }
-                else {
+        bool have_agent=false, have_message=false, have_wait=false;
+        for (;;) {
+            size_t n=0U;
+            const char *key=json_string(&p,&n);
+            if (!key || !json_token(&p,':')) return COG_ERROR_INVALID_ARG;
+            if (key_is(key,n,"wait_for_reply") && h->operation==CLI_SEND_MESSAGE && !have_wait) {
+                json_space(&p);
+                size_t remaining=p.length-p.at;
+                if (remaining>=4U && !memcmp(p.input+p.at,"true",4U)) { h->wait_for_reply=true; p.at+=4U; }
+                else if (remaining>=5U && !memcmp(p.input+p.at,"false",5U)) p.at+=5U;
+                else return COG_ERROR_INVALID_ARG;
+                have_wait=true;
+            } else if (key_is(key,n,"message") && !have_message) {
+                h->message=json_string(&p,&h->message_length);
+                if (!h->message) return COG_ERROR_INVALID_ARG;
+                if (h->message_length>4095U) return COG_ERROR_LIMIT;
+                have_message=true;
+            } else if (h->operation==CLI_REPLY_TO_CHILD && key_is(key,n,"request_id") && !h->reply_id) {
+                h->reply_id=json_string(&p,&n);
+                if (!h->reply_id || !n || n>=160U) return COG_ERROR_INVALID_ARG;
+            } else if (h->operation==CLI_SEND_MESSAGE && key_is(key,n,"agent_id") && !have_agent) {
+                const char *value=json_string(&p,&n);
+                if (!value) return COG_ERROR_INVALID_ARG;
+                if (!key_is(value,n,"parent")) {
                     if(n==0U || n>20U || value[0]=='0') return COG_ERROR_INVALID_ARG;
                     uint64_t id=0U;
                     for(size_t j=0U;j<n;++j) {
                         if(value[j]<'0' || value[j]>'9' || id>(UINT64_MAX-(uint64_t)(value[j]-'0'))/10U) return COG_ERROR_INVALID_ARG;
                         id=id*10U+(uint64_t)(value[j]-'0');
                     }
-                    h->destination=id;have_agent=true;
+                    h->destination=id;
                 }
-            } else { if(n>4095U) return COG_ERROR_LIMIT;h->message=value;h->message_length=n;have_message=true; }
-            if(i==0U && !json_token(&p,',')) return COG_ERROR_INVALID_ARG;
+                have_agent=true;
+            } else return COG_ERROR_INVALID_ARG;
+            json_space(&p);
+            if (p.at<p.length && p.input[p.at]=='}') { ++p.at; break; }
+            if (!json_token(&p,',')) return COG_ERROR_INVALID_ARG;
         }
-        if(!have_agent || !have_message || !json_token(&p,'}')) return COG_ERROR_INVALID_ARG;
+        if (!have_message || (!have_agent && !h->reply_id) || (!h->destination && !h->message_length) ||
+            (h->wait_for_reply && h->destination))
+            return COG_ERROR_INVALID_ARG;
     }
     json_space(&p);h->arguments.length=p.used;
     return p.valid && p.at==p.length?COG_OK:COG_ERROR_INVALID_ARG;
@@ -238,7 +257,7 @@ static cog_result_t tool_new(cog_core_t *core,const char *request,size_t length,
        config->owner_guard!=app->guard || config->max_output_bytes==0U || config->timeout_ms==0U)
         return COG_ERROR_INVALID_ARG;
     if(context->prepared!=NULL || app->assistant==NULL || app->tool_index>=app->call_count) return COG_ERROR_INVALID_STATE;
-    if((operation==CLI_DELEGATE)!=(context->agent==0U)) return COG_ERROR_INVALID_ARG;
+    if((operation==CLI_DELEGATE || operation==CLI_REPLY_TO_CHILD)!=(context->agent==0U)) return COG_ERROR_INVALID_ARG;
     if(operation==CLI_DELEGATE && !app->runtime_resolved && (app->opts.backend!=COG_CLI_BACKEND_REAL || app->opts.workspace_root==NULL))
         return COG_ERROR_UNSUPPORTED;
     if((operation==CLI_DELEGATE && config->max_output_bytes<app->opts.max_tool_output_bytes) ||
@@ -305,6 +324,8 @@ static cog_result_t delegate_new(cog_core_t *c,const char *r,size_t n,const cog_
 { return tool_new(c,r,n,f,o,CLI_DELEGATE); }
 static cog_result_t send_new(cog_core_t *c,const char *r,size_t n,const cog_tool_async_config_t *f,void **o)
 { return tool_new(c,r,n,f,o,CLI_SEND_MESSAGE); }
+static cog_result_t reply_new(cog_core_t *c,const char *r,size_t n,const cog_tool_async_config_t *f,void **o)
+{ return tool_new(c,r,n,f,o,CLI_REPLY_TO_CHILD); }
 static cog_result_t receive_new(cog_core_t *c,const char *r,size_t n,const cog_tool_async_config_t *f,void **o)
 { return tool_new(c,r,n,f,o,CLI_RECEIVE_MESSAGES); }
 static cli_group_record_t *local_group(cli_delegation_handle_t *h)
@@ -377,13 +398,17 @@ static cog_result_t tool_cancel(void *opaque,uint64_t now)
     h->last_now_ms=now;
     if(h->done || h->cancelled) return COG_OK;
     h->cancelled=true;cog_result_t rc=COG_OK;
+    if (h->wait_for_reply && h->context->coordinator)
+        cli_runtime_cancel_parent_wait(h->context->coordinator,h->context->agent);
     if(h->operation==CLI_DELEGATE && h->reservation!=0U) {
         if(h->context->coordinator!=NULL) rc=cli_runtime_release(h->context->coordinator,h->reservation);
         else rc=cli_worker_delegation_step(h->context->worker,h);
     }
     if(!h->started && h->context->worker!=NULL && h->operation==CLI_DELEGATE &&
        h->reservation==0U && h->pending.length!=0U) rc=COG_ERROR_AGAIN;
-    if(!h->started && (rc==COG_OK || rc==COG_ERROR_NOT_FOUND)) failed_result(h,COG_ERROR_ABORTED);
+    if (h->wait_for_reply && h->context->worker && !h->pending.length)
+        failed_result(h,COG_ERROR_ABORTED);
+    else if(!h->started && (rc==COG_OK || rc==COG_ERROR_NOT_FOUND)) failed_result(h,COG_ERROR_ABORTED);
     return rc==COG_ERROR_AGAIN?COG_OK:rc;
 }
 static cog_result_t tool_poll(void *opaque,uint64_t now,bool *done,uint64_t *deadline)
@@ -393,7 +418,9 @@ static cog_result_t tool_poll(void *opaque,uint64_t now,bool *done,uint64_t *dea
     if(!h->started && !h->cancelled) return COG_ERROR_INVALID_STATE;
     if(now<h->last_now_ms) return COG_ERROR_INVALID_ARG;
     h->last_now_ms=now;
-    if(!h->done && now>=h->deadline_ms) {
+    /* The coordinator orders response admission against the wait deadline. A
+       response accepted just before expiry still belongs to this tool call. */
+    if(!h->done && now>=h->deadline_ms && !h->wait_for_reply) {
         cog_result_t rc=tool_cancel(h,now);if(rc!=COG_OK) return rc;
     }
     if(!h->done) {
@@ -446,7 +473,7 @@ static cog_result_t tool_poll(void *opaque,uint64_t now,bool *done,uint64_t *dea
             else { (void)tool_cancel(h,now);return rc; }
         }
     }
-    *done=h->done;*deadline=h->done?UINT64_MAX:h->deadline_ms;
+    *done=h->done;*deadline=h->done || (h->wait_for_reply && now>=h->deadline_ms) ? UINT64_MAX : h->deadline_ms;
     if(!h->done && h->pending.length!=0U && h->context->worker!=NULL) {
         cog_cli_worker_host_t *worker=h->context->worker;
         size_t lane=h->operation==CLI_DELEGATE?COG_CLI_LANE_DELEGATE-1U:COG_CLI_LANE_MAILBOX-1U;
@@ -521,6 +548,12 @@ cog_result_t cli_delegation_saved(cog_cli_delegation_context_t *context,uint64_t
 }
 static const cog_tool_async_vtable_t delegate_operations={delegate_new,tool_start,tool_poll,tool_cancel,tool_result,tool_destroy};
 static const cog_tool_async_vtable_t send_operations={send_new,tool_start,tool_poll,tool_cancel,tool_result,tool_destroy};
+static const cog_tool_async_vtable_t reply_operations={reply_new,tool_start,tool_poll,tool_cancel,tool_result,tool_destroy};
+const cog_tool_t cli_runtime_reply_tool={"reply_to_child",
+    "Deliver one reply to the waiting child identified by the request_id in its parent notification.",
+    "{\"type\":\"object\",\"properties\":{\"request_id\":{\"type\":\"string\"},\"message\":{\"type\":\"string\",\"maxLength\":4095}},\"required\":[\"request_id\",\"message\"],\"additionalProperties\":false}",
+    NULL,&reply_operations,COG_TOOL_SIDE_EFFECTING};
+const cog_tool_table_t cli_runtime_reply_tools={&cli_runtime_reply_tool,1U};
 static const cog_tool_async_vtable_t receive_operations={receive_new,tool_start,tool_poll,tool_cancel,tool_result,tool_destroy};
 #define DELEGATE_PROFILE "\"profile\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"description\":\"Saved child connection profile. Omit to inherit.\"},"
 #define DELEGATE_BACKGROUND "\"background\":{\"type\":\"boolean\"},"
@@ -545,7 +578,7 @@ const cog_tool_t *cli_delegation_declaration(cli_delegation_capabilities_t caps)
 }
 static const cog_tool_t delegation_descriptors[]={
     DELEGATE(DELEGATE_ASYNC_DESCRIPTION, DELEGATE_BACKGROUND, DELEGATE_PROFILE),
-    {"send_message","Send to an admitted sibling ID or to parent for a background task", "{\"type\":\"object\",\"properties\":{\"agent_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":20},\"message\":{\"type\":\"string\",\"maxLength\":4095}},\"required\":[\"agent_id\",\"message\"],\"additionalProperties\":false}",NULL,&send_operations,COG_TOOL_SIDE_EFFECTING},
+    {"send_message","Notify your parent using agent_id=parent or send to a sibling ID. A background child can set wait_for_reply=true to pause until its parent replies. A foreground parent joins before it can answer.", "{\"type\":\"object\",\"properties\":{\"agent_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":20},\"wait_for_reply\":{\"type\":\"boolean\"},\"message\":{\"type\":\"string\",\"maxLength\":4095}},\"required\":[\"agent_id\",\"message\"],\"additionalProperties\":false}",NULL,&send_operations,COG_TOOL_SIDE_EFFECTING},
     {"receive_messages","Receive a bounded whole-message prefix", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}",NULL,&receive_operations,COG_TOOL_SIDE_EFFECTING}
 };
 const cog_tool_table_t cog_runtime_delegation_tools={delegation_descriptors,sizeof(delegation_descriptors)/sizeof(delegation_descriptors[0])};

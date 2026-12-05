@@ -9,6 +9,29 @@ job or child. A delegated task can run in the background with
 `"background": true` and send progress with `send_message` to `"parent"`.
 The job and child keep their launch context while the parent selects its next model.
 
+## Parent notifications and replies
+
+A child sends a progress report with `send_message({"agent_id":"parent","message":"Found the config"})`.
+The coordinator delivers this as an attributed child event in the parent’s conversation.
+A foreground delegate joins its children before the parent can act on events.
+
+For a two-way exchange the parent launches the task with `delegate({"background":true,"tasks":[{"task":"Review the config"}]})`.
+The child asks with `send_message({"agent_id":"parent","message":"Which environment?","wait_for_reply":true})`.
+The coordinator admits the question once and holds the child’s tool call open.
+The active agent projection reports `Waiting for parent reply`. The child makes no provider requests while waiting.
+The parent receives an opaque request ID alongside the question and calls
+`reply_to_child({"request_id":"…","message":"Use staging"})`.
+The child receives that text as its tool result and continues its own conversation.
+The ID is scoped to one child attempt, one outstanding question and the originating parent branch.
+A stale ID returns a tool error. Cancellation, the configured tool deadline and child termination end the wait.
+A foreground child that requests a wait receives an immediate explanation and can return the question with its task result.
+
+The CLI chat-completions acceptance fixture exercises the controller, coordinator and both
+local and native child paths with a loopback provider. It observes the waiting projection,
+delivers a reply, checks the child’s next model request and cancels a separate waiting child.
+The durable parent transcript retains accepted notifications. A restarted coordinator does
+not re-create the previous process’s live child or reply handle.
+
 ## First pass, follow the send
 
 The host opens a session with a working directory, provider connection and model. The initial provider request
