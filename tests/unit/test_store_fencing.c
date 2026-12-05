@@ -5,6 +5,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include <cog/session_store.h>
+#include <cog/session_pages.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -567,12 +568,66 @@ static void allocation_oracle_control(void)
     allocation_attempts = 0U;
 }
 
+static void history_page_rollover(const char *base)
+{
+    cog_store_t *db = store(base, true);
+    cog_store_owner_t owner = {1U, 120U};
+    cog_store_checkpoint_t cursor = {0U};
+    CHECK(cog_store_owner_compare_exchange(db,"paged",(cog_store_owner_t){0},owner,cursor)==COG_OK);
+    cog_store_owner_guard_t *guard = NULL;
+    CHECK(cog_store_owner_acquire(db,"paged",owner,&guard)==COG_OK);
+    cog_session_t *live = NULL;
+    cog_session_config_t cfg = {.id="paged", .max_nodes=12U, .max_payload_bytes=32768U, .max_turn_events=12U};
+    CHECK(cog_session_new(&live,&cfg)==COG_OK);
+    for (uint64_t n = 1U; n <= 22U; ++n) {
+        cog_message_t message = {.role=n%2U ? COG_MESSAGE_ROLE_USER : COG_MESSAGE_ROLE_ASSISTANT,
+                                 .content="turn", .content_len=4U};
+        cog_session_node_t *node = NULL;
+        CHECK(cog_session_append(live,&message,&node)==COG_OK);
+        CHECK(cog_node_data(node)->node_id==n);
+        CHECK(cog_store_save(db,live)==COG_OK);
+        if (n == 10U || n == 16U) {
+            uint64_t ids[6];
+            for (size_t i=0;i<6U;++i) ids[i]=n-7U+i;
+            if (n == 10U) {
+                enabled=true; trigger=1U; boundary=0U; crash_fault=false;
+                CHECK(cog_store_page_history(db,guard,live,ids,6U)==COG_ERROR_IO);
+                enabled=false;
+                CHECK(cog_node_data(cog_session_active(live))->node_id==10U);
+            }
+            CHECK(cog_store_page_history(db,guard,live,ids,6U)==COG_OK);
+        }
+    }
+    CHECK(cog_store_owner_release(guard)==COG_OK);
+    cog_store_free(db); cog_session_free(live);
+    db=store(base,true);
+    CHECK(cog_store_owner_acquire(db,"paged",owner,&guard)==COG_OK);
+    cog_store_load_report_t report;
+    CHECK(cog_store_load_ex(db,"paged",COG_STORE_LOAD_REPLAY,&live,&report)==COG_OK);
+    CHECK(cog_node_data(cog_session_active(live))->node_id==22U);
+    cog_session_t *archived = NULL;
+    CHECK(cog_store_previous_page(db,"paged",cursor,&archived,&cursor)==COG_OK);
+    CHECK(cog_node_data(cog_session_active(archived))->node_id==16U);
+    cog_session_free(archived);
+    CHECK(cog_store_previous_page(db,"paged",cursor,&archived,&cursor)==COG_OK);
+    CHECK(cog_node_data(cog_session_active(archived))->node_id==10U);
+    cog_session_free(archived);
+    CHECK(cog_store_previous_page(db,"paged",cursor,&archived,&cursor)==COG_ERROR_NOT_FOUND);
+    CHECK(cog_store_restore_fork_page(db,guard,live,4U)==COG_OK);
+    cog_session_snapshot_t view;
+    CHECK(cog_session_snapshot_view(live,&view)==COG_OK);
+    CHECK(view.node_id_high_water==22U && view.turn_fork_node_id==4U);
+    CHECK(cog_store_owner_release(guard)==COG_OK);
+    cog_session_free(live); cog_store_free(db);
+}
+
 int main(int argc,char **argv)
 {
     if(argc==3)return child_probe(argv[2],strcmp(argv[1],"hold")==0);
     allocation_oracle_control();
     char exe[1024];ssize_t n=readlink("/proc/self/exe",exe,sizeof(exe)-1U);CHECK(n>0);exe[(size_t)n]='\0';
     char base[]="/tmp/cog-store-process-XXXXXX";CHECK(mkdtemp(base)!=NULL);
+    history_page_rollover(base);
     job_admission_capacity(base);
     draft_publication(base);
     recover_background_job(base, false);
