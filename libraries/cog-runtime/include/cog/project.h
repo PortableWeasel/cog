@@ -191,6 +191,26 @@ cog_result_t cog_project_history_list(cog_project_t *project, cog_project_histor
 cog_result_t cog_project_history_load(cog_project_t *project, const char *session_id,
                                       cog_session_t **out, cog_store_load_report_t *report);
 
+/** @brief Visit a borrowed committed child snapshot. Return an error to end the visit. */
+typedef cog_result_t (*cog_project_child_visitor_t)(void *context, const cog_session_t *child,
+                                                     const cog_store_load_report_t *report);
+/** @brief Inspect direct children of a bound project session through its own store.
+ * Counts at most max_sessions store entries, including the parent. Skips entries
+ * without a published checkpoint or without the matching recorded parent ID.
+ * Each callback receives one committed snapshot, valid until the callback returns.
+ * Subsequent failures are returned even if earlier callbacks have already run.
+ * No project lock or store ownership is held across the callback.
+ */
+cog_result_t cog_project_children_visit(cog_project_t *project, const char *parent_id,
+                                        size_t max_sessions, cog_project_child_visitor_t visitor,
+                                        void *context);
+/** @brief Load one committed direct child of a bound project session.
+ * Returns NOT_FOUND for a different parent or the root itself. On success the
+ * caller owns *out. On failure *out is NULL and report is unchanged.
+ */
+cog_result_t cog_project_child_load(cog_project_t *project, const char *parent_id, const char *child_id,
+                                    cog_session_t **out, cog_store_load_report_t *report);
+
 #ifdef __cplusplus
 }
 #endif

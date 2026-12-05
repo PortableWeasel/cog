@@ -48,19 +48,24 @@ static cog_result_t open_store(int sessions, const char *id, int *out)
     return rc;
 }
 
-static cog_result_t inspect(int sessions, const char *id, cog_session_t **out,
-                            cog_store_load_report_t *report)
+static cog_result_t session_store(int sessions, const char *id, int *base, cog_store_t **store)
 {
-    int base = -1;
-    cog_result_t rc = open_store(sessions, id, &base);
+    cog_result_t rc = open_store(sessions, id, base);
     if (rc != COG_OK) return rc;
     /* Keep the admitted directory pinned while the store performs its own
      * no-follow opens. The final dot denotes that directory itself. */
     char path[64];
-    int n = snprintf(path, sizeof(path), "/proc/self/fd/%d/.", base);
+    int n = snprintf(path, sizeof(path), "/proc/self/fd/%d/.", *base);
+    if (n < 0 || (size_t)n >= sizeof(path)) return COG_ERROR_OVERFLOW;
+    return cog_store_new(store, &(cog_store_config_t){.base_dir = path});
+}
+
+static cog_result_t inspect(int sessions, const char *id, cog_session_t **out,
+                            cog_store_load_report_t *report)
+{
+    int base = -1;
     cog_store_t *store = NULL;
-    if (n < 0 || (size_t)n >= sizeof(path)) rc = COG_ERROR_OVERFLOW;
-    else rc = cog_store_new(&store, &(cog_store_config_t){.base_dir = path});
+    cog_result_t rc = session_store(sessions, id, &base, &store);
     char **ids = NULL;
     size_t count = 0U;
     /* A root and its delegated children can share one durable store. The
@@ -77,7 +82,7 @@ static cog_result_t inspect(int sessions, const char *id, cog_session_t **out,
     for (size_t i = 0; i < count; ++i) free(ids[i]);
     free(ids);
     cog_store_free(store);
-    close(base);
+    if (base >= 0) close(base);
     return rc;
 }
 
@@ -221,5 +226,82 @@ cog_result_t cog_project_history_load(cog_project_t *project, const char *id,
     rc = project_unlock(project, rc);
     if (rc == COG_OK) { *out = tree; *report = observed; }
     else cog_session_free(tree);
+    return rc;
+}
+
+/* Pin the store while the binding is locked. Inspection and callbacks may
+ * take time and need only the immutable binding and its pinned directory. */
+static cog_result_t bound_store(cog_project_t *project, const char *parent, int *base, cog_store_t **store)
+{
+    if (!project_valid_id(parent, COG_PROJECT_SESSION_ID_MAX + 1U)) return COG_ERROR_INVALID_ARG;
+    cog_result_t rc = project_lock(project, false);
+    if (rc != COG_OK) return rc;
+    cog_project_session_t binding;
+    int sessions = -1;
+    rc = project_binding_read_locked(project, parent, &binding);
+    if (rc == COG_OK) rc = project_child_dir(project->dir, "sessions", false, &sessions);
+    if (rc == COG_OK) rc = session_store(sessions, binding.session_id, base, store);
+    if (sessions >= 0) close(sessions);
+    return project_unlock(project, rc);
+}
+
+static cog_result_t direct_child(cog_store_t *store, const char *parent, const char *id,
+                                 cog_session_t **out, cog_store_load_report_t *report)
+{
+    if (!strcmp(parent, id)) return COG_ERROR_NOT_FOUND;
+    cog_session_t *child = NULL;
+    cog_store_load_report_t observed;
+    cog_result_t rc = cog_store_history_load(store, id, &child, &observed);
+    if (rc != COG_OK) return rc;
+    const char *recorded = cog_session_parent_id(child);
+    if (!recorded || strcmp(recorded, parent)) {
+        cog_session_free(child);
+        return COG_ERROR_NOT_FOUND;
+    }
+    *out = child;
+    *report = observed;
+    return COG_OK;
+}
+
+cog_result_t cog_project_children_visit(cog_project_t *project, const char *parent,
+                                        size_t max_sessions, cog_project_child_visitor_t visitor,
+                                        void *context)
+{
+    if (!project || !parent || !visitor) return COG_ERROR_NULL_PTR;
+    if (!max_sessions) return COG_ERROR_INVALID_ARG;
+    cog_store_t *store = NULL;
+    int base = -1;
+    cog_result_t rc = bound_store(project, parent, &base, &store);
+    char **ids = NULL;
+    size_t count = 0U;
+    if (rc == COG_OK) rc = cog_store_history_list(store, max_sessions, &ids, &count);
+    for (size_t i = 0U; rc == COG_OK && i < count; ++i) {
+        cog_session_t *child = NULL;
+        cog_store_load_report_t report;
+        rc = direct_child(store, parent, ids[i], &child, &report);
+        if (rc == COG_ERROR_NOT_FOUND) rc = COG_OK;
+        else if (rc == COG_OK) rc = visitor(context, child, &report);
+        cog_session_free(child);
+    }
+    for (size_t i = 0U; i < count; ++i) free(ids[i]);
+    free(ids);
+    cog_store_free(store);
+    if (base >= 0) close(base);
+    return rc;
+}
+
+cog_result_t cog_project_child_load(cog_project_t *project, const char *parent, const char *id,
+                                    cog_session_t **out, cog_store_load_report_t *report)
+{
+    if (!out) return COG_ERROR_NULL_PTR;
+    *out = NULL;
+    if (!project || !parent || !id || !report) return COG_ERROR_NULL_PTR;
+    if (!project_valid_id(id, COG_PROJECT_SESSION_ID_MAX + 1U)) return COG_ERROR_INVALID_ARG;
+    cog_store_t *store = NULL;
+    int base = -1;
+    cog_result_t rc = bound_store(project, parent, &base, &store);
+    if (rc == COG_OK) rc = direct_child(store, parent, id, out, report);
+    cog_store_free(store);
+    if (base >= 0) close(base);
     return rc;
 }

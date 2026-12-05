@@ -32,3 +32,10 @@ attach client with NDJSON. The client decodes literal multiline text, then
 uses the normal session-scoped submit lane. Its acknowledged view and the
 observer's committed replacement must contain exactly one user message with
 those bytes. Unknown commands and extra fields fail before session dispatch.
+
+The Running tree can inspect committed direct children through
+`cog_project_children_visit` and `cog_project_child_load`. Both resolve the
+parent's project binding and inspect its pinned store. A matching child
+checkpoint must name that parent. Independent sessions in the same store do
+not become children. The installed project-history consumer exercises these
+reads while the root still owns its live session.
