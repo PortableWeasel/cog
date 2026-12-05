@@ -151,9 +151,17 @@ typedef struct cog_runtime_scope_binding {
  * boolean background flag. True returns a correlated launch receipt after all
  * admitted children pin their configuration. Their messages and terminal
  * outcomes enter the launching branch in owner-observed order.
- * Child-only send_message accepts {"agent_id":STRING,"message":STRING};
- * "parent" addresses the owning background task’s parent. A decimal agent ID
- * addresses an admitted sibling. receive_messages accepts {}. Existing admitted group/identity checks apply.
+ * Child-only send_message accepts {"agent_id":STRING,"message":STRING,
+ * "wait_for_reply":BOOL?}. A decimal agent ID addresses an admitted sibling.
+ * The literal "parent" sends an ordered notification on the launching branch,
+ * including for a foreground group. Only a background child may request a
+ * reply. Its call stays pending until the coordinator admits the parent's
+ * answer, the configured deadline expires, or the child is cancelled.
+ * The local parent model with an ordered inbox and an effective delegate grant
+ * receives the derived reply_to_child({"request_id":STRING,"message":STRING})
+ * tool. The ID in the question identifies one outstanding child request on the
+ * current branch. Hosts without an ordered inbox support sibling messaging
+ * and foreground join results. Child-only receive_messages accepts {}.
  * Child descriptors never permit recursive delegation. Merely including a
  * descriptor grants no policy; original pointers and effective bindings match.
  */
