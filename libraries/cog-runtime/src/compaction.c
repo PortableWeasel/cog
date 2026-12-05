@@ -145,13 +145,37 @@ cog_result_t cli_summary_page_nodes(cog_cli_app_t *app, uint64_t *ids, size_t ca
     if (rc != COG_OK) return rc;
     /* Anchor groups and every non-foldable row remain resident. */
     cli_compaction_t *c = &app->compaction;
+    cog_session_snapshot_t view;
+    rc = cog_session_snapshot_view(app->session, &view);
+    if (rc != COG_OK) return rc;
+    uint64_t shared_through = summary.first_node_id;
+    for (size_t i = 0; i < raw; ++i) {
+        const cog_session_node_t *child = cog_node_first_child(c->nodes[i]);
+        uint64_t id = cog_node_data(c->nodes[i])->node_id;
+        if (id > shared_through && child && cog_node_next_sibling(child)) shared_through = id;
+    }
     size_t n = 0;
     for (size_t i = 0; i < raw;) {
         if (!c->eligible[i]) { ++i; continue; }
         size_t begin = i++;
         while (i < raw && c->eligible[i] && app->history[i].role != COG_MESSAGE_ROLE_USER) ++i;
-        if (cog_node_data(c->nodes[begin])->node_id <= summary.first_node_id ||
-            cog_node_data(c->nodes[i-1U])->node_id >= summary.last_node_id) {
+        uint64_t first = cog_node_data(c->nodes[begin])->node_id;
+        uint64_t last = cog_node_data(c->nodes[i-1U])->node_id;
+        bool pinned = first <= shared_through || last >= summary.last_node_id;
+        for (size_t j = 0; !pinned && j < view.context_binding_count; ++j) {
+            uint64_t anchor = view.context_bindings[j].anchor_node_id;
+            pinned = first <= anchor && anchor <= last;
+        }
+        for (size_t j = 0; !pinned && j < view.tool_job_count; ++j) {
+            const cog_tool_job_record_t *job = &view.tool_jobs[j];
+            pinned = (first <= job->assistant_node_id && job->assistant_node_id <= last) ||
+                     (first <= job->receipt_node_id && job->receipt_node_id <= last);
+        }
+        for (size_t j = 0; !pinned && j < view.turn_event_count; ++j) {
+            const cog_turn_admission_t *event = &view.turn_events[j];
+            pinned = event->event.kind != COG_TURN_USER && first <= event->node_id && event->node_id <= last;
+        }
+        if (pinned) {
             memset(c->eligible + begin, 0, (i - begin) * sizeof(c->eligible[0]));
         } else n += i - begin;
     }

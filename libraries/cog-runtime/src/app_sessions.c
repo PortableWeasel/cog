@@ -386,6 +386,15 @@ cog_session_node_t *cog_cli_session_node(cog_cli_app_t *app, uint64_t id)
     }
     return NULL;
 }
+/* Page replacement invalidates borrowed nodes and text. Numeric coverage,
+ * attempt counters and the last observed outcome remain available to watchers. */
+static void forget_page_views(cli_compaction_t *c)
+{
+    memset(c->nodes, 0, sizeof(c->nodes));
+    c->used.text = NULL;
+    c->pending.text = NULL;
+}
+
 /* Page only between turns. Queued admissions and active children keep their
  * original storage until they can finish. */
 cog_result_t cli_page_idle_history(cog_cli_app_t *app)
@@ -404,7 +413,7 @@ cog_result_t cli_page_idle_history(cog_cli_app_t *app)
     if (rc != COG_OK) return rc;
     rc = cog_store_page_history(app->store, app->guard, app->session, ids, count);
     if (rc == COG_ERROR_INDETERMINATE) app->recovery = true;
-    if (rc == COG_OK) memset(&app->compaction, 0, sizeof(app->compaction));
+    if (rc == COG_OK) forget_page_views(&app->compaction);
     return rc == COG_ERROR_INVALID_STATE || rc == COG_ERROR_UNSUPPORTED ? COG_OK : rc;
 }
 
@@ -433,7 +442,7 @@ cog_result_t cog_cli_app_fork(cog_cli_app_t *app, uint64_t node_id)
         if (rc == COG_ERROR_INDETERMINATE) app->recovery = true;
         if (rc != COG_OK && !(node && rc == COG_ERROR_UNSUPPORTED)) return rc;
         if (rc == COG_OK) {
-            memset(&app->compaction, 0, sizeof(app->compaction));
+            forget_page_views(&app->compaction);
             node = cog_cli_session_node(app, node_id);
         }
     }
