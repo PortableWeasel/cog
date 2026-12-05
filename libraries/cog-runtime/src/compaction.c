@@ -152,6 +152,9 @@ bool cli_summary_storage_pressure(cog_cli_app_t *app)
 cog_result_t cli_summary_send(cog_cli_app_t *app, bool reset)
 {
     cli_compaction_t *c = &app->compaction;
+    if (c->attempt == UINT64_MAX) return COG_ERROR_LIMIT;
+    ++c->attempt;
+    c->pending = (cog_session_summary_t){0};
     size_t raw = 0;
     const cog_session_node_t *tip = cog_session_active(app->session);
     cog_result_t rc = cog_session_copy_history(app->session, tip, app->history, CLI_NODES, &raw);
@@ -185,16 +188,16 @@ cog_result_t cli_summary_send(cog_cli_app_t *app, bool reset)
         cog_provider_request_t req = {.model_id=app->opts.model_id,.stream=true,.messages=app->history,
             .message_count=out,.configuration_generation=app->configuration_generation,
             .max_tokens=app->opts.max_output_tokens < 256U ? app->opts.max_output_tokens : 256U};
+        if (old.message_count > UINT64_MAX - folded) return COG_ERROR_LIMIT;
+        c->pending = (cog_session_summary_t){.previous_id=old.summary_id,
+            .first_node_id=old.summary_id ? old.first_node_id : cog_node_data(c->nodes[begin])->node_id,
+            .last_node_id=cog_node_data(c->nodes[end-1U])->node_id,.message_count=old.message_count+folded};
         rc = cli_history_bytes_check(app->history, out, 0, app->opts.max_context_bytes);
         if (rc == COG_OK) rc = cog_provider_preflight(app->provider, &req, COG_PROVIDER_PREFLIGHT_COMPLETE);
         if (rc == COG_ERROR_LIMIT) continue;
         if (rc != COG_OK) return rc;
-        if (old.message_count > UINT64_MAX - folded) return COG_ERROR_LIMIT;
         rc = cog_provider_send(app->provider, &req);
         if (rc != COG_OK) return rc;
-        c->pending = (cog_session_summary_t){.previous_id=old.summary_id,
-            .first_node_id=old.summary_id ? old.first_node_id : cog_node_data(c->nodes[begin])->node_id,
-            .last_node_id=cog_node_data(c->nodes[end-1U])->node_id,.message_count=old.message_count+folded};
         c->active = true; c->reset = reset; c->sequence = 0; c->length = 0;
         app->provider_active = true;
         ++app->request_serial;

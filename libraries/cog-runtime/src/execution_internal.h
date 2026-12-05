@@ -27,7 +27,7 @@ typedef enum cli_execution_authority {
 typedef enum cli_after_publication {
     CLI_AFTER_NONE = 0, CLI_AFTER_USER_SAVE, CLI_AFTER_TEXT,
     CLI_AFTER_ASSISTANT_SAVE, CLI_AFTER_TOOL_SAVE, CLI_AFTER_POLICY,
-    CLI_AFTER_CONTROL
+    CLI_AFTER_CONTROL, CLI_AFTER_SUMMARY_SAVE
 } cli_after_publication_t;
 
 /** App-owned record, allocated only by common resolved app construction.

@@ -123,9 +123,12 @@ cog_result_t cog_cli_begin_request(cog_cli_app_t *app, bool reset, cog_state_t *
     if (can_fold && (rc == COG_ERROR_LIMIT || (rc == COG_OK &&
         (app->compaction.force || pressure || budget.allowed_output < budget.requested_output)))) {
         rc = cli_summary_send(app, reset);
+        app->compaction.state = rc == COG_OK ? CLI_SUMMARY_RUNNING : CLI_SUMMARY_FAILED;
+        app->compaction.error = rc;
+        ++app->display_sequence;
         if (rc == COG_OK) {
-            app->compaction.force = false; *next = CLI_MODEL;
-            return COG_OK;
+            app->compaction.force = false;
+            return cli_execution_barrier(app, CLI_AFTER_TEXT, CLI_MODEL, next);
         }
     } else if (app->compaction.force && rc == COG_OK) rc = COG_ERROR_LIMIT;
     app->compaction.force = false;
@@ -306,10 +309,20 @@ static cog_result_t accept_delta(cog_cli_app_t *app, cog_state_t *next)
                 rc = cog_session_summary_add(app->session, &c->pending);
                 if (rc == COG_OK) {
                     rc = cog_cli_save(app);
-                    if (rc != COG_OK) { app->recovery = true; return rc; }
+                    if (rc != COG_OK) {
+                        c->state = CLI_SUMMARY_FAILED; c->error = rc;
+                        app->recovery = true; return rc;
+                    }
                 }
             }
-            if (rc == COG_OK) return cog_cli_begin_request(app, c->reset, next);
+            c->state = rc == COG_OK ? CLI_SUMMARY_COMPLETED : CLI_SUMMARY_FAILED;
+            c->error = rc; ++app->display_sequence;
+            if (rc == COG_OK) {
+                if (app->headless && app->headless->kind != COG_CLI_EXECUTION_LOCAL_CHILD &&
+                    app->headless->kind != COG_CLI_EXECUTION_REMOTE_CHILD)
+                    return cli_execution_barrier(app, CLI_AFTER_SUMMARY_SAVE, CLI_MODEL, next);
+                return cog_cli_begin_request(app, c->reset, next);
+            }
             if (rc != COG_ERROR_ABORTED && app->frontend && app->frontend->error)
                 app->frontend->error(app, "Summary unavailable. Continue the leaf, fork earlier or select a larger model.", rc);
             reset_turn(app);
@@ -585,10 +598,10 @@ static cog_handler_result_t publication(cog_core_t *core, const cog_event_t *eve
     if (h->publication_pending) return (cog_handler_result_t){CLI_PUBLICATION, COG_OK};
     cog_handler_result_t result = {h->resume_state, COG_OK};
     cli_after_publication_t after = h->after_publication; h->after_publication = CLI_AFTER_NONE;
-    if (after == CLI_AFTER_USER_SAVE) {
+    if (after == CLI_AFTER_USER_SAVE || after == CLI_AFTER_SUMMARY_SAVE) {
         if (app->cancelling || app->shutdown) {
             result.status = cog_cli_finish_partial(app, COG_ERROR_ABORTED); result.transition = CLI_IDLE;
-        } else result.status = cog_cli_begin_request(app, false, &result.transition);
+        } else result.status = cog_cli_begin_request(app, after == CLI_AFTER_SUMMARY_SAVE && app->compaction.reset, &result.transition);
     }
     return result;
 }
