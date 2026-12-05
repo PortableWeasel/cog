@@ -22,6 +22,9 @@ class Provider(BaseHTTPRequestHandler):
         request = json.loads(body)
         prompt = request["messages"][-1]["content"]
         posts.append(prompt)
+        if prompt == "dropped after upload":
+            self.close_connection = True
+            return
         summary = prompt == "Write the updated conversation summary now."
         if summary:
             time.sleep(0.25)
@@ -189,3 +192,9 @@ with tempfile.TemporaryDirectory(prefix="turn-diag-") as tmp, ExitStack() as cle
         watch,log2 = start(name+"-watch","--attach","--socket",path,"--attach-json")
         recovered = wait_for(lambda:next((v for v in replacements(log2) if final_event(v)),None),[h2,watch])
         assert recovered["compaction"] == event and final_event(recovered) == diagnostic
+
+    # No HTTP response after a fully received POST is indeterminate.
+    send(ctl2,{"type":"submit","text":"dropped after upload"})
+    lost = view_with(out2,ctl2,"uncertain")
+    evidence = next(row for row in lost["diagnostics"].values() if row["outcome"] == "uncertain")
+    assert evidence["replay_safe"] is False and posts.count("dropped after upload") == 1

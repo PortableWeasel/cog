@@ -24,6 +24,7 @@
 #define COG_SESSION_INTERNAL_H
 
 #include "cog/session.h"
+#include "turn_diagnostic_internal.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -49,6 +50,7 @@ struct cog_session_node {
     size_t tool_result_len;        /* byte length, including embedded NULs */
     cog_message_t message;
     void *payload;
+    char diagnostic[COG_DIAGNOSTIC_BYTES]; /* metadata never consumes model-message capacity */
     bool used;
     bool shared;
     bool committed;

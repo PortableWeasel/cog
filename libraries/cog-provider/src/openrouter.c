@@ -41,7 +41,10 @@ void or_fail(or_provider *p, cog_result_t code, cog_provider_error_kind_t kind,
                                           kind == COG_PROVIDER_ERROR_TIMEOUT,
                                       .retry_after_ms = retry,
                                       .output_accepted = p->accepted,
-                                      .replay_safe = !p->accepted,
+                                      /* A timeout or lost transport can follow a fully
+                                       * uploaded request without any response bytes. */
+                                      .replay_safe = !p->accepted && kind != COG_PROVIDER_ERROR_TIMEOUT &&
+                                                     kind != COG_PROVIDER_ERROR_DEPENDENCY,
                                       .kind = kind};
     if (code == COG_ERROR_ABORTED)
         p->error.message = "provider turn cancelled";

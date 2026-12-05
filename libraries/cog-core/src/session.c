@@ -350,7 +350,6 @@ static cog_result_t insert(cog_session_t *s, cog_session_node_t *parent,
         if (a->shared || parent != s->active) return COG_ERROR_INVALID_STATE;
     }
     copy_message(&measure, m, NULL);
-    if (diagnostic) (void)pack_string(&measure, diagnostic);
     if (measure.failed) return COG_ERROR_LIMIT;
     for (size_t i = 0U; i < s->max_nodes; ++i) if (!s->nodes[i].used) { n = &s->nodes[i]; break; }
     if (n == NULL) return COG_ERROR_LIMIT;
@@ -365,7 +364,10 @@ static cog_result_t insert(cog_session_t *s, cog_session_node_t *parent,
     (void)memset(n, 0, sizeof(*n));
     pack_t p = {payload, 0U, false};
     copy_message(&p, m, &n->message);
-    if (diagnostic) n->data.raw_response = pack_string(&p, diagnostic);
+    if (diagnostic) {
+        memcpy(n->diagnostic, diagnostic, strlen(diagnostic) + 1U);
+        n->data.raw_response = n->diagnostic;
+    }
     n->payload = payload;
     n->data.node_id = s->next_node_id++;
     n->data.context_binding_id = (parent == s->active || (parent && parent->data.node_id == s->turn_fork_node_id)) ? s->selected_context_binding_id :
@@ -1467,7 +1469,10 @@ static cog_result_t restore_node(cog_session_t *s, const cog_node_data_t *src)
     (void)pack_string(&measure, src->tool_args);
     (void)pack_string(&measure, src->tool_result);
     (void)pack_string(&measure, src->raw_request);
-    (void)pack_string(&measure, src->raw_response);
+    cog_turn_diagnostic_t evidence;
+    bool tagged = cog_node_turn_diagnostic(src, &evidence) == COG_OK &&
+        strlen(src->raw_response) < COG_DIAGNOSTIC_BYTES;
+    if (!tagged) (void)pack_string(&measure, src->raw_response);
     (void)pack_string(&measure, src->model);
     (void)pack_string(&measure, src->provider);
     if (measure.failed) return COG_ERROR_LIMIT;
@@ -1487,7 +1492,10 @@ static cog_result_t restore_node(cog_session_t *s, const cog_node_data_t *src)
     n->data.tool_args = pack_string(&p, src->tool_args);
     n->data.tool_result = pack_string(&p, src->tool_result);
     n->data.raw_request = pack_string(&p, src->raw_request);
-    n->data.raw_response = pack_string(&p, src->raw_response);
+    if (tagged) {
+        memcpy(n->diagnostic, src->raw_response, strlen(src->raw_response) + 1U);
+        n->data.raw_response = n->diagnostic;
+    } else n->data.raw_response = pack_string(&p, src->raw_response);
     n->data.model = pack_string(&p, src->model);
     n->data.provider = pack_string(&p, src->provider);
     n->tool_args_len = src->tool_args == NULL ? 0U : strlen(src->tool_args);

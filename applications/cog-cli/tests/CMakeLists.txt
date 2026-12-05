@@ -298,7 +298,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang
     add_test(NAME cli-app-memory COMMAND test_app_memory)
     add_executable(test_app_save test_app_save.c)
     target_link_libraries(test_app_save PRIVATE cog::cli)
-    target_link_options(test_app_save PRIVATE -Wl,--wrap=cog_store_save -Wl,--wrap=cog_session_append)
+    target_link_options(test_app_save PRIVATE -Wl,--wrap=cog_store_save -Wl,--wrap=cog_session_append
+        -Wl,--wrap=cog_session_append_diagnostic)
     target_include_directories(test_app_save PRIVATE ../src)
     target_enable_warnings(test_app_save)
     add_test(NAME cli-app-save COMMAND test_app_save)

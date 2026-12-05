@@ -16,6 +16,17 @@ cog_result_t __real_cog_session_append(cog_session_t *session,const cog_message_
 cog_result_t __wrap_cog_session_append(cog_session_t *session,const cog_message_t *message,cog_session_node_t **node);
 cog_result_t __wrap_cog_session_append(cog_session_t *session,const cog_message_t *message,cog_session_node_t **node)
 {if(fail_assistant && message->role==COG_MESSAGE_ROLE_ASSISTANT)return COG_ERROR_LIMIT;if(fail_append && ++appends==3U)return COG_ERROR_IO;return __real_cog_session_append(session,message,node);}
+cog_result_t __real_cog_session_append_diagnostic(cog_session_t *, const cog_message_t *,
+    const cog_turn_diagnostic_t *, cog_session_node_t **);
+cog_result_t __wrap_cog_session_append_diagnostic(cog_session_t *, const cog_message_t *,
+    const cog_turn_diagnostic_t *, cog_session_node_t **);
+cog_result_t __wrap_cog_session_append_diagnostic(cog_session_t *session, const cog_message_t *message,
+    const cog_turn_diagnostic_t *evidence, cog_session_node_t **node)
+{
+    if (fail_assistant) return COG_ERROR_LIMIT;
+    if (fail_append && ++appends == 3U) return COG_ERROR_IO;
+    return __real_cog_session_append_diagnostic(session, message, evidence, node);
+}
 #define REQUIRE(x) do {if(!(x)){fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x);return 1;}}while(0)
 int main(void)
 {

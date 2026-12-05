@@ -136,7 +136,8 @@ static void accepted_budget(cog_cli_app_t *app)
 
 static cog_turn_outcome_t failure_outcome(cog_result_t reason, cog_turn_failure_category_t category)
 {
-    if (reason == COG_ERROR_INDETERMINATE) return COG_TURN_UNCERTAIN;
+    if (reason == COG_ERROR_INDETERMINATE || (reason == COG_ERROR_IO && category == COG_TURN_CAUSE_DEPENDENCY))
+        return COG_TURN_UNCERTAIN;
     if (reason == COG_ERROR_TIMEOUT || category == COG_TURN_CAUSE_TIMEOUT) return COG_TURN_TIMEOUT;
     if (reason == COG_ERROR_ABORTED) return COG_TURN_CANCELLED;
     if (category == COG_TURN_CAUSE_CONTEXT) return COG_TURN_CONTEXT_OVERFLOW;
