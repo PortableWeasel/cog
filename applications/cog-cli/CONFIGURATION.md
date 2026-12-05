@@ -377,7 +377,9 @@ tool artifact handles and result node IDs are carried with the summary. The
 older result nodes in its covered range retain their tool call IDs, statuses
 and handles. A completed call is eligible once its exchange closes. Cog keeps
 a child's question verbatim unless its own exchange contains a successful,
-matching reply. The original messages remain available in
+matching reply. A child progress message without a matching reply also stays
+verbatim. Many such notifications can eventually fill the model window. The
+original messages remain available in
 session history. A fork can use only summaries on its own ancestry.
 
 If a protected input is too large, shorten the input or choose a larger model.
