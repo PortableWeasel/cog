@@ -125,6 +125,11 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as tmp:
         settings.write_text(json.dumps(schema))
         launch("--resume", "smaller", "--prompt", draft(5))
         assert len(summaries) > before and requests[-1]["model"] == "smaller-model"
+        before, before_folds = len(requests), len(summaries)
+        tested = subprocess.run([sys.argv[3],f"http://127.0.0.1:{peer.server_port}/v1",tmp],
+                                env=env,capture_output=True,text=True,timeout=12)
+        assert tested.returncode == 0, (tested.stdout,tested.stderr)
+        assert len(requests) == before + 1 and len(summaries) == before_folds + 3
     finally:
         peer.shutdown()
         peer.server_close()

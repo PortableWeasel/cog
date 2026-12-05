@@ -365,7 +365,22 @@ body ceiling, for example `4194304` for a 4 MiB relay. This independent limit
 counts the serialized entity and excludes headers and the terminating byte.
 An unset value leaves the other byte limits in effect. A malformed value
 prevents a real-provider launch. Workers inherit the resolved ceiling.
-A budget refusal preserves the retained conversation without summarizing it.
+When an older complete exchange leaves too little room for the requested reply,
+Cog asks the same model to summarize up to four old exchanges at a time. The
+summary call has no tools, uses its own checked request budget and accepts at
+most 256 output tokens and 2048 bytes. A summary is stored as assistant
+conversation data with a source range. Cog keeps instructions, pending work
+and the latest exchange verbatim. Each new fold incorporates the previous
+summary and the next complete exchanges. It saves the checkpoint before
+issuing the next user completion. The original messages remain available in
+session history. A fork can use only summaries on its own ancestry.
+
+If a protected input is too large, shorten the input or choose a larger model.
+If the summary provider fails, the socket conversation records an incomplete
+turn that can be continued or forked. A complete structured HTTP 400 or 422
+response with error code `context_length_exceeded` can trigger one rebuilt
+completion after a fold, provided no output or tool effect was accepted.
+A network disconnect never authorizes a context rebuild.
 
 ## Delegate from the standalone terminal
 
