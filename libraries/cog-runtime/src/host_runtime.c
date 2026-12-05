@@ -2633,15 +2633,18 @@ static cog_result_t host_ui_diagnostics(cog_cli_host_runtime_t *r, cli_client_re
     size_t original;
     rc = cog_cli_control_encode(m, NULL, 0, &original);
     if (rc != COG_ERROR_OVERFLOW) return rc;
-    if (original > client->send.capacity || client->send.capacity - original < 9U ||
+    enum { header_size = 54 };
+    if (original > client->send.capacity || client->send.capacity - original < header_size ||
         m->payload_len > UINT32_MAX || m->payload_len > r->projection_scratch.capacity ||
-        r->projection_scratch.capacity - m->payload_len < 9U) return COG_OK;
+        r->projection_scratch.capacity - m->payload_len < header_size) return COG_OK;
     size_t limit = m->payload_len + (client->send.capacity - original);
     if (limit > r->projection_scratch.capacity) limit = r->projection_scratch.capacity;
     cli_wire_writer_t w = {r->projection_scratch.data, 0, true};
-    cli_wire_bytes(&w, "CGU1", 4); cli_wire_put(&w, m->payload_len, 4); cli_wire_put(&w, 1, 1);
+    cli_wire_bytes(&w, "CGU2", 4); cli_wire_put(&w, m->payload_len, 4); cli_wire_put(&w, 1, 1);
+    w.used = header_size; /* lifecycle fields are filled after traversal */
     cli_wire_bytes(&w, m->payload, m->payload_len);
     cog_cli_app_t *app = r->executors[0].app;
+    cog_turn_compaction_t event = cli_compaction_event(&app->compaction);
     cog_session_node_t *node = cog_session_active(app->session);
     for (size_t i = view.display.item_count; i && node; --i) {
         uint64_t id = view.display.items[i-1U].node_id;
@@ -2657,10 +2660,19 @@ static cog_result_t host_ui_diagnostics(cog_cli_host_runtime_t *r, cli_client_re
         if (uncertain && rc == COG_ERROR_NOT_FOUND) record = "";
         else if (rc == COG_ERROR_NOT_FOUND) continue;
         else if (rc != COG_OK) return rc;
+        if (rc == COG_OK && !event.state) event = d.compaction_event;
         size_t n = strlen(record) + 1U;
         if (n > UINT16_MAX || n + 10U > limit - w.used) { w.bytes[8] = 0; break; }
         cli_wire_put(&w, id, 8); cli_wire_put(&w, n, 2); cli_wire_bytes(&w, record, n);
     }
+    cli_wire_writer_t phase = {w.bytes, 9, true};
+    cli_wire_put(&phase, (unsigned)event.state, 1);
+    cli_wire_put(&phase, (unsigned)(-(int)event.code), 4);
+    cli_wire_put(&phase, event.attempt, 8);
+    cli_wire_put(&phase, event.summary_id, 8);
+    cli_wire_put(&phase, event.first_node_id, 8);
+    cli_wire_put(&phase, event.last_node_id, 8);
+    cli_wire_put(&phase, event.message_count, 8);
     m->payload = w.bytes; m->payload_len = w.used;
     return COG_OK;
 }

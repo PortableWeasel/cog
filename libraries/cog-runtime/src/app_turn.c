@@ -214,6 +214,8 @@ static cog_result_t append_turn(cog_cli_app_t *app, cog_message_status_t status,
         for (size_t i = 0U; i < app->call_count; i++) app->call_views[i] = app->calls[i].view;
         message.tool_calls = app->call_views; message.tool_call_count = app->call_count;
     }
+    if (app->compaction.attempt > app->compaction_at_turn_start)
+        app->diagnostic.compaction_event = cli_compaction_event(&app->compaction);
     app->diagnostic.usage_known = app->usage.tokens_known;
     app->diagnostic.reported_input = app->usage.input_tokens;
     app->diagnostic.reported_output = app->usage.output_tokens;
@@ -236,7 +238,7 @@ static cog_result_t append_turn(cog_cli_app_t *app, cog_message_status_t status,
 cog_result_t cog_cli_finish_partial(cog_cli_app_t *app, cog_result_t reason)
 {
     if (!app->active) return COG_OK;
-    if (!app->diagnostic.outcome)
+    if (app->diagnostic.outcome <= COG_TURN_TOOL_CALLS)
         app->diagnostic.outcome = failure_outcome(reason, app->diagnostic.failure.category);
     app->diagnostic.code = reason;
     cog_result_t rc = append_turn(app, reason == COG_ERROR_ABORTED ? COG_MESSAGE_CANCELLED :
@@ -372,6 +374,7 @@ static cog_result_t accept_delta(cog_cli_app_t *app, cog_state_t *next)
                 c->text[c->length] = 0;
                 c->pending.text = c->text; c->pending.text_bytes = c->length;
                 rc = cog_session_summary_add(app->session, &c->pending);
+                if (rc == COG_OK) rc = cog_session_summary_view(app->session, NULL, &c->pending);
                 if (rc == COG_OK) {
                     rc = cog_cli_save(app);
                     if (rc != COG_OK) {
@@ -391,6 +394,10 @@ static cog_result_t accept_delta(cog_cli_app_t *app, cog_state_t *next)
             if (rc != COG_ERROR_ABORTED && app->frontend && app->frontend->error)
                 app->frontend->error(app, "Summary unavailable. Continue the leaf, fork earlier or select a larger model.", rc);
             reset_turn(app);
+            cog_provider_error_t summary_error = {0};
+            if (d->outcome != COG_OK && cog_provider_get_error(app->provider, &summary_error) == COG_OK &&
+                summary_error.code != COG_OK)
+                app->diagnostic.failure = failure_evidence(&summary_error);
             *next = CLI_IDLE;
             cog_result_t saved = cog_cli_finish_partial(app, rc);
             if (saved != COG_OK) return saved;
@@ -558,6 +565,7 @@ static cog_handler_result_t input(cog_core_t *core, const cog_event_t *event)
     if (r.status != COG_OK) return r;
     app->display_sequence++;
     app->continuation_required = false;
+    app->compaction_at_turn_start = app->compaction.attempt;
     app->compaction.retried = false; app->compaction.force = false; app->diagnostic_followup = false;
     app->active = true; app->accepted = false; app->effects = false;
     app->cancelling = false; app->retries = 0U; app->rounds = 0U; app->observation_retry = false;

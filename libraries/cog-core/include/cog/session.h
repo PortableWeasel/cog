@@ -260,7 +260,8 @@ typedef struct cog_node_data_view {
     const char *raw_request;
 
     /**
-     * @brief Raw provider response JSON (preserved for debugging).
+     * @brief Raw provider response JSON or a tagged, sanitized Cog turn diagnostic.
+     * Read diagnostics with cog_node_turn_diagnostic().
      */
     const char *raw_response;
 

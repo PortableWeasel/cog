@@ -99,7 +99,11 @@ static cog_result_t render_diagnostics(cog_cli_host_client_t *c,
     size_t bank = view == &c->banks[0].view ? 0U : 1U;
     cli_wire_reader_t rd = {(const unsigned char *)c->banks[bank].text + c->evidence_offset[bank],
         c->evidence_bytes[bank], 0, true};
-    if (!format(c, "],\"diagnostics_complete\":%s,\"diagnostics\":{",
+    char event[320];
+    size_t bytes;
+    cog_result_t event_rc = cog_turn_compaction_json(&c->compaction[bank], event, sizeof(event), &bytes);
+    if (event_rc != COG_OK) return event_rc;
+    if (!format(c, "],\"compaction\":%s,\"diagnostics_complete\":%s,\"diagnostics\":{", event,
                 c->evidence_complete[bank] ? "true" : "false")) return COG_ERROR_LIMIT;
     bool first = true;
     size_t index = view->display.item_count;
@@ -422,6 +426,7 @@ static cog_result_t install(cog_cli_host_client_t *c, const void *bytes, size_t 
         return COG_ERROR_PROTOCOL;
     size_t bank = 1U - c->current;
     bool fits = nt <= c->fixed.projection_bytes && c->frame_evidence_bytes <= c->fixed.projection_bytes - nt;
+    c->compaction[bank] = c->frame_compaction;
     c->evidence_offset[bank] = nt;
     c->evidence_bytes[bank] = fits ? c->frame_evidence_bytes : 0;
     c->evidence_complete[bank] = fits && c->frame_evidence_complete;
@@ -458,10 +463,25 @@ static cog_result_t receive_frame(cog_cli_host_client_t *c, size_t length)
         m.reply_to != c->hello.wire || m.lane != COG_CLI_LANE_COMMAND)) return COG_ERROR_PROTOCOL;
     if (m.kind == COG_CLI_CONTROL_COMMAND_RESULT) return result(c, &m);
     c->frame_evidence = NULL; c->frame_evidence_bytes = 0; c->frame_evidence_complete = false;
-    if (m.lane == COG_CLI_LANE_REPLAY && m.payload_len >= 9 && !memcmp(m.payload, "CGU1", 4)) {
+    c->frame_compaction = (cog_turn_compaction_t){0};
+    bool lifecycle = m.payload_len >= 4 && !memcmp(m.payload, "CGU2", 4);
+    if (m.lane == COG_CLI_LANE_REPLAY && m.payload_len >= 9 && (lifecycle || !memcmp(m.payload, "CGU1", 4))) {
         cli_wire_reader_t rd = {m.payload, m.payload_len, 4, true};
         size_t primary = (size_t)cli_wire_get(&rd, 4);
         uint64_t complete = cli_wire_get(&rd, 1);
+        if (lifecycle) {
+            cog_turn_compaction_t *event = &c->frame_compaction;
+            uint64_t state = cli_wire_get(&rd, 1), code = cli_wire_get(&rd, 4);
+            if (state > COG_COMPACTION_FAILED || code > (unsigned)(-COG_ERROR_INDETERMINATE))
+                return COG_ERROR_PROTOCOL;
+            event->state = (cog_turn_compaction_state_t)state;
+            event->code = (cog_result_t)(-(int)code);
+            event->attempt = cli_wire_get(&rd, 8);
+            event->summary_id = cli_wire_get(&rd, 8);
+            event->first_node_id = cli_wire_get(&rd, 8);
+            event->last_node_id = cli_wire_get(&rd, 8);
+            event->message_count = cli_wire_get(&rd, 8);
+        }
         if (!rd.valid || primary > rd.length - rd.used || complete > 1) return COG_ERROR_PROTOCOL;
         m.payload = rd.bytes + rd.used; m.payload_len = primary;
         c->frame_evidence = rd.bytes + rd.used + primary;

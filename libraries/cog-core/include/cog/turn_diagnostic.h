@@ -21,6 +21,14 @@ typedef struct cog_turn_failure {
     uint32_t http_status, retry_after_ms; /**< Zero when unavailable. */
     bool known, retryable, replay_safe, output_accepted;
 } cog_turn_failure_t;
+typedef enum cog_turn_compaction_state {
+    COG_COMPACTION_NONE, COG_COMPACTION_RUNNING, COG_COMPACTION_COMPLETED, COG_COMPACTION_FAILED
+} cog_turn_compaction_state_t;
+typedef struct cog_turn_compaction {
+    cog_turn_compaction_state_t state;
+    cog_result_t code;
+    uint64_t attempt, summary_id, first_node_id, last_node_id, message_count;
+} cog_turn_compaction_t;
 typedef struct cog_turn_diagnostic {
     cog_turn_outcome_t outcome;
     cog_result_t code;
@@ -30,7 +38,12 @@ typedef struct cog_turn_diagnostic {
     uint64_t input_tokens, body_bytes, reported_input, reported_output;
     uint32_t context_window, requested_output, allowed_output;
     uint64_t summary_id, first_node_id, last_node_id, message_count;
+    cog_turn_compaction_t compaction_event;
 } cog_turn_diagnostic_t;
+/** @brief Render the compaction lifecycle using the same field types as diagnostics.
+ * NONE renders null. required includes the terminating NUL. */
+cog_result_t cog_turn_compaction_json(const cog_turn_compaction_t *event, char *out, size_t capacity,
+    size_t *required);
 /** @brief Append one canonical assistant message and its sanitized evidence atomically.
  * The evidence is excluded from provider replay. The session owns the copy.
  * Existing store versions carry this tagged record in the optional node response

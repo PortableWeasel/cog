@@ -3,6 +3,7 @@
 #define COG_RUNTIME_COMPACTION_H
 #include <cog/session_summary.h>
 #include <cog/provider.h>
+#include <cog/turn_diagnostic.h>
 #include "cli_capacity.h"
 typedef enum cli_summary_state { CLI_SUMMARY_NONE, CLI_SUMMARY_RUNNING, CLI_SUMMARY_COMPLETED, CLI_SUMMARY_FAILED } cli_summary_state_t;
 typedef struct cli_compaction {
@@ -17,6 +18,11 @@ typedef struct cli_compaction {
     uint64_t sequence;
     bool active, retried, force, reset;
 } cli_compaction_t;
+static inline cog_turn_compaction_t cli_compaction_event(const cli_compaction_t *c)
+{
+    return (cog_turn_compaction_t){(cog_turn_compaction_state_t)c->state, c->error, c->attempt,
+        c->pending.summary_id, c->pending.first_node_id, c->pending.last_node_id, c->pending.message_count};
+}
 struct cog_cli_app;
 bool cli_chat_compactable(const struct cog_cli_app *app);
 void cli_summary_reserve(cog_session_config_t *config);

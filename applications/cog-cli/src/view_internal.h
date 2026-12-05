@@ -3,6 +3,7 @@
 #define COG_CLI_CLIENT_VIEW_INTERNAL_H
 #include "../../../libraries/cog-runtime/src/view_internal.h"
 #include "host_client.h"
+#include <cog/turn_diagnostic.h>
 /** Connection discovery is independent of any retained effect-bearing command.
  * EOF/signal never becomes SHUTDOWN or ALLOW. DONE owns no effects to drain. */
 typedef enum cli_client_phase {
@@ -60,6 +61,7 @@ struct cog_cli_host_client {
     char *render;
     size_t render_capacity, render_length;
     const unsigned char *frame_evidence;
+    cog_turn_compaction_t frame_compaction, compaction[2];
     size_t frame_evidence_bytes;
     bool frame_evidence_complete;
     size_t evidence_offset[2], evidence_bytes[2];

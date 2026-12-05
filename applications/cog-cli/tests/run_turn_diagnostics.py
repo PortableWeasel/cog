@@ -22,10 +22,13 @@ class Provider(BaseHTTPRequestHandler):
         request = json.loads(body)
         prompt = request["messages"][-1]["content"]
         posts.append(prompt)
-        if prompt == "forbidden":
+        summary = prompt == "Write the updated conversation summary now."
+        if summary:
+            time.sleep(0.25)
+        if prompt == "forbidden" or (summary and "compaction failure" in posts):
             self.send_response(403)
             reply = b'{"error":{"message":"secret-fixture-error"}}'
-        elif prompt == "context":
+        elif prompt == "context" or (prompt.startswith("compaction ") and posts.count(prompt) == 1):
             self.send_response(400)
             reply = b'{"error":{"code":"context_length_exceeded","message":"secret-fixture-error"}}'
         elif prompt == "retry" and posts.count(prompt) == 1:
@@ -149,3 +152,40 @@ with tempfile.TemporaryDirectory(prefix="turn-diag-") as tmp, ExitStack() as cle
     timeout = view_with(out4,ctl4,"timeout")
     elapsed = next(v for v in timeout["diagnostics"].values() if v["outcome"] == "timeout")
     assert elapsed["code"] == -12 and host4.poll() is None and posts.count("timeout") == 1
+
+    # A definitive refusal after a closed exchange permits exactly one fold.
+    # A watcher can see work in progress before any new assistant is committed.
+    for state in ("completed", "failed"):
+        name = "fold-" + state
+        path = root/name
+        h,_ = start(name+"-host","--headless","--socket",path,"--session",name,"--profile","test")
+        wait_for(path.exists,[h])
+        c,log = start(name+"-client","--attach","--socket",path,"--attach-json")
+        wait_for(lambda:bool(replacements(log)),[c])
+        send(c,{"type":"submit","text":"seed"})
+        view_with(log,c,"completed")
+        prompt = "compaction success" if state == "completed" else "compaction failure"
+        send(c,{"type":"submit","text":prompt})
+        def phase(v):
+            return (v.get("compaction") or {}).get("state")
+        wait_for(lambda:any(phase(v) == "running" for v in replacements(log)),[h,c])
+        def final_event(v):
+            return next((d for d in v["diagnostics"].values()
+                         if (d.get("compaction_event") or {}).get("state") == state),None)
+        view = wait_for(lambda:next((v for v in replacements(log) if final_event(v)),None),[h,c])
+        event = view["compaction"]
+        diagnostic = final_event(view)
+        assert event == diagnostic["compaction_event"] and event["message_count"] == 2, view
+        assert event["first_node_id"] == "1" and event["last_node_id"] == "2"
+        if state == "completed":
+            assert event["summary_id"] == diagnostic["compaction"]["summary_id"]
+            assert diagnostic["last_retry"]["http_status"] == 400 and posts.count(prompt) == 2
+        else:
+            assert event["code"] < 0 and diagnostic["http_status"] == 403 and posts.count(prompt) == 1
+        h.terminate()
+        h.wait(timeout=8)
+        h2,_ = start(name+"-resume","--headless","--socket",path,"--resume",name,"--profile","test")
+        wait_for(path.exists,[h2])
+        watch,log2 = start(name+"-watch","--attach","--socket",path,"--attach-json")
+        recovered = wait_for(lambda:next((v for v in replacements(log2) if final_event(v)),None),[h2,watch])
+        assert recovered["compaction"] == event and final_event(recovered) == diagnostic

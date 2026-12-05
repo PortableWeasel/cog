@@ -672,3 +672,11 @@ prefix), 16 MiB/256 files per session and 64 MiB/1,024 files per store. Even
 past the individual cap, workspace previews show the actual final bytes.
 Full stores keep existing results and identify newly unavailable output in the
 transcript. Removing an artifact makes subsequent reads return not-found.
+
+Attach replacements also carry `compaction` for the most recent observed fold.
+It is null before a fold is observed. Its `state` is `running`, `completed` or
+`failed`. The object includes the numeric Cog result, attempt, summary ID,
+first and last covered node IDs and cumulative message count. IDs and attempt
+are decimal strings. Unavailable IDs are null. The assistant's durable
+`diagnostics[node].compaction_event` records a fold for that turn, while
+`diagnostics[node].compaction` identifies the summary used in its model request.

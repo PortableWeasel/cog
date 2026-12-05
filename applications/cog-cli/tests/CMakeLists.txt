@@ -662,6 +662,6 @@ if(TARGET test_job_recovery)
     set_tests_properties(cli-installed-job-recovery PROPERTIES TIMEOUT 30 LABELS "scenario;installed")
 endif()
 
-add_test(NAME cli-turn-diagnostics COMMAND ${Python3_EXECUTABLE}
+add_test(NAME cli-turn-diagnostics COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/run_turn_diagnostics.py $<TARGET_FILE:cog-cli> ${PROJECT_BINARY_DIR})
 set_tests_properties(cli-turn-diagnostics PROPERTIES TIMEOUT 60 LABELS "scenario;integration")

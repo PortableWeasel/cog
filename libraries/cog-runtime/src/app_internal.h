@@ -113,6 +113,7 @@ struct cog_cli_app {
     uint32_t retries, rounds;
     cog_turn_diagnostic_t diagnostic;
     bool request_can_fold, diagnostic_followup;
+    uint64_t compaction_at_turn_start;
     char *text, *opaque_storage, *delta_storage, *result_storage, *tools_json;
     size_t text_len, opaque_used, opaque_count, call_count, tool_index;
     size_t stream_flushed;
