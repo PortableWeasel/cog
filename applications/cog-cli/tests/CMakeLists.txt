@@ -670,6 +670,7 @@ add_test(NAME cli-turn-diagnostics COMMAND ${Python3_EXECUTABLE} -B
 set_tests_properties(cli-turn-diagnostics PROPERTIES TIMEOUT 60 LABELS "scenario;integration")
 
 add_executable(seed_history_page seed_history_page.c)
+cog_enable_test_assertions(seed_history_page)
 target_link_libraries(seed_history_page PRIVATE cog::core)
 add_test(NAME cli-archived-fork COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/run_history_pages.py $<TARGET_FILE:cog-cli>
