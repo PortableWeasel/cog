@@ -358,7 +358,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="r11-") as temporary, context
     assert not (root / "launches").exists()
     release_ack.set()
     controller.command("/allow " + nonce)
-    accepted = controller.view(lambda row: any(item[3] == "Launch accepted" for item in row["items"]))
+    accepted = controller.view(lambda row: any(item[0] != "0" and item[3] == "Launch accepted" for item in row["items"]))
     receipt = next(json.loads(item[3]) for item in accepted["items"] if item[3].startswith('{"job_id"'))
     token = receipt["job_id"]
     assert receipt["state"] == "accepted"
@@ -525,7 +525,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="r11-") as temporary, context
     attach = ["--attach", "--socket", pressured_relay.path, "--job-control"]
     controller = Client(cli, root, env, "pressure-client", attach, cleanup)
     controller.command("Start one background fixture")
-    accepted = controller.view(lambda row: any(item[3] == "Launch accepted" for item in row["items"]))
+    accepted = controller.view(lambda row: any(item[0] != "0" and item[3] == "Launch accepted" for item in row["items"]))
     token = next(json.loads(item[3])["job_id"] for item in accepted["items"] if item[3].startswith('{"job_id"'))
     until(lambda: (workspace / "launches").exists(), controller.debug)
     cutoff = len(pressured_relay.packets)
@@ -577,7 +577,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="r11-") as temporary, context
     # A second live job is cancelled and checkpointed by server shutdown.
     controller = Client(cli, root, env, "pressure-later", attach, cleanup)
     controller.command("Start one background fixture")
-    accepted = controller.view(lambda row: sum(item[3] == "Launch accepted" for item in row["items"]) == 2)
+    accepted = controller.view(lambda row: sum(item[0] != "0" and item[3] == "Launch accepted" for item in row["items"]) == 2)
     token = next(json.loads(item[3])["job_id"] for item in reversed(accepted["items"])
                  if item[3].startswith('{"job_id"'))
     until(lambda: (workspace / "launches").read_text() == "onceonce", controller.debug)
