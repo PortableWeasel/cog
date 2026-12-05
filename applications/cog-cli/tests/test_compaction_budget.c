@@ -1,4 +1,5 @@
 /** @file test_compaction_budget.c @brief Exact synthetic token counter through a real HTTP transport. */
+#include <cog_cli/cli.h>
 #include "../../../libraries/cog-runtime/src/app_internal.h"
 #include <cog/chat_completions.h>
 #include <curl/curl.h>
