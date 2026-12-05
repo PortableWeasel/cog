@@ -815,7 +815,9 @@ static cog_result_t host_ui_hello(cog_cli_host_runtime_t *r, const cog_event_ipc
     uint64_t version = cli_wire_get(&reader, 1U), role = cli_wire_get(&reader, 1U);
     uint64_t generation = cli_wire_get(&reader, 8U), sequence = cli_wire_get(&reader, 8U);
     const bool job_control = version == COG_CLI_UI_HELLO_JOBS;
-    if ((!job_control && version != COG_CLI_UI_HELLO_LEGACY) || (role != 1U && role != 2U))
+    const bool strict_controller = version == COG_CLI_UI_HELLO_CONTROLLER;
+    if ((!job_control && !strict_controller && version != COG_CLI_UI_HELLO_LEGACY) ||
+        (role != 1U && role != 2U) || (strict_controller && role != 1U))
         return COG_ERROR_PROTOCOL;
     if (job_control && (role != 1U || r->bounds.job_reply_bytes == 0U))
         return host_ui_refusal(r, event->peer, message,
@@ -840,6 +842,10 @@ static cog_result_t host_ui_hello(cog_cli_host_runtime_t *r, const cog_event_ipc
             (!initial && c->logical_lease == message->sender_incarnation)) client = c;
     }
     if (client != NULL) {
+        if (strict_controller != client->strict_controller ||
+            (strict_controller && (!host_same_controller(client, event) || !client->controller ||
+             (!client->connected && r->now_ms >= client->controller_until_ms))))
+            return host_ui_refusal(r, event->peer, message, COG_ERROR_DENIED, 2U);
         if (client->job_control != job_control || (job_control && !host_same_controller(client, event)))
             return job_control ? host_ui_refusal(r, event->peer, message, COG_ERROR_DENIED, 2U) : COG_ERROR_DENIED;
         if (job_control && (!client->controller ||
@@ -871,7 +877,7 @@ static cog_result_t host_ui_hello(cog_cli_host_runtime_t *r, const cog_event_ipc
             message->wire_id <= h->request_wire) return COG_ERROR_INVALID_STATE;
     } else {
         if (!initial) return job_control ? host_ui_retired(r, event->peer, message) : COG_ERROR_NOT_FOUND;
-        if (job_control && controller) return host_ui_refusal(r, event->peer, message, COG_ERROR_DENIED, 2U);
+        if ((job_control || strict_controller) && controller) return host_ui_refusal(r, event->peer, message, COG_ERROR_DENIED, 2U);
         if (vacant == NULL) vacant = retired;
         if (vacant == NULL || r->next_client_lease == 0U ||
             r->next_client_lease == UINT64_MAX) return COG_ERROR_LIMIT;
@@ -907,6 +913,7 @@ static cog_result_t host_ui_hello(cog_cli_host_runtime_t *r, const cog_event_ipc
         client->used = true; client->logical_lease = r->next_client_lease++;
         client->controller = role == 1U && !controller;
         client->job_control = job_control;
+        client->strict_controller = strict_controller;
         client->job_lease_retired = false;
         client->acknowledged_job_detail = (cli_job_proposal_t){0};
         h->initial_nonce = message->sender_incarnation;

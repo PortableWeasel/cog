@@ -34,6 +34,15 @@ def replacements(path):
     return records
 
 
+def receipt(path, serial):
+    for line in path.read_text().splitlines(keepends=True):
+        if line.endswith("\n"):
+            record = json.loads(line)
+            if record.get("type") == "command-result" and record["input"] == str(serial):
+                return record
+    return None
+
+
 def completed(path, prompt):
     for view in reversed(replacements(path)):
         items = view["items"]
@@ -45,6 +54,8 @@ def completed(path, prompt):
 def main():
     executable = Path(sys.argv[1]).resolve()
     build = Path(sys.argv[2]).resolve()
+    structured = sys.argv[3:] == ["json"]
+    mode = ["--attach-json"] if structured else []
     scratch = build / "tmp"
     scratch.mkdir(exist_ok=True)
     env = dict(os.environ, TMPDIR=str(scratch))
@@ -70,22 +81,53 @@ def main():
                 "--config", str(config), "--children", "1", "--prompt", "initial"])
             wait_for(socket.exists, [host])
             assert (root / "store").is_dir() and not (root / "unused").exists()
-            watch, watch_output = start("watch", ["--watch"])
+            watch, watch_output = start("watch", ["--watch", *mode])
             initial = wait_for(lambda: completed(watch_output, "initial"), [host, watch])
-            controller, controller_output = start("controller", ["--attach", str(socket)])
+            controller, controller_output = start("controller", ["--attach", str(socket), *mode])
             wait_for(lambda: completed(controller_output, "initial"), [host, controller])
-            controller.stdin.write(b"explicit second turn\n")
+            prompt = "explicit second turn"
+            if structured:
+                # A second typed controller cannot silently become a watcher.
+                busy = subprocess.run([str(executable), "--attach", str(socket), "--attach-json"],
+                                      stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=5)
+                assert busy.returncode != 0 and b"denied" in busy.stderr, busy
+                assert b"replacement" not in busy.stdout
+                bad_records = [
+                    b"/shutdown", b"{}", b'{"type":"shutdown"}',
+                    b'{"type":"cancel","text":"extra"}',
+                    b'{"type":"submit","text":"bad\\u0000byte"}',
+                    b'{"type":"submit","text":"a","text":"b"}',
+                    b'{"type":"continue","text":"test","node":"18446744073709551616"}',
+                ]
+                for serial, data in enumerate(bad_records, 1):
+                    controller.stdin.write(data + b"\n")
+                    controller.stdin.flush()
+                    result = wait_for(lambda: receipt(controller_output, serial), [host, controller])
+                    assert result["result"] == -1, result
+                watch.stdin.write(b'{"type":"cancel"}\n')
+                watch.stdin.flush()
+                assert wait_for(lambda: receipt(watch_output, 1), [host, watch])["result"] == -16
+                prompt = '/shutdown\nsecond line with "quotes", Ω and a literal backslash \\'
+                data = json.dumps({"type": "submit", "text": prompt}).encode()
+            else:
+                data = prompt.encode()
+            controller.stdin.write(data + b"\n")
             controller.stdin.flush()
-            second = wait_for(lambda: completed(watch_output, "explicit second turn"), [host, watch, controller])
-            wait_for(lambda: completed(controller_output, "explicit second turn"), [host, controller])
+            second = wait_for(lambda: completed(watch_output, prompt), [host, watch, controller])
+            wait_for(lambda: completed(controller_output, prompt), [host, controller])
             assert initial["session"] == second["session"] and initial["generation"] == second["generation"]
             assert int(second["sequence"]) > int(initial["sequence"])
             assert len(second["items"]) == 4
-            controller.stdin.write(b"/quit\n")
-            controller.stdin.flush()
+            if structured:
+                result = wait_for(lambda: receipt(controller_output, len(bad_records) + 1), [host, controller])
+                assert result["result"] == 0
+                controller.stdin.close()
+            else:
+                controller.stdin.write(b"/quit\n")
+                controller.stdin.flush()
             assert controller.wait(timeout=6) == 0
             watch.send_signal(signal.SIGTERM)
-            assert watch.wait(timeout=6) == 0
+            assert watch.wait(timeout=6) == (1 if structured else 0)
             host.send_signal(signal.SIGTERM)
             assert host.wait(timeout=6) == 0
             assert host_output.read_bytes() == b"", "headless host wrote conversation directly"

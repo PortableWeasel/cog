@@ -11,7 +11,7 @@ enum host_flag {
     H_HEADLESS, H_ATTACH, H_WATCH, H_WORKER, H_WORKERS, H_WORKER_SOCKET,
     H_CHILDREN, H_REQUESTS, H_TOOLS, H_POLICY, H_RECONNECT, H_PROJECTION,
     H_CONTROL_SOCKET, H_INCARNATION, H_NUMBER, H_PARENT, H_SLOTS, H_FRAME, H_INSTRUCTIONS,
-    H_PROFILE, H_AGENT, H_ADOPT_LEGACY, H_JOB_CONTROL, H_PROJECT, H_FOLDER, H_GLOBAL, H_COUNT
+    H_PROFILE, H_AGENT, H_ADOPT_LEGACY, H_JOB_CONTROL, H_PROJECT, H_FOLDER, H_GLOBAL, H_ATTACH_JSON, H_COUNT
 };
 typedef struct host_flag_spec { const char *name; bool value; } host_flag_spec_t;
 static const host_flag_spec_t host_flags[H_COUNT] = {
@@ -22,7 +22,7 @@ static const host_flag_spec_t host_flags[H_COUNT] = {
     {"--worker-incarnation", true}, {"--worker-number", true}, {"--parent-pid", true},
     {"--executor-slots", true}, {"--frame-bytes", true}, {"--instruction-bytes", true},
     {"--profile", true}, {"--agent", true}, {"--adopt-legacy", false}, {"--job-control", false},
-    {"--project", true}, {"--folder", true}, {"--global-project", false}
+    {"--project", true}, {"--folder", true}, {"--global-project", false}, {"--attach-json", false}
 };
 static bool flag_match(const char *arg, const char *flag)
 {
@@ -102,6 +102,7 @@ static cog_result_t set_host(cog_cli_host_options_t *o, enum host_flag flag,
     case H_AGENT: o->agent = value; return COG_OK;
     case H_ADOPT_LEGACY: o->adopt_legacy = true; return COG_OK;
     case H_JOB_CONTROL: o->client.job_control = true; return COG_OK;
+    case H_ATTACH_JSON: o->client.json_input = true; return COG_OK;
     case H_WORKER_SOCKET: o->runtime.worker_socket = value; return COG_OK;
     case H_CONTROL_SOCKET: o->worker.socket_path = value; return COG_OK;
     case H_TOOLS:
@@ -165,7 +166,7 @@ static cog_result_t host_finish(cog_cli_host_options_t *o, uint32_t seen,
         permitted |= bit(H_HEADLESS) | bit(H_PROFILE) | bit(H_AGENT) | bit(H_PROJECT) | bit(H_FOLDER) | bit(H_GLOBAL);
         if ((seen & ~permitted) != 0U) return host_bad(exit_code);
     } else if (o->role == COG_CLI_HOST_ATTACH || o->role == COG_CLI_HOST_WATCH) {
-        permitted = bit(H_ATTACH) | bit(H_WATCH) | bit(H_RECONNECT) | bit(H_PROJECTION);
+        permitted = bit(H_ATTACH) | bit(H_WATCH) | bit(H_RECONNECT) | bit(H_PROJECTION) | bit(H_ATTACH_JSON);
         if (o->role == COG_CLI_HOST_ATTACH) permitted |= bit(H_JOB_CONTROL);
         if ((seen & ~permitted) != 0U) return host_bad(exit_code);
         if (!o->client.socket_path && o->role == COG_CLI_HOST_ATTACH && sockets == 1U && count >= 2 &&
@@ -179,13 +180,13 @@ static cog_result_t host_finish(cog_cli_host_options_t *o, uint32_t seen,
         if (count > 1) {
             if (count != 2 || (strcmp(filtered[1], "--help") != 0 && strcmp(filtered[1], "-h") != 0))
                 return host_bad(exit_code);
-            if (fputs("Usage: cog-cli --attach [PATH | --socket PATH] [--job-control] | --watch [PATH] [--reconnect-ms N] [--projection-bytes N]\n", stdout) == EOF ||
+            if (fputs("Usage: cog-cli --attach [PATH | --socket PATH] [--job-control] | --watch [PATH] [--reconnect-ms N] [--projection-bytes N] [--attach-json]\n", stdout) == EOF ||
                 fflush(stdout) != 0) return COG_ERROR_IO;
             return COG_ERROR_ABORTED;
         }
         if (!o->client.socket_path || !*o->client.socket_path) return host_bad(exit_code);
         o->client.watch = o->role == COG_CLI_HOST_WATCH;
-        o->client.terminal = isatty(STDOUT_FILENO) == 1;
+        o->client.terminal = !o->client.json_input && isatty(STDOUT_FILENO) == 1;
         return COG_OK;
     } else if (o->role == COG_CLI_HOST_WORKER) {
         permitted = bit(H_WORKER);

@@ -210,6 +210,7 @@ void cog_cli_print_usage(FILE *stream)
           "      --agent NAME        Use a committed agent and its preferred profile\n"
           "      --headless [--socket PATH]    Serve a durable session (default WORKSPACE/.cog.sock)\n"
           "      --attach [PATH] | --watch [PATH]    Control or observe (default .cog.sock in current directory)\n"
+          "      --attach-json       Structured NDJSON input and output for attach/watch\n"
           "      --workers N [--worker-socket PATH]    Start native child workers\n"
           "      --children N --child-requests N     Limit children and request credit\n"
           "      --child-tools SET   none|all or comma-separated read,search,edit,command\n"

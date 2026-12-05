@@ -21,14 +21,16 @@ target_include_directories(cog-cli-config PUBLIC
  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(cog-cli-config PUBLIC cog::runtime)
 target_enable_warnings(cog-cli-config)
-add_library(cog-cli-lib src/project_command.c src/settings_command.c src/terminal.c src/terminal_runtime.c src/host_client.c src/host_options.c)
+cog_vendor_yyjson(cog-cli-yyjson cli)
+add_library(cog-cli-lib $<TARGET_OBJECTS:cog-cli-yyjson> src/project_command.c src/settings_command.c src/terminal.c src/terminal_runtime.c src/host_client.c src/host_options.c)
 add_library(cog::cli ALIAS cog-cli-lib)
 set_target_properties(cog-cli-lib PROPERTIES EXPORT_NAME cli)
 target_compile_features(cog-cli-lib PUBLIC c_std_11)
 target_include_directories(cog-cli-lib PUBLIC
  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
- PRIVATE ${PROJECT_SOURCE_DIR}/libraries/cog-ipc/src ${PROJECT_SOURCE_DIR}/libraries/cog-ipc/private)
+ PRIVATE ${PROJECT_SOURCE_DIR}/vendor/yyjson ${PROJECT_SOURCE_DIR}/vendor/yyjson/upstream/src
+         ${PROJECT_SOURCE_DIR}/libraries/cog-ipc/src ${PROJECT_SOURCE_DIR}/libraries/cog-ipc/private)
 target_link_libraries(cog-cli-lib PUBLIC cog::runtime cog::core cog::provider cog::obs cog::toolkit cog::net cog::config cog::orchestrator cog-cli-config)
 target_enable_warnings(cog-cli-lib)
 

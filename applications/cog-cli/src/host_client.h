@@ -23,6 +23,9 @@ typedef struct cog_cli_host_client_config {
      * accepted for a watcher. No automatic downgrade or command replay
      * after failed capability negotiation. */
     bool job_control;
+    /** Structured NDJSON input. One typed submit, continue or cancel per line.
+     * Submit/continue text is literal UTF-8; never interpret terminal commands. */
+    bool json_input;
 } cog_cli_host_client_config_t;
 /** @brief Reserve client decode/render/pending command arenas, connect no wait.
  * @param[out] out NULL on failure; @param[in] config Copied except borrows.

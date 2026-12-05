@@ -26,3 +26,9 @@ compiles the public record and function types using the installed `cog::runtime`
 include path. These are declaration checks. Runtime traces require the SDK
 implementations and GUI adoption; live observations belong on pilot ticket
 `08ffe0e` with the exact package and GUI revisions.
+
+For structured browser input, `cli-headless-json` drives the installed-role
+attach client with NDJSON. The client decodes literal multiline text, then
+uses the normal session-scoped submit lane. Its acknowledged view and the
+observer's committed replacement must contain exactly one user message with
+those bytes. Unknown commands and extra fields fail before session dispatch.

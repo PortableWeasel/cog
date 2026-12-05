@@ -217,6 +217,10 @@ owner. All peer references are fabric-scoped. Kernel PID/UID, immutable owned
 spawn identity and matching bootstrap must agree before a worker becomes READY.
 Same-UID UI clients are inside the local trust boundary.
 
+The machine attach interface requests an explicit controller grant (HELLO v3).
+A busy or expired lease yields a denial before the client can submit. The
+browser may open a separate watcher to keep observing the selected session.
+
 One bounded logical controller lease authorizes mutations; watchers are
 read-only. Exact command identities and retained original bytes distinguish
 transport acceptance, semantic completion and receipt consumption. Duplicate

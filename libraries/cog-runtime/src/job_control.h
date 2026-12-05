@@ -35,6 +35,8 @@ typedef enum cog_cli_job_opcode {
 #define COG_CLI_JOB_ESCAPE_BYTES 6U
 #define COG_CLI_UI_HELLO_LEGACY 1U
 #define COG_CLI_UI_HELLO_JOBS 2U
+/** Ordinary commands with explicit controller admission. Refuse a busy lease. */
+#define COG_CLI_UI_HELLO_CONTROLLER 3U
 
 /** A correlated 21-byte result with this state, DENIED, and zero lease and
  * agent fields retires a v2 lease without a receipt ACK. The reply names the

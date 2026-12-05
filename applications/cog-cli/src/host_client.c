@@ -3,6 +3,8 @@
 #include "view_internal.h"
 #include "codec_internal.h"
 #include "core_ipc.h"
+#include "cli_prefix.h"
+#include "yyjson.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -173,7 +175,10 @@ static cog_result_t hello(cog_cli_host_client_t *c)
     if (pending(&c->hello)) { c->hello.sent = false; c->hello.ack_sent = false; return COG_OK; }
     unsigned char body[18];
     cli_wire_writer_t w = {body, 0U, true};
-    cli_wire_put(&w, c->fixed.job_control ? COG_CLI_UI_HELLO_JOBS : COG_CLI_UI_HELLO_LEGACY, 1U);
+    unsigned int version = COG_CLI_UI_HELLO_LEGACY;
+    if (c->fixed.job_control) version = COG_CLI_UI_HELLO_JOBS;
+    else if (c->fixed.json_input && !c->fixed.watch) version = COG_CLI_UI_HELLO_CONTROLLER;
+    cli_wire_put(&w, version, 1U);
     cli_wire_put(&w, c->fixed.watch ? 2U : 1U, 1U);
     cli_wire_put(&w, c->replay_generation, 8U); cli_wire_put(&w, c->rendered_sequence, 8U);
     return request(c, &c->hello, COG_CLI_CONTROL_UI_HELLO, COG_CLI_LANE_COMMAND, body, sizeof(body));
@@ -518,6 +523,48 @@ static cog_result_t parse(cog_cli_host_client_t *c, cog_cli_command_t *cmd, bool
     } else return COG_ERROR_INVALID_ARG;
     return COG_OK;
 }
+/* Keep the raw line intact until admission. Backpressure can retry it. */
+static cog_result_t json_command(cog_cli_host_client_t *c, cog_cli_command_t *cmd,
+    uint64_t input_serial)
+{
+    yyjson_alc alc;
+    size_t pool_size = yyjson_read_max_memory_usage(CLI_CLIENT_LINE_BYTES, 0);
+    if (!yyjson_alc_pool_init(&alc, c->json_pool, pool_size)) return COG_ERROR_NOMEM;
+    yyjson_doc *doc = yyjson_read_opts(c->line, c->line_length, 0, &alc, NULL);
+    if (doc == NULL) return COG_ERROR_INVALID_ARG;
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    yyjson_val *type = yyjson_obj_get(root, "type");
+    size_t fields = yyjson_obj_size(root);
+    cog_result_t rc = COG_ERROR_INVALID_ARG;
+    if (yyjson_equals_str(type, "cancel") && fields == 1U) {
+        cmd->kind = COG_CLI_COMMAND_CANCEL;
+    } else {
+        yyjson_val *text = yyjson_obj_get(root, "text");
+        cmd->text = yyjson_get_str(text);
+        cmd->text_len = yyjson_get_len(text);
+        if (cmd->text == NULL || cmd->text_len == 0U ||
+            memchr(cmd->text, 0, cmd->text_len) != NULL) goto done;
+        if (yyjson_equals_str(type, "submit") && fields == 2U) {
+            cmd->kind = COG_CLI_COMMAND_SUBMIT;
+        } else if (yyjson_equals_str(type, "continue") && fields == 3U) {
+            yyjson_val *node = yyjson_obj_get(root, "node");
+            const char *id = yyjson_get_str(node);
+            size_t length = yyjson_get_len(node);
+            char decimal[21];
+            if (id == NULL || length == 0U || length >= sizeof(decimal)) goto done;
+            memcpy(decimal, id, length);
+            decimal[length] = 0;
+            char *end = decimal;
+            if (!number(&end, &cmd->node_id) || end != decimal + length) goto done;
+            cmd->kind = COG_CLI_COMMAND_CONTINUE;
+        } else goto done;
+    }
+    rc = c->fixed.watch ? COG_ERROR_DENIED : command(c, cmd, input_serial);
+done:
+    yyjson_doc_free(doc);
+    return rc;
+}
+
 static cog_result_t line(cog_cli_host_client_t *c)
 {
     c->line[c->line_length] = '\0';
@@ -528,8 +575,9 @@ static cog_result_t line(cog_cli_host_client_t *c)
     cmd.observed_generation = c->line_generation; cmd.observed_sequence = c->line_sequence;
     bool local = false;
     cog_cli_job_request_t job = {.observed_generation = c->line_generation, .observed_sequence = c->line_sequence};
-    cog_result_t rc = parse_job(c, &job);
-    if (rc == COG_OK) rc = job_command(c, &job, input_serial);
+    cog_result_t rc;
+    if (c->fixed.json_input) rc = json_command(c, &cmd, input_serial);
+    else if ((rc = parse_job(c, &job)) == COG_OK) rc = job_command(c, &job, input_serial);
     else if (rc == COG_ERROR_NOT_FOUND) {
         rc = parse(c, &cmd, &local);
         if (rc == COG_OK && !local) {
@@ -735,7 +783,7 @@ cog_result_t cog_cli_host_client_close(cog_cli_host_client_t **client, cog_resul
         free(c->requests[i].final_body);
     }
     free(c->receive); free(c->envelope_storage); free(c->replay_storage);
-    free(c->command_body); free(c->render); free(c);
+    free(c->json_pool); free(c->command_body); free(c->render); free(c);
     return primary;
 }
 
@@ -772,6 +820,10 @@ cog_result_t cog_cli_host_client_new(cog_cli_host_client_t **out,
     c->render = malloc(c->render_capacity);
     c->hello.frame = c->hello_frame; c->hello.frame_capacity = sizeof(c->hello_frame);
     cog_result_t rc = COG_ERROR_NOMEM;
+    if (config->json_input) {
+        c->json_pool = malloc(yyjson_read_max_memory_usage(CLI_CLIENT_LINE_BYTES, 0));
+        if (c->json_pool == NULL) goto fail;
+    }
     if (c->receive == NULL || c->envelope_storage == NULL || c->replay_storage == NULL ||
         c->command_body == NULL || c->render == NULL) goto fail;
     for (size_t i = 0U; i < 2U; ++i) {

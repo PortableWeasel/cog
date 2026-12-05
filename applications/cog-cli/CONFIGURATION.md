@@ -502,3 +502,34 @@ To use an ID, run `cog config set providers.lab.models.coder.id SERVICE_ID`,
 select the alias with `cog config set profiles.dev.model coder` for a profile
 using lab, then run `cog config commit`. Discovery leaves drafts and committed
 aliases intact. Ordinary `config list` works offline.
+
+### Browser and subprocess attach
+
+Invoke `cog --attach SOCKET --attach-json` with pipes. Each nonempty stdin
+line is one UTF-8 JSON object, limited to 65,535 encoded bytes before the
+newline. Supported commands are:
+
+```jsonl
+{"type":"submit","text":"/shutdown is literal text here.\nSecond line."}
+{"type":"cancel"}
+{"type":"continue","node":"3","text":"Continue from this interrupted leaf."}
+```
+
+Text must be nonempty and cannot contain NUL. Node IDs are positive decimal
+strings. Unknown commands, extra fields and invalid text receive an error.
+Use `--watch SOCKET --attach-json` for an observer. It rejects commands.
+A typed attach requires the controller lease. When another controller holds
+it, the process exits with a denial before issuing a replacement. An explicit
+watch can still read the live view.
+Keep stdin open to remain attached. Closing it detaches and leaves the session
+running. Use the existing session endpoint and controller ownership rules.
+
+The client flushes each output record as one JSON line. A `replacement`
+record supersedes the previous live view. It carries the session, generation,
+sequence and `items` in display order. Each item is
+`[node-id, role, status, text]`; node IDs, generations and sequences are
+decimal strings. A `command-result` carries the decimal-string `input`
+serial (starting at 1 for the first nonempty line) and a numeric Cog result.
+Zero acknowledges admission. A subsequent replacement shows execution.
+If a process disappears before its receipt arrives, treat that result as
+unknown. Reattach for a fresh view before accepting new explicit input.

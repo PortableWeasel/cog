@@ -415,7 +415,10 @@ set_tests_properties(cli-handoff-leaf PROPERTIES TIMEOUT 25)
 add_test(NAME cli-headless-local COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/run_headless_local.py
     $<TARGET_FILE:cog-cli> ${CMAKE_BINARY_DIR})
-set_tests_properties(cli-headless-local PROPERTIES TIMEOUT 30)
+add_test(NAME cli-headless-json COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/run_headless_local.py
+    $<TARGET_FILE:cog-cli> ${CMAKE_BINARY_DIR} json)
+set_tests_properties(cli-headless-local cli-headless-json PROPERTIES TIMEOUT 30)
 
 add_executable(test_execution_tools test_execution_tools.c)
 target_include_directories(test_execution_tools PRIVATE ../src)

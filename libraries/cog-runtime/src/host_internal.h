@@ -148,7 +148,7 @@ typedef struct cli_job_proposal {
  * event survives its handler. A reconnect binds only an existing unexpired lease.
  */
 typedef struct cli_client_record {
-    bool used, connected, controller, awaiting_resync, job_control, job_lease_retired;
+    bool used, connected, controller, strict_controller, awaiting_resync, job_control, job_lease_retired;
     cog_peer_id_t peer;
     cog_ipc_peer_info_t proof;
     uint64_t logical_lease, controller_until_ms, receipts_until_ms;

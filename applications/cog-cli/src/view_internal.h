@@ -56,6 +56,7 @@ struct cog_cli_host_client {
     size_t frame_capacity, envelope_capacity, replay_capacity, command_capacity;
     cli_view_bank_t banks[2]; /**< Immutable installed view vs independent decode candidate. */
     size_t current, item_capacity;
+    void *json_pool; /**< Reserved only for structured input. */
     char *render;
     size_t render_capacity, render_length;
     char line[CLI_CLIENT_LINE_BYTES], input[CLI_CLIENT_READ_BYTES];

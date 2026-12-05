@@ -11,7 +11,7 @@ names = sorted(set(re.findall(
     header.read_text(), re.M)))
 if not names:
     raise SystemExit("No yyjson API declarations found")
-for component in ("provider", "toolkit", "config", "runtime"):
+for component in ("provider", "toolkit", "config", "runtime", "cli"):
     guard = "COG_" + component.upper() + "_YYJSON_PREFIX_H"
     text = ("/* Generated from yyjson 0.12.0 external yyjson_api declarations. */\n"
             "#ifndef " + guard + "\n#define " + guard + "\n"
