@@ -4,6 +4,7 @@
 #include "runtime_internal.h"
 #include "child_profile.h"
 #include <cog/chat_completions.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -216,6 +217,8 @@ static cog_result_t notify_saved(cog_cli_app_t *app)
     return cli_delegation_saved(app->headless->delegation,
         cog_node_data(app->assistant)->node_id, (uint16_t)app->tool_index, token);
 }
+#include "tool_output.inc"
+
 static cog_result_t record_result(cog_cli_app_t *app, cog_result_t status,
     const char *output, size_t length, bool truncated, bool effects,
     bool exit_known, int exit_status, cog_tool_execution_state_t expected)
@@ -228,6 +231,15 @@ static cog_result_t record_result(cog_cli_app_t *app, cog_result_t status,
         return COG_OK;
     }
     cog_message_tool_call_t *call = &app->call_views[app->tool_index];
+    char preview[TOOL_PREVIEW_BYTES + 256U];
+    bool streamed = app->artifact_observed && app->tool_done && expected == COG_TOOL_EXECUTION_STARTED;
+    size_t limit = tool_preview_limit(app);
+    if ((streamed ? app->artifact_total : length) > limit) {
+        cog_result_t described = summarize_tool_output(app, output, length, streamed, truncated, limit, preview, &length);
+        if (described != COG_OK) return described;
+        output = preview;
+        truncated = true;
+    }
     cog_cli_observation_tool_end(app, status, effects, truncated);
     /* Persist execution metadata beside text. A failed/truncated command never
        masquerades as a successful complete result or permission to replay. */
@@ -494,6 +506,13 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
             const char *why = cog_cli_result_name(rc);
             return record_result(app, rc, why, strlen(why), false, false, false, 0,
                 COG_TOOL_EXECUTION_PROPOSED);
+        }
+        app->artifact_size = app->artifact_total = app->artifact_tail_next = 0;
+        app->artifact_observed = false;
+        if (!launch) {
+            rc = cog_toolkit_execution_observe_workspace_output(app->execution, capture_tool_bytes, app);
+            if (rc != COG_ERROR_UNSUPPORTED && rc != COG_OK) return rc;
+            app->artifact_observed = rc == COG_OK;
         }
         /* This flag belongs to the newly constructed handle. A previous
            handle's observation identity may persist across publication. */

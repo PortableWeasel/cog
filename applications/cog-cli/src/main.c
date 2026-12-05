@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "app_internal.h"
 #include "settings_command.h"
+#include "tool_output_command.h"
 #include "project_command.h"
 #include "terminal_runtime.h"
 #include <string.h>
@@ -121,6 +122,7 @@ static const host_role_run_fn host_roles[] = {
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && strcmp(argv[1], "tool-output") == 0) return cog_cli_tool_output_command(argc - 2, argv + 2);
     if (argc > 1 && strcmp(argv[1], "config") == 0) return cog_cli_settings_command(argc - 2, argv + 2);
     if (argc > 1 && strcmp(argv[1], "project") == 0) return cog_cli_project_command(argc - 2, argv + 2);
     cog_cli_project_launch_t launch = {0};

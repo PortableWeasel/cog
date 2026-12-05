@@ -82,3 +82,16 @@ provider-reported input count are available through
 
 - Every byte split of UTF-8, CRLF, comment and multiline data is legal transport fragmentation. A frame above max_frame_bytes or a single delta above retention capacity fails LIMIT; queue fullness alone pauses without dropping.
 - Opaque fixture in fixtures/real-client-contracts.json specifies text/summary reconstruction and discrete encrypted entries. It is synthetic protocol metadata, not requested/rendered model reasoning.
+
+
+### Oversized workspace output
+
+A coordinator delegates two concurrent tasks to a local and native child.
+Each tool uses the same provider call ID and exits 7 with multi-MiB output.
+The terminal state and exact call ID survive in each TOOL message. The next
+provider request includes the beginning, final diagnostic and scoped reference.
+An operator pages the correct child's raw artifact by its assistant node and
+call ordinal after shutdown. The parent continues on the same socket. A result
+over the retention cap discloses its shorter durable prefix. Quota failure
+does not remove an earlier artifact. See `cli-retained-tool-output` and
+`unit-session-store`.

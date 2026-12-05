@@ -100,6 +100,10 @@ struct cog_cli_app {
     cog_message_status_t pending_assistant_status;
     cog_result_t assistant_error;
     size_t pending_result_len, tool_preview_bytes, published_tool_bytes;
+    unsigned char *artifact_data;
+    unsigned char artifact_tail[2048];
+    size_t artifact_size, artifact_total, artifact_tail_next;
+    bool artifact_observed;
     cog_result_t tool_result_error;
     int signal_fd;
     cog_result_t deferred_error;

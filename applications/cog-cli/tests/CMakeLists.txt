@@ -639,6 +639,10 @@ add_test(NAME cli-config-commands COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/run_config_commands.py ${CMAKE_BINARY_DIR})
 set_tests_properties(cli-config-commands PROPERTIES TIMEOUT 60 LABELS "scenario")
 
+add_test(NAME cli-retained-tool-output COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/run_tool_output.py $<TARGET_FILE:cog-cli> ${PROJECT_BINARY_DIR})
+set_tests_properties(cli-retained-tool-output PROPERTIES TIMEOUT 60 LABELS "scenario")
+
 add_test(NAME cli-chat-completions-history COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/run_chat_completions.py ${PROJECT_BINARY_DIR})
 set_tests_properties(cli-chat-completions-history PROPERTIES TIMEOUT 90 LABELS "scenario"

@@ -866,6 +866,8 @@ static cog_result_t count_sessions(cog_store_t *s, size_t *count)
     if (rc == COG_OK) *count = n;
     return rc;
 }
+#include "session_store_tool_output.inc"
+
 static cog_result_t next_generation(int dir, uint64_t current, uint64_t *next)
 {
     char name[64]; struct stat st;

@@ -53,13 +53,14 @@ static cog_result_t reserve_state(cog_cli_app_t *app)
     app->text = calloc(cap + 1U, 1U);
     app->opaque_storage = malloc(cap);
     app->delta_storage = malloc(app->delta_capacity);
+    app->artifact_data = malloc(COG_STORE_TOOL_OUTPUT_BYTES);
     app->result_storage = malloc(app->result_capacity);
     app->history = calloc(CLI_NODES, sizeof(*app->history));
     app->display_items = calloc(CLI_NODES + 2U, sizeof(*app->display_items));
     app->tools_json_capacity=app->runtime_resolved ? app->opts.max_context_bytes : CLI_SCHEMA_BYTES;
     app->tools_json = malloc(app->tools_json_capacity);
     if (app->text == NULL || app->opaque_storage == NULL || app->delta_storage == NULL ||
-        app->result_storage == NULL || app->history == NULL || app->display_items == NULL ||
+        app->artifact_data == NULL || app->result_storage == NULL || app->history == NULL || app->display_items == NULL ||
         app->tools_json == NULL) return COG_ERROR_NOMEM;
     for (size_t i = 0U; i < CLI_CALLS; i++) {
         app->calls[i].arguments = malloc(CLI_ARGUMENT_BYTES);
@@ -421,7 +422,7 @@ cog_result_t cli_app_dispose(cog_cli_app_t **owner, cog_result_t primary)
     for (size_t i = 0U; i < CLI_CALLS; i++) free(app->calls[i].arguments);
     for (size_t i = 0U; i < CLI_INPUTS; i++) free(app->inputs[i].text);
     free(app->text); free(app->opaque_storage); free(app->delta_storage);
-    free(app->result_storage); free(app->history); free(app->display_items); free(app->tools_json);
+    free(app->artifact_data); free(app->result_storage); free(app->history); free(app->display_items); free(app->tools_json);
     if (app->headless != NULL) {
         free(app->headless->frozen_items); free(app->headless->frozen_text);
         free(app->headless->task); free(app->headless->provenance); free(app->headless);

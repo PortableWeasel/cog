@@ -183,6 +183,13 @@ cog_result_t cog_toolkit_execute_all(cog_core_t *core,
 
 /** @brief Opaque asynchronous execution; owns copied inputs and bounded output. */
 typedef struct cog_toolkit_execution cog_toolkit_execution_t;
+
+/** Observe foreground built-in workspace output before UTF-8 sanitization or
+ * preview truncation. Install before admission. Bytes are borrowed for the
+ * callback only; no reentry. Other tool implementations return UNSUPPORTED. */
+cog_result_t cog_toolkit_execution_observe_workspace_output(cog_toolkit_execution_t *execution,
+    void (*observe)(void *, const void *, size_t), void *user);
+
 /** @brief Explicit policy decision; zero initialization never permits execution. */
 typedef enum cog_toolkit_policy_decision {
     COG_TOOLKIT_POLICY_UNDECIDED = 0,

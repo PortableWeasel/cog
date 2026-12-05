@@ -252,6 +252,7 @@ static void sanitize_capture(workspace_execution_t *execution);
 
 void cog_workspace_capture(workspace_execution_t *execution, const char *bytes, size_t length)
 {
+    if (execution->observe_output) execution->observe_output(execution->observe_user, bytes, length);
     size_t left = execution->config.max_output_bytes - execution->output.output_len;
     size_t copy = length < left ? length : left;
     memcpy(execution->capture + execution->output.output_len, bytes, copy);
