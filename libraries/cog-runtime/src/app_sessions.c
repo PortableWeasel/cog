@@ -59,10 +59,13 @@ static cog_result_t incarnation(uint64_t *value)
 }
 static cog_session_config_t session_config(const cog_cli_app_t *app, const char *id)
 {
-    if(app->runtime_resolved){cog_session_config_t c=app->runtime_config.session;c.id=id;if(c.max_nodes==0U)c.max_nodes=CLI_NODES;if(c.max_tool_calls_per_message==0U)c.max_tool_calls_per_message=CLI_CALLS;return c;}
-    return (cog_session_config_t){.id = id, .max_nodes = CLI_NODES,
-        .max_payload_bytes = app->opts.max_context_bytes * 4U,
-        .max_tool_calls_per_message = CLI_CALLS};
+    cog_session_config_t config = app->runtime_resolved ? app->runtime_config.session :
+        (cog_session_config_t){.max_payload_bytes = app->opts.max_context_bytes * 4U};
+    config.id = id;
+    if (!config.max_nodes) config.max_nodes = CLI_NODES;
+    if (!config.max_tool_calls_per_message) config.max_tool_calls_per_message = CLI_CALLS;
+    cli_summary_reserve(&config);
+    return config;
 }
 static cog_result_t restore_capacity(cog_cli_app_t *app, cog_session_t *loaded)
 {
@@ -297,6 +300,26 @@ cog_result_t cli_sessions_admit(cog_cli_app_t *app, const cog_cli_execution_admi
     if (rc == COG_OK) rc = save_empty(app);
     return rc;
 }
+static cog_result_t resume_preflight(cog_cli_app_t *app, bool pending, bool minimal)
+{
+    size_t count = 0U;
+    for (cog_session_node_t *node = cog_session_active(app->session); node != NULL; node = cog_node_parent(node))
+        if (++count > CLI_NODES) return COG_ERROR_LIMIT;
+    size_t at = count;
+    for (cog_session_node_t *node = cog_session_active(app->session); node != NULL; node = cog_node_parent(node))
+        app->history[--at] = *cog_node_data(node)->message;
+    cog_result_t rc = cli_summary_for_check(app, NULL, &count, minimal);
+    if (rc == COG_OK) rc = cog_cli_context_check(app, count);
+    if (rc != COG_OK) return rc;
+    cog_provider_request_t request = {.model_id = app->opts.model_id,
+        .messages = app->history, .message_count = count, .stream = true,
+        .max_tokens = app->opts.max_output_tokens, .configuration_generation = app->configuration_generation};
+    if (app->workspace != NULL) { request.tools_json = app->tools_json; request.tools_json_len = app->tools_json_len; }
+    rc=cli_runtime_compile(app,&request);
+    if (rc == COG_OK) rc = cog_provider_preflight(app->provider, &request,
+        pending ? COG_PROVIDER_PREFLIGHT_PENDING_TOOLS : COG_PROVIDER_PREFLIGHT_COMPLETE);
+    return rc;
+}
 cog_result_t cog_cli_sessions_prepare(cog_cli_app_t *app)
 {
     cog_session_snapshot_t snapshot;
@@ -317,21 +340,8 @@ cog_result_t cog_cli_sessions_prepare(cog_cli_app_t *app)
         app->opts.backend != COG_CLI_BACKEND_REAL || app->continuation_required ||
         cog_session_active(app->session) == NULL)) return COG_OK;
     if (app->opts.session_action != COG_CLI_SESSION_RESUME) return COG_ERROR_INVALID_STATE;
-    size_t count = 0U;
-    for (cog_session_node_t *node = cog_session_active(app->session); node != NULL; node = cog_node_parent(node))
-        if (++count > CLI_NODES) return COG_ERROR_LIMIT;
-    size_t at = count;
-    for (cog_session_node_t *node = cog_session_active(app->session); node != NULL; node = cog_node_parent(node))
-        app->history[--at] = *cog_node_data(node)->message;
-    rc = cog_cli_context_check(app, count);
-    if (rc != COG_OK) return rc;
-    cog_provider_request_t request = {.model_id = app->opts.model_id,
-        .messages = app->history, .message_count = count, .stream = true,
-        .max_tokens = app->opts.max_output_tokens, .configuration_generation = app->configuration_generation};
-    if (app->workspace != NULL) { request.tools_json = app->tools_json; request.tools_json_len = app->tools_json_len; }
-    rc=cli_runtime_compile(app,&request);
-    if (rc == COG_OK) rc = cog_provider_preflight(app->provider, &request,
-        pending ? COG_PROVIDER_PREFLIGHT_PENDING_TOOLS : COG_PROVIDER_PREFLIGHT_COMPLETE);
+    rc = resume_preflight(app, pending, false);
+    if (rc == COG_ERROR_LIMIT) rc = resume_preflight(app, pending, true);
     rc = cog_cli_observation_check(app, rc);
     if (rc != COG_OK) return rc;
     if (!pending) return COG_OK;

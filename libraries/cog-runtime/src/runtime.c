@@ -92,12 +92,13 @@ static void restrict_prompt_tools(cog_runtime_t *r, cog_prompt_bundle_t *prompt,
   prompt->tools = r->prompt_bindings;
   prompt->tool_count = count;
 }
-cog_result_t cli_runtime_initial_preflight(cog_cli_app_t *app) {
+static cog_result_t initial_preflight(cog_cli_app_t *app, bool minimal) {
   if(app==NULL)return COG_ERROR_NULL_PTR;
   cog_runtime_t *r=app->runtime_owner;
   if(r==NULL)return COG_OK;
   size_t count=0U,missing=0U;
   cog_result_t rc=COG_OK;
+  const cog_session_node_t *selected = NULL;
   if(app->session!=NULL) {
     if(r->config.instruction_mode==COG_RUNTIME_INSTRUCTIONS_ADOPT_LEGACY)
       rc=cog_session_copy_history(app->session,NULL,app->history,CLI_NODES,&count);
@@ -105,6 +106,7 @@ cog_result_t cli_runtime_initial_preflight(cog_cli_app_t *app) {
       const cog_session_node_t *leaf=app->fork_parent ? app->fork_parent : cog_session_active(app->session);
       /* Fresh input after an interrupted reply branches from this parent. */
       if(leaf!=NULL && app->continuation_required)leaf=cog_node_parent(leaf);
+      selected = leaf;
       for(const cog_session_node_t *node=leaf;node!=NULL;node=cog_node_parent(node))
         if(++count>CLI_NODES){rc=COG_ERROR_LIMIT;break;}
       if(rc==COG_OK) {
@@ -119,6 +121,7 @@ cog_result_t cli_runtime_initial_preflight(cog_cli_app_t *app) {
       }
     }
   }
+  if(rc==COG_OK && count) rc=cli_summary_for_check(app, selected, &count, minimal);
   cog_provider_prompt_input_t input={0};
   if(rc==COG_OK && r->instructions!=NULL)rc=cog_instruction_prompt_view(r->instructions,&input.prompt);
   else if(rc==COG_OK)input.prompt=(cog_prompt_bundle_t){.catalog_generation=1U,.snapshot_id=1U,
@@ -139,6 +142,11 @@ cog_result_t cli_runtime_initial_preflight(cog_cli_app_t *app) {
   else if(rc==COG_OK && app->tools_json_len>2U){compiled.tools_json=app->tools_json;compiled.tools_json_len=app->tools_json_len;}
   if(rc==COG_OK)rc=cog_provider_preflight(app->provider,&compiled,missing!=0U ? COG_PROVIDER_PREFLIGHT_PENDING_TOOLS : COG_PROVIDER_PREFLIGHT_COMPLETE);
   return rc;
+}
+cog_result_t cli_runtime_initial_preflight(cog_cli_app_t *app)
+{
+  cog_result_t rc = initial_preflight(app, false);
+  return rc == COG_ERROR_LIMIT ? initial_preflight(app, true) : rc;
 }
 cog_result_t cli_runtime_initial_context(cog_cli_app_t *app) {
   if (!app->runtime_resolved ||
@@ -654,8 +662,8 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
   if (config->instruction_mode == COG_RUNTIME_INSTRUCTIONS_ADOPT_LEGACY) {
     cog_session_snapshot_t state;
     rc = cog_session_snapshot_view(r->app->session, &state);
-    if (rc == COG_OK && state.context_count != 0U)
-      rc = COG_ERROR_INVALID_STATE;
+    for (size_t i = 0; rc == COG_OK && i < state.context_count; ++i)
+      if (strcmp(state.contexts[i].namespace_id, COG_SUMMARY_NAMESPACE)) rc = COG_ERROR_INVALID_STATE;
     if (rc == COG_OK)
       rc = cli_runtime_initial_preflight(r->app);
     if (rc == COG_OK)
@@ -1225,15 +1233,17 @@ static cog_result_t encode_owned(const cog_instruction_snapshot_t *snapshot,
 }
 static cog_result_t context_capacity(const cog_runtime_t *r,
     const cog_session_snapshot_t *state, size_t count) {
-  size_t used = 0U;
+  size_t used = 0U, records = 0U;
   for(size_t i=0U;i<state->context_count;i++) {
+    if (!strcmp(state->contexts[i].namespace_id, COG_SUMMARY_NAMESPACE)) continue;
+    ++records;
     size_t name_bytes=strlen(state->contexts[i].namespace_id)+1U;
     if(name_bytes>SIZE_MAX-used || state->contexts[i].data_bytes>SIZE_MAX-used-name_bytes)
       return COG_ERROR_LIMIT;
     used+=name_bytes+state->contexts[i].data_bytes;
   }
   size_t name_bytes=sizeof(COG_INSTRUCTION_CONTEXT_NAMESPACE);
-  if(state->context_count>=r->config.session.max_contexts ||
+  if(records>=r->config.session.max_contexts ||
       state->context_binding_count>=r->config.session.max_context_bindings ||
       used>r->config.session.max_context_bytes ||
       name_bytes>r->config.session.max_context_bytes-used ||
@@ -1342,6 +1352,7 @@ cog_runtime_instruction_prepare(cog_runtime_instruction_change_t **out,
           r->app->history[--at]=*cog_node_data(node)->message;
       }
     } else rc=cog_session_copy_history(r->app->session,NULL,r->app->history,CLI_NODES,&count);
+    if (rc == COG_OK) rc = cli_summary_for_check(r->app, NULL, &count, false);
     cog_provider_prompt_input_t input = {0};
     input.request = (cog_provider_request_t){
         .model_id = r->app->opts.model_id, .messages = r->app->history,
@@ -1426,8 +1437,8 @@ cog_runtime_instruction_change_free(cog_runtime_instruction_change_t **owner) {
   *owner = NULL;
   return COG_OK;
 }
-static cog_result_t preflight_provider(cog_runtime_t *r, const cog_runtime_provider_config_t *provider,
-    cog_provider_t *connected, cog_provider_prompt_compiler_t *compiler, const cog_instruction_snapshot_t *source) {
+static cog_result_t preflight_selected(cog_runtime_t *r, const cog_runtime_provider_config_t *provider,
+    cog_provider_t *connected, cog_provider_prompt_compiler_t *compiler, const cog_instruction_snapshot_t *source, bool minimal) {
     cog_result_t rc = COG_OK;
     size_t count = 0U;
     cog_session_node_t *selected=r->app->fork_parent!=NULL ? r->app->fork_parent : cog_session_active(r->app->session);
@@ -1463,6 +1474,7 @@ static cog_result_t preflight_provider(cog_runtime_t *r, const cog_runtime_provi
         }
       }
     }
+    if (rc == COG_OK) rc = cli_summary_for_check(r->app, selected, &count, minimal);
     cog_provider_request_t request = {
         .model_id = provider->model_id,
         .messages = r->app->history,
@@ -1498,6 +1510,13 @@ static cog_result_t preflight_provider(cog_runtime_t *r, const cog_runtime_provi
                                   missing!=0U ? COG_PROVIDER_PREFLIGHT_PENDING_TOOLS : COG_PROVIDER_PREFLIGHT_COMPLETE);
     free(names);
     return rc;
+}
+
+static cog_result_t preflight_provider(cog_runtime_t *r, const cog_runtime_provider_config_t *provider,
+    cog_provider_t *connected, cog_provider_prompt_compiler_t *compiler, const cog_instruction_snapshot_t *source)
+{
+    cog_result_t rc = preflight_selected(r, provider, connected, compiler, source, false);
+    return rc == COG_ERROR_LIMIT ? preflight_selected(r, provider, connected, compiler, source, true) : rc;
 }
 
 static cog_result_t

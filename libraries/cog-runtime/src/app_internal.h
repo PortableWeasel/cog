@@ -112,6 +112,7 @@ struct cog_cli_app {
     uint64_t stream_flush_at;
     uint32_t retries, rounds;
     cog_turn_diagnostic_t diagnostic;
+    bool request_can_fold, diagnostic_followup;
     char *text, *opaque_storage, *delta_storage, *result_storage, *tools_json;
     size_t text_len, opaque_used, opaque_count, call_count, tool_index;
     size_t stream_flushed;
@@ -141,6 +142,7 @@ cog_result_t cog_cli_idle(void *arg, uint32_t max_wait_ms);
 cog_result_t cog_cli_save(cog_cli_app_t *app);
 cog_result_t cog_cli_begin_request(cog_cli_app_t *app, bool reset, cog_state_t *next);
 cog_result_t cli_preflight_idle_input(cog_cli_app_t *app, const char *text, size_t bytes);
+cog_result_t cli_history_bytes_check(const cog_message_t *messages, size_t count, size_t initial, size_t limit);
 cog_result_t cog_cli_context_check(cog_cli_app_t *app, size_t count);
 cog_result_t cog_cli_finish_partial(cog_cli_app_t *app, cog_result_t reason);
 /** Initial ASK prompt must write/flush successfully before policy_prompt is

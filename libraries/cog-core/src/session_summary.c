@@ -19,6 +19,24 @@ static const cog_session_node_t *ancestor(const cog_session_node_t *tip, uint64_
     while (tip && tip->data.node_id > id) tip = tip->parent;
     return tip && tip->data.node_id == id ? tip : NULL;
 }
+cog_result_t cog_session_summary_decode(const cog_session_context_t *c, cog_session_summary_t *out)
+{
+    if (!c || !out || !c->namespace_id) return COG_ERROR_NULL_PTR;
+    if (strcmp(c->namespace_id, COG_SUMMARY_NAMESPACE)) return COG_ERROR_NOT_FOUND;
+    if (c->format != 1U) return COG_ERROR_UNSUPPORTED;
+    if (!c->data || c->data_bytes <= HEADER + 1U || c->data_bytes > HEADER + COG_SUMMARY_TEXT_BYTES + 1U)
+        return COG_ERROR_PROTOCOL;
+    const unsigned char *p = c->data;
+    size_t bytes = c->data_bytes - HEADER - 1U;
+    const char *text = (const char *)p + HEADER;
+    uint64_t prev = unpack(p), first = unpack(p + 8U), last = unpack(p + 16U), count = unpack(p + 24U);
+    cog_message_t msg = {.role = COG_MESSAGE_ROLE_ASSISTANT, .content = text, .content_len = bytes};
+    if (!first || last < first || !count || count > last - first + 1U || prev >= c->context_id ||
+        text[bytes] || memchr(text, 0, bytes) || cog_message_validate(&msg) != COG_OK)
+        return COG_ERROR_PROTOCOL;
+    *out = (cog_session_summary_t){c->context_id, prev, first, last, count, text, bytes};
+    return COG_OK;
+}
 cog_result_t cog_session_summary_view(const cog_session_t *s, const cog_session_node_t *tip,
                                       cog_session_summary_t *out)
 {
@@ -26,21 +44,14 @@ cog_result_t cog_session_summary_view(const cog_session_t *s, const cog_session_
     if (tip && tip->session != s) return COG_ERROR_INVALID_ARG;
     if (!tip) tip = s->active;
     for (size_t i = s->context_count; i > 0; --i) {
-        const cog_session_context_t *c = &s->contexts[i-1U];
-        if (strcmp(c->namespace_id, COG_SUMMARY_NAMESPACE)) continue;
-        if (c->format != 1U) return COG_ERROR_UNSUPPORTED;
-        if (c->data_bytes <= HEADER + 1U || c->data_bytes > HEADER + COG_SUMMARY_TEXT_BYTES + 1U)
-            return COG_ERROR_PROTOCOL;
-        const unsigned char *p = c->data;
-        const uint64_t last = unpack(p + 16U);
-        const cog_session_node_t *end = ancestor(tip, last);
+        cog_session_summary_t value;
+        cog_result_t rc = cog_session_summary_decode(&s->contexts[i-1U], &value);
+        if (rc == COG_ERROR_NOT_FOUND) continue;
+        if (rc != COG_OK) return rc;
+        const cog_session_node_t *end = ancestor(tip, value.last_node_id);
         if (!end) continue;
-        const uint64_t first = unpack(p + 8U), count = unpack(p + 24U), prev = unpack(p);
-        size_t bytes = c->data_bytes - HEADER - 1U;
-        const char *text = (const char *)p + HEADER;
-        if (!count || !ancestor(end, first) || prev >= c->context_id || text[bytes] || memchr(text, 0, bytes))
-            return COG_ERROR_PROTOCOL;
-        *out = (cog_session_summary_t){c->context_id, prev, first, last, count, text, bytes};
+        if (!ancestor(end, value.first_node_id)) return COG_ERROR_PROTOCOL;
+        *out = value;
         return COG_OK;
     }
     return COG_ERROR_NOT_FOUND;
@@ -51,7 +62,8 @@ cog_result_t cog_session_summary_add(cog_session_t *s, const cog_session_summary
     if (!summary->text_bytes || summary->text_bytes > COG_SUMMARY_TEXT_BYTES || !summary->message_count)
         return COG_ERROR_LIMIT;
     const cog_session_node_t *end = ancestor(s->active, summary->last_node_id);
-    if (!end || !ancestor(end, summary->first_node_id) || s->context_high_water == UINT64_MAX)
+    if (!end || !ancestor(end, summary->first_node_id) || s->context_high_water == UINT64_MAX ||
+        summary->message_count > summary->last_node_id - summary->first_node_id + 1U)
         return COG_ERROR_INVALID_ARG;
     cog_session_summary_t old;
     cog_result_t rc = cog_session_summary_view(s, s->active, &old);
