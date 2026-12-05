@@ -76,6 +76,8 @@ static void restrict_prompt_tools(cog_runtime_t *r, cog_prompt_bundle_t *prompt,
         (binding.descriptor == &cog_runtime_delegation_tools.tools[1] ||
          binding.descriptor == &cog_runtime_delegation_tools.tools[2])) continue;
     r->prompt_bindings[count++] = binding;
+    if (project && binding.descriptor == &cog_runtime_delegation_tools.tools[1])
+      r->prompt_bindings[count - 1U].descriptor = &cli_runtime_send_tool;
     if (binding.descriptor == &cog_runtime_delegation_tools.tools[0]) {
       child_result_policy = binding.policy;
       if (project) r->prompt_bindings[count - 1U].descriptor = cli_delegation_declaration(caps);
@@ -556,10 +558,11 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
     goto fail;
   }
   bool coordinated = local_root || installed != NULL || (override == NULL && config->workers != NULL);
-  bool has_delegate = false;
+  bool project_delegation = false;
   for (size_t i = 0; i < config->tools.binding_count; ++i)
-    if (config->tools.bindings[i].descriptor == &cog_runtime_delegation_tools.tools[0]) has_delegate = true;
-  if (has_delegate || (config->mutable_tool_availability && config->tools.binding_count)) {
+    if (config->tools.bindings[i].descriptor == &cog_runtime_delegation_tools.tools[0] ||
+        config->tools.bindings[i].descriptor == &cog_runtime_delegation_tools.tools[1]) project_delegation = true;
+  if (project_delegation || (config->mutable_tool_availability && config->tools.binding_count)) {
     r->prompt_bindings = calloc(config->tools.binding_count + 2U, sizeof(*r->prompt_bindings));
     if (r->prompt_bindings == NULL) { rc = COG_ERROR_NOMEM; goto fail; }
   }

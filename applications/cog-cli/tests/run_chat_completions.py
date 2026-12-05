@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 sys.dont_write_bytecode = True
-from run_headless_local import replacements, wait_for as wait_for_host
+from run_headless_local import receipt, replacements, wait_for as wait_for_host
 
 build = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
@@ -229,6 +229,8 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
             elif text in ("Ask which color to use", "Ask from a foreground task"):
                 names = {entry["function"]["name"] for entry in req["tools"]}
                 assert "send_message" in names and "reply_to_child" not in names
+                sender = next(t["function"] for t in req["tools"] if t["function"]["name"] == "send_message")
+                assert sender["parameters"]["properties"]["wait_for_reply"]["type"] == "boolean"
                 delta, finish = tool_answer("send_message", {"agent_id": "parent", "message": "Which color?",
                                         "wait_for_reply": True}, "ask-color")
             elif last.get("tool_call_id") == "ask-color":
@@ -490,8 +492,19 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                                                  if a[7] == "Waiting for parent reply"), None)
                                 child_id = wait_for_host(waiting_child, [host, controller], 12)
                                 if prompt == "Cancel waiting child":
-                                    controller.stdin.write(f"/cancel {child_id}\n")
-                                    controller.stdin.flush()
+                                    # The other child's terminal update can supersede the
+                                    # observed projection while the controller sends cancel.
+                                    for serial in range(2, 18):
+                                        controller.stdin.write(f"/cancel {child_id}\n")
+                                        controller.stdin.flush()
+                                        result = wait_for_host(lambda: receipt(views, serial), [host, controller])
+                                        if result["result"] == 0:
+                                            break
+                                        assert result["result"] == -9, result
+                                        assert any(a[0] == child_id and a[7] == "Waiting for parent reply"
+                                                   for a in replacements(views)[-1]["agents"])
+                                    else:
+                                        raise AssertionError("all cancel commands raced with projection updates")
                                 release_reply.set()
                             if prompt == "Truncate this response":
                                 def incomplete():
@@ -516,7 +529,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 finally:
                     host.terminate()
                     _, diagnostic = host.communicate(timeout=8)
-                    assert host.returncode == 0, (prompt, diagnostic)
+                    assert host.returncode == 0, (prompt, diagnostic, views.read_text()[-3072:])
                     if prompt == "Unknown dispatch":
                         assert b"unknown child profile" in diagnostic
             return host.pid

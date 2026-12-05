@@ -576,9 +576,13 @@ const cog_tool_t *cli_delegation_declaration(cli_delegation_capabilities_t caps)
     };
     return &declarations[caps.background][caps.named_profiles];
 }
+/* Instruction snapshots authenticate the original table byte-for-byte.
+ * Use the augmented declaration only at model and argument-validation boundaries. */
+const cog_tool_t cli_runtime_send_tool = {"send_message","Notify your parent using agent_id=parent or send to a sibling ID. A background child can set wait_for_reply=true to pause until its parent replies. A foreground parent joins before it can answer.", "{\"type\":\"object\",\"properties\":{\"agent_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":20},\"wait_for_reply\":{\"type\":\"boolean\"},\"message\":{\"type\":\"string\",\"maxLength\":4095}},\"required\":[\"agent_id\",\"message\"],\"additionalProperties\":false}",NULL,&send_operations,COG_TOOL_SIDE_EFFECTING};
+const cog_tool_table_t cli_runtime_send_tools={&cli_runtime_send_tool,1U};
 static const cog_tool_t delegation_descriptors[]={
     DELEGATE(DELEGATE_ASYNC_DESCRIPTION, DELEGATE_BACKGROUND, DELEGATE_PROFILE),
-    {"send_message","Notify your parent using agent_id=parent or send to a sibling ID. A background child can set wait_for_reply=true to pause until its parent replies. A foreground parent joins before it can answer.", "{\"type\":\"object\",\"properties\":{\"agent_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":20},\"wait_for_reply\":{\"type\":\"boolean\"},\"message\":{\"type\":\"string\",\"maxLength\":4095}},\"required\":[\"agent_id\",\"message\"],\"additionalProperties\":false}",NULL,&send_operations,COG_TOOL_SIDE_EFFECTING},
+    {"send_message","Send to an admitted sibling ID or to parent for a background task", "{\"type\":\"object\",\"properties\":{\"agent_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":20},\"message\":{\"type\":\"string\",\"maxLength\":4095}},\"required\":[\"agent_id\",\"message\"],\"additionalProperties\":false}",NULL,&send_operations,COG_TOOL_SIDE_EFFECTING},
     {"receive_messages","Receive a bounded whole-message prefix", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}",NULL,&receive_operations,COG_TOOL_SIDE_EFFECTING}
 };
 const cog_tool_table_t cog_runtime_delegation_tools={delegation_descriptors,sizeof(delegation_descriptors)/sizeof(delegation_descriptors[0])};

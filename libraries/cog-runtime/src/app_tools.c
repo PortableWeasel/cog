@@ -147,6 +147,8 @@ static cog_result_t append_tool(cog_cli_app_t *app, size_t *used, const cog_tool
     if (*used > 1U && !json_append(app, used, ",", 1U)) return COG_ERROR_LIMIT;
     if (tool == &cog_runtime_delegation_tools.tools[0] && app->headless)
         tool = cli_delegation_declaration(app->headless->delegation_capabilities);
+    else if (tool == &cog_runtime_delegation_tools.tools[1])
+        tool = &cli_runtime_send_tool;
     size_t written;
     cog_result_t rc = cog_chat_completions_render_tool(tool, app->tools_json + *used,
         app->tools_json_capacity - *used, &written);
@@ -386,9 +388,11 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
     if (app->policy_decision == COG_TOOLKIT_POLICY_DENY) denied = true;
     cog_runtime_t *runtime=app->runtime_owner;
     const cog_tool_t *descriptor=NULL;
+    const cog_tool_table_t *execution_table = table == &cog_cli_delegation_tools &&
+        strcmp(call->name,cli_runtime_send_tool.name) == 0 ? &cli_runtime_send_tools : table;
     bool launch=binding==COG_OK && table==cli_runtime_job_table(&cog_workspace_start_background_tool);
     if(!denied && runtime!=NULL && runtime->validator!=NULL){
-        cog_result_t valid=cog_tool_table_lookup(table,call->name,&descriptor);
+        cog_result_t valid=cog_tool_table_lookup(execution_table,call->name,&descriptor);
         if(valid==COG_OK)valid=cog_toolkit_validate(runtime->validator,descriptor,call->arguments,call->arguments_len);
         if(valid!=COG_OK){
             const char *why=cog_cli_result_name(valid);
@@ -482,7 +486,7 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
             config.max_output_bytes=runtime->config.session.max_tool_job_output_bytes;
             config.timeout_ms=runtime->config.background_job_timeout_ms;
         }
-        cog_result_t rc = cog_toolkit_execution_new(&app->execution, app->core, table,
+        cog_result_t rc = cog_toolkit_execution_new(&app->execution, app->core, execution_table,
             call->id, call->name, call->arguments, call->arguments_len, &config);
         if (rc != COG_OK) {
             cog_cli_observation_tool_end(app, rc, false, false);
