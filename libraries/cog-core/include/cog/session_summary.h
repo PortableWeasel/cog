@@ -15,6 +15,8 @@ typedef struct cog_session_summary {
     const char *text; /**< Borrowed until session reset/free. */
     size_t text_bytes;
 } cog_session_summary_t;
+/** @brief Decode one immutable context record. NOT_FOUND denotes a different namespace. */
+cog_result_t cog_session_summary_decode(const cog_session_context_t *record, cog_session_summary_t *out);
 /** @brief Find the newest coverage ending on tip's ancestor path; NULL selects
  * the active leaf. NOT_FOUND leaves out unchanged. Sibling summaries never apply.
  */

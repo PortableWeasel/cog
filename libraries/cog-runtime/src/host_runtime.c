@@ -626,6 +626,7 @@ cog_result_t cli_runtime_start(cog_cli_host_runtime_t *r,
     }
     if (r->executors[0].app != NULL)
         child_session.working_directory = cog_session_working_directory(r->executors[0].app->session);
+    cli_summary_reserve(&child_session);
     cog_agent_config_t config = {
         .task = (const char *)g->tasks.data + g->task_offsets[member],
         .parent_session_id = g->parent_session,

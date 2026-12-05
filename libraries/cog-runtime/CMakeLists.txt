@@ -19,6 +19,7 @@ add_library(cog-runtime
     src/app_sessions.c
     src/app_tools.c
     src/app_turn.c
+    src/compaction.c
     src/child_context.c
     src/child_result.c
     src/cli.c

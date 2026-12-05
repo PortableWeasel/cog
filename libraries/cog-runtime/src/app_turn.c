@@ -30,13 +30,11 @@ static bool add_bytes(size_t *total, size_t length, size_t limit)
     if (length > limit - *total) return false;
     *total += length; return true;
 }
-cog_result_t cog_cli_context_check(cog_cli_app_t *app, size_t count)
+cog_result_t cli_history_bytes_check(const cog_message_t *messages, size_t count, size_t size, size_t limit)
 {
-    size_t size = (app->workspace != NULL || app->headless != NULL) ? app->tools_json_len : 0U;
-    size_t limit = app->opts.max_context_bytes;
     if (size > limit) return COG_ERROR_LIMIT;
     for (size_t i = 0U; i < count; i++) {
-        const cog_message_t *m = &app->history[i];
+        const cog_message_t *m = &messages[i];
         if (!add_bytes(&size, m->content_len, limit)) return COG_ERROR_LIMIT;
         if (m->name != NULL && !add_bytes(&size, strlen(m->name), limit)) return COG_ERROR_LIMIT;
         if (m->tool_call_id != NULL && !add_bytes(&size, strlen(m->tool_call_id), limit)) return COG_ERROR_LIMIT;
@@ -52,8 +50,14 @@ cog_result_t cog_cli_context_check(cog_cli_app_t *app, size_t count)
     }
     return COG_OK;
 }
+cog_result_t cog_cli_context_check(cog_cli_app_t *app, size_t count)
+{
+    size_t tools = (app->workspace || app->headless) ? app->tools_json_len : 0U;
+    return cli_history_bytes_check(app->history, count, tools, app->opts.max_context_bytes);
+}
 static cog_result_t prepare_request(cog_cli_app_t *app, const cog_session_node_t *parent,
-                                    const cog_message_t *extra, cog_provider_request_t *request)
+                                    const cog_message_t *extra, bool minimal, cog_provider_request_t *request,
+                                    cog_session_summary_t *previous, bool *can_fold)
 {
     size_t count = 0U;
     cog_result_t rc = cog_session_copy_history(app->session, parent, app->history, CLI_NODES, &count);
@@ -62,7 +66,8 @@ static cog_result_t prepare_request(cog_cli_app_t *app, const cog_session_node_t
         if (count == CLI_NODES) return COG_ERROR_LIMIT;
         app->history[count++] = *extra;
     }
-    rc = cog_cli_context_check(app, count);
+    rc = cli_summary_project(app, parent, &count, minimal, previous, can_fold);
+    if (rc == COG_OK) rc = cog_cli_context_check(app, count);
     if (rc != COG_OK) return rc;
     *request = (cog_provider_request_t){.model_id = app->opts.model_id,
         .messages = app->history, .message_count = count, .stream = true,
@@ -88,7 +93,12 @@ cog_result_t cli_preflight_idle_input(cog_cli_app_t *app, const char *text, size
     for (size_t i = 0; i < CLI_INPUTS; ++i) if (app->inputs[i].used) return COG_OK;
     cog_message_t input = {.role = COG_MESSAGE_ROLE_USER, .content = text, .content_len = bytes};
     cog_provider_request_t request;
-    cog_result_t rc = prepare_request(app, app->fork_parent, &input, &request);
+    cog_session_summary_t previous;
+    bool can_fold = false;
+    cog_result_t rc = prepare_request(app, app->fork_parent, &input, false, &request, &previous, &can_fold);
+    if (rc == COG_OK) rc = cog_provider_preflight(app->provider, &request, COG_PROVIDER_PREFLIGHT_COMPLETE);
+    if (rc != COG_ERROR_LIMIT || !can_fold) return rc;
+    rc = prepare_request(app, app->fork_parent, &input, true, &request, &previous, &can_fold);
     return rc == COG_OK ? cog_provider_preflight(app->provider, &request, COG_PROVIDER_PREFLIGHT_COMPLETE) : rc;
 }
 
@@ -100,10 +110,28 @@ cog_result_t cog_cli_begin_request(cog_cli_app_t *app, bool reset, cog_state_t *
     cog_result_t rc = cog_cli_observation_provider_begin(app);
     if (rc != COG_OK) return rc;
     cog_provider_request_t request;
-    rc = prepare_request(app, NULL, NULL, &request);
-    if (rc == COG_OK && app->runtime_config.session.max_turn_events)
-        rc = cog_provider_preflight(app->provider, &request, COG_PROVIDER_PREFLIGHT_COMPLETE);
+    cog_session_summary_t previous;
+    bool can_fold = false;
+    const bool pressure = cli_summary_storage_pressure(app);
+    rc = prepare_request(app, NULL, NULL, false, &request, &previous, &can_fold);
+    cog_chat_request_budget_t budget = {0};
+    if (rc == COG_OK) {
+        if (cli_chat_compactable(app)) rc = cog_chat_completions_request_budget(app->provider, &request, &budget);
+        else if (app->runtime_config.session.max_turn_events)
+            rc = cog_provider_preflight(app->provider, &request, COG_PROVIDER_PREFLIGHT_COMPLETE);
+    }
+    if (can_fold && (rc == COG_ERROR_LIMIT || (rc == COG_OK &&
+        (app->compaction.force || pressure || budget.allowed_output < budget.requested_output)))) {
+        rc = cli_summary_send(app, reset);
+        if (rc == COG_OK) {
+            app->compaction.force = false; *next = CLI_MODEL;
+            return COG_OK;
+        }
+    } else if (app->compaction.force && rc == COG_OK) rc = COG_ERROR_LIMIT;
+    app->compaction.force = false;
     const bool local_limit = rc == COG_ERROR_LIMIT;
+    if (local_limit && app->frontend && app->frontend->error)
+        app->frontend->error(app, "Context budget exhausted. Shorten the input, fork earlier or select a larger model.", rc);
     if (rc == COG_OK && app->runtime_config.session.max_turn_events) {
         /* A durable dispatch marker denotes possible transport admission. */
         rc = cog_session_start_turn_request(app->session);
@@ -113,6 +141,7 @@ cog_result_t cog_cli_begin_request(cog_cli_app_t *app, bool reset, cog_state_t *
     if(rc==COG_OK)rc = cog_provider_send(app->provider, &request);
     if (rc == COG_OK) {
         if (reset) reset_turn(app);
+        app->compaction.used = previous;
         app->request_serial++; app->provider_active = true;
         *next = CLI_MODEL;
     }
@@ -189,6 +218,12 @@ static cog_result_t process_finish(cog_cli_app_t *app, cog_state_t *next)
             if (!app->calls[i].begun || !app->calls[i].ended) outcome = COG_ERROR_PROTOCOL;
     } else if (outcome == COG_OK && app->call_count != 0U) outcome = COG_ERROR_PROTOCOL;
     cog_cli_observation_provider_end(app, outcome, error_result == COG_OK ? error.http_status : 0);
+    if (error_result == COG_OK && error.kind == COG_PROVIDER_ERROR_CONTEXT &&
+        !app->compaction.retried && !app->accepted && !app->effects &&
+        !app->cancelling && !app->shutdown && error.replay_safe && !error.output_accepted) {
+        app->compaction.retried = true; app->compaction.force = true;
+        return cog_cli_begin_request(app, true, next);
+    }
     if (outcome != COG_OK && outcome != COG_ERROR_ABORTED && !app->cancelling && !app->shutdown) {
         uint32_t delay = 100U;
         if (error_result == COG_OK && error.retry_after_ms != 0U) delay = error.retry_after_ms;
@@ -209,7 +244,8 @@ static cog_result_t process_finish(cog_cli_app_t *app, cog_state_t *next)
         cog_result_t saved = cog_cli_finish_partial(app, outcome);
         *next = CLI_IDLE;
         if (saved != COG_OK) return saved;
-        if (truncated && app->headless != NULL && app->headless->socket_conversation) return COG_OK;
+        if ((truncated || (error_result == COG_OK && error.kind == COG_PROVIDER_ERROR_CONTEXT)) &&
+            app->headless != NULL && app->headless->socket_conversation) return COG_OK;
         return outcome == COG_ERROR_ABORTED ? COG_OK : outcome;
     }
     cog_result_t rc = append_turn(app, COG_MESSAGE_COMPLETE, app->call_count != 0U);
@@ -246,6 +282,48 @@ static cog_result_t copy_opaque(cog_cli_app_t *app, const cog_message_opaque_t *
 static cog_result_t accept_delta(cog_cli_app_t *app, cog_state_t *next)
 {
     const cog_provider_delta_t *d = &app->delta;
+    if (app->compaction.active) {
+        cli_compaction_t *c = &app->compaction;
+        if (d->sequence != ++c->sequence) return COG_ERROR_PROTOCOL;
+        if (d->kind == COG_PROVIDER_DELTA_TEXT && !app->cancelling) {
+            if (d->data_len > COG_SUMMARY_TEXT_BYTES - c->length) {
+                app->deferred_error = COG_ERROR_LIMIT;
+                app->cancelling = true;
+                return cog_provider_cancel(app->provider);
+            }
+            if (d->data_len) memcpy(c->text + c->length, d->data, d->data_len);
+            c->length += d->data_len;
+        } else if (d->kind == COG_PROVIDER_DELTA_FINISH) {
+            c->active = false; app->provider_active = false;
+            cog_result_t rc = d->outcome;
+            if (app->deferred_error != COG_OK) rc = app->deferred_error;
+            if (rc == COG_OK && (app->cancelling || app->shutdown)) rc = COG_ERROR_ABORTED;
+            if (rc == COG_OK && (!c->length || d->finish_reason != COG_FINISH_REASON_STOP)) rc = COG_ERROR_LIMIT;
+            cog_cli_observation_provider_end(app, rc, 0);
+            if (rc == COG_OK) {
+                c->text[c->length] = 0;
+                c->pending.text = c->text; c->pending.text_bytes = c->length;
+                rc = cog_session_summary_add(app->session, &c->pending);
+                if (rc == COG_OK) {
+                    rc = cog_cli_save(app);
+                    if (rc != COG_OK) { app->recovery = true; return rc; }
+                }
+            }
+            if (rc == COG_OK) return cog_cli_begin_request(app, c->reset, next);
+            if (rc != COG_ERROR_ABORTED && app->frontend && app->frontend->error)
+                app->frontend->error(app, "Summary unavailable. Continue the leaf, fork earlier or select a larger model.", rc);
+            reset_turn(app);
+            *next = CLI_IDLE;
+            cog_result_t saved = cog_cli_finish_partial(app, rc);
+            if (saved != COG_OK) return saved;
+            return rc == COG_ERROR_ABORTED || (app->headless && app->headless->socket_conversation) ? COG_OK : rc;
+        } else if (d->kind != COG_PROVIDER_DELTA_TEXT && d->kind != COG_PROVIDER_DELTA_USAGE &&
+                   d->kind != COG_PROVIDER_DELTA_OPAQUE && !app->cancelling) {
+            app->deferred_error = COG_ERROR_PROTOCOL; app->cancelling = true;
+            return cog_provider_cancel(app->provider);
+        }
+        return COG_OK;
+    }
     if (d->sequence != app->sequence + 1U || app->sequence == UINT64_MAX) return COG_ERROR_PROTOCOL;
     app->sequence = d->sequence;
     if (d->kind == COG_PROVIDER_DELTA_FINISH) return process_finish(app, next);
@@ -402,6 +480,7 @@ static cog_handler_result_t input(cog_core_t *core, const cog_event_t *event)
     if (r.status != COG_OK) return r;
     app->display_sequence++;
     app->continuation_required = false;
+    app->compaction.retried = false; app->compaction.force = false;
     app->active = true; app->accepted = false; app->effects = false;
     app->cancelling = false; app->retries = 0U; app->rounds = 0U; app->observation_retry = false;
     if (app->now > UINT64_MAX - app->opts.max_turn_ms) { r.status = COG_ERROR_LIMIT; return r; }
