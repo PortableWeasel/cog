@@ -4,7 +4,11 @@
 #include <cog/session_summary.h>
 #include <cog/provider.h>
 #include "cli_capacity.h"
+typedef enum cli_summary_state { CLI_SUMMARY_NONE, CLI_SUMMARY_RUNNING, CLI_SUMMARY_COMPLETED, CLI_SUMMARY_FAILED } cli_summary_state_t;
 typedef struct cli_compaction {
+    cli_summary_state_t state;
+    cog_result_t error;
+    uint64_t attempt;
     cog_session_summary_t used, pending;
     const cog_session_node_t *nodes[CLI_NODES]; /* Selected root-to-tip projection. */
     char text[COG_SUMMARY_TEXT_BYTES + 1U];

@@ -13,7 +13,8 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as tmp:
     root = Path(tmp)
     requests = []
     summaries = []
-    reject = set()
+    reject = {}
+    disconnect = set()
     summary_failure = []
     class Peer(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
@@ -31,9 +32,12 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as tmp:
             else:
                 requests.append(req)
                 prompt = rows[-1]["content"]
-                if prompt in reject:
-                    reject.remove(prompt)
-                    body = b'{"error":{"code":"context_length_exceeded"}}'
+                if prompt in disconnect:
+                    self.close_connection = True
+                    return
+                if reject.get(prompt):
+                    code = reject[prompt].pop()
+                    body = json.dumps({"error":{"code":code,"message":"context_length_exceeded"}}).encode()
                     self.send_response(400)
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
@@ -57,7 +61,7 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as tmp:
               "models":{"m":{"service-id":"budget-model","context-window-tokens":1400,"tool-calls":"none"}},
               "providers":{"lab":{"protocol":"openai.chat-completions","base-url":
                 f"http://127.0.0.1:{peer.server_port}/v1","models":{"m":{}}}},
-              "profiles":{"p":{"provider":"lab","model":"m","limits":{"max-output-tokens":160}}},
+              "profiles":{"p":{"provider":"lab","model":"m","limits":{"max-output-tokens":160,"max-retries":0}}},
               "defaults":{"profile":"p","tool-policy":"deny"}}
     settings = cfg / "settings.json"
     settings.write_text(json.dumps(schema))
@@ -86,6 +90,41 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as tmp:
         launch("--fork","root","--from-node","2","--prompt","Early fork")
         assert all(row.get("name") != "conversation_summary" for row in requests[-1]["messages"])
         assert draft(0) in [row.get("content") for row in requests[-1]["messages"]]
+        # Relax the local window and exercise definitive remote rejections independently.
+        schema["models"]["m"]["context-window-tokens"] = 20000
+        settings.write_text(json.dumps(schema))
+        for session, code, refusals, ok in [
+            ("refused-once", "context_length_exceeded", 1, True),
+            ("refused-twice", "context_length_exceeded", 2, False),
+            ("unknown-code", "bad_request", 1, False),
+            ("ambiguous", None, 1, False),
+            ("failed-summary", "context_length_exceeded", 1, False),
+        ]:
+            launch("--session", session, "--prompt", "First old exchange")
+            prompt = "next turn " + session
+            if code:
+                reject[prompt] = [code] * refusals
+            else:
+                disconnect.add(prompt)
+            if session == "failed-summary":
+                summary_failure.append(True)
+            before = len(summaries)
+            launch("--resume", session, "--prompt", prompt, ok=ok)
+            sends = [req for req in requests if req["messages"][-1]["content"] == prompt]
+            rebuild = code == "context_length_exceeded" and not summary_failure
+            assert len(sends) == (2 if rebuild else 1), (session, sends)
+            assert len(summaries) - before == (1 if code == "context_length_exceeded" else 0)
+            if rebuild:
+                assert any(row.get("name") == "conversation_summary" for row in sends[-1]["messages"])
+            summary_failure.clear()
+        for i in range(5):
+            launch("--session" if not i else "--resume", "smaller", "--prompt", draft(i))
+        before = len(summaries)
+        schema["models"]["m"]["context-window-tokens"] = 1150
+        schema["models"]["m"]["service-id"] = "smaller-model"
+        settings.write_text(json.dumps(schema))
+        launch("--resume", "smaller", "--prompt", draft(5))
+        assert len(summaries) > before and requests[-1]["model"] == "smaller-model"
     finally:
         peer.shutdown()
         peer.server_close()
