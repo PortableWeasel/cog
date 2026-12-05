@@ -30,7 +30,7 @@ static void count_pages(cog_store_t *store)
     (void)printf("%zu\n", count);
 }
 
-static void seed(cog_store_t *store)
+static void seed(cog_store_t *store, bool dense_summaries)
 {
     cog_store_owner_t owner;
     cog_store_checkpoint_t checkpoint;
@@ -57,7 +57,8 @@ static void seed(cog_store_t *store)
     cog_result_t rc = cog_session_summary_view(session, NULL, &previous);
     if (rc != COG_ERROR_NOT_FOUND) CHECK(rc);
     uint64_t last = 0;
-    for (size_t i = view.node_count; i < 802U; ++i) {
+    size_t cutoff = dense_summaries ? 196U : 796U;
+    for (size_t i = view.node_count; i < cutoff + 6U; ++i) {
         char text[64];
         uint64_t id = view.node_id_high_water + 1U + (i - view.node_count);
         int bytes = snprintf(text, sizeof(text), i % 2U ? "answer-%" PRIu64 : "question-%" PRIu64, id);
@@ -66,12 +67,18 @@ static void seed(cog_store_t *store)
                                  .content=text, .content_len=(size_t)bytes};
         cog_session_node_t *node = NULL;
         CHECK(cog_session_append(session, &message, &node));
-        if (i == 795U) last = cog_node_data(node)->node_id;
+        if (dense_summaries && i % 2U && i + 1U < cutoff) {
+            cog_session_summary_t entry = {.previous_id=previous.summary_id, .first_node_id=1U,
+                .last_node_id=id, .message_count=i+1U, .text="Covered.", .text_bytes=8U};
+            CHECK(cog_session_summary_add(session, &entry));
+            CHECK(cog_session_summary_view(session, NULL, &previous));
+        }
+        if (i + 1U == cutoff) last = cog_node_data(node)->node_id;
     }
     static const char summary[] = "Previously summarized decisions.";
     cog_session_summary_t record = {.previous_id=previous.summary_id,
         .first_node_id=previous.summary_id ? previous.first_node_id : 1U, .last_node_id=last,
-        .message_count=previous.message_count + (796U - view.node_count),
+        .message_count=dense_summaries ? cutoff : previous.message_count + (cutoff - view.node_count),
         .text=summary, .text_bytes=sizeof(summary)-1U};
     CHECK(cog_session_summary_add(session, &record));
     CHECK(cog_store_save(store, session));
@@ -86,7 +93,8 @@ int main(int argc, char **argv)
     cog_store_config_t config = {.base_dir=argv[1], .require_owner=true, .max_record_bytes=8U*1024U*1024U};
     CHECK(cog_store_new(&store, &config));
     if (!strcmp(argv[2], "inspect")) count_pages(store);
-    else if (!strcmp(argv[2], "seed")) seed(store);
+    else if (!strcmp(argv[2], "seed")) seed(store, false);
+    else if (!strcmp(argv[2], "dense")) seed(store, true);
     else return 2;
     cog_store_free(store);
     return 0;

@@ -54,5 +54,14 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Peer) as peer, tempfile.TemporaryDire
         assert [row.get("content") for row in requests[-1]] == [
             "question-1", "answer-2", "question-3", "answer-4", "Archived fork"]
         assert len(requests) == 3
+
+        # A small model can fill the summary table before reaching the node limit.
+        dense = root / "dense"
+        dense.mkdir()
+        subprocess.run([fixture, dense, "dense"], check=True)
+        subprocess.run([cli, "--profile", "p", "--store", dense, "--resume", "root", "--prompt", "Continue"],
+                       env=env, check=True, timeout=15)
+        assert int(subprocess.check_output([fixture, dense, "inspect"])) == 1
+        assert len(requests) == 4 and requests[-1][-1]["content"] == "Continue"
     finally:
         peer.shutdown()
