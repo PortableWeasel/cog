@@ -50,3 +50,19 @@ CTest: `scenario-test_14_conversation_fork`.
 
 - OVERFLOW history array count retry writes no entries; session mutation invalidates nested views, so send before mutating or copy owned deep message storage.
 - Attempt changing a fork-shared ancestor ledger fails; adding a result for an ancestor from the wrong branch fails atomically.
+
+## Forking across a stored page
+
+The fenced file store seals previously summarized exchanges into immutable
+history pages between turns. The runtime starts checking at three quarters
+of its resident node capacity. Instruction anchors, shared fork points,
+pending tools and child admissions protect the affected exchanges. Saved
+Sessions reads older pages with a per-session cursor. The original node IDs,
+messages and tool receipts can be inspected after a process restart.
+
+An explicit fork at an archived node seals the current branch and restores
+the target ancestry. A completed background job is visible only on paths
+containing its original launch and receipt. Job, audit and node identities
+are never reissued. If storage publication fails, check free disk space,
+quota and write permission for the configured store, then reopen it. The
+last published manifest determines the resumable checkpoint.

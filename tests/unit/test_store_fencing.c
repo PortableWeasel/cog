@@ -6,6 +6,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <cog/session_store.h>
 #include <cog/session_pages.h>
+#include <cog/session_summary.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -577,7 +578,8 @@ static void history_page_rollover(const char *base)
     cog_store_owner_guard_t *guard = NULL;
     CHECK(cog_store_owner_acquire(db,"paged",owner,&guard)==COG_OK);
     cog_session_t *live = NULL;
-    cog_session_config_t cfg = {.id="paged", .max_nodes=12U, .max_payload_bytes=32768U, .max_turn_events=12U};
+    cog_session_config_t cfg = {.id="paged", .max_nodes=12U, .max_payload_bytes=32768U, .max_turn_events=12U,
+                                .max_contexts=4U, .max_context_bindings=1U, .max_context_bytes=2048U};
     CHECK(cog_session_new(&live,&cfg)==COG_OK);
     for (uint64_t n = 1U; n <= 22U; ++n) {
         cog_message_t message = {.role=n%2U ? COG_MESSAGE_ROLE_USER : COG_MESSAGE_ROLE_ASSISTANT,
@@ -585,11 +587,18 @@ static void history_page_rollover(const char *base)
         cog_session_node_t *node = NULL;
         CHECK(cog_session_append(live,&message,&node)==COG_OK);
         CHECK(cog_node_data(node)->node_id==n);
+        if (n == 10U || n == 16U) {
+            cog_session_summary_t summary = {.first_node_id=1U, .last_node_id=n,
+                .previous_id=n == 10U ? 0U : 1U, .message_count=n, .text="summary", .text_bytes=7U};
+            CHECK(cog_session_summary_add(live,&summary)==COG_OK);
+        }
         CHECK(cog_store_save(db,live)==COG_OK);
         if (n == 10U || n == 16U) {
             uint64_t ids[6];
             for (size_t i=0;i<6U;++i) ids[i]=n-7U+i;
             if (n == 10U) {
+                CHECK(cog_store_page_history(db,guard,live,ids+1U,5U)==COG_ERROR_INVALID_ARG);
+                CHECK(cog_store_page_history(db,guard,live,ids,5U)==COG_ERROR_INVALID_ARG);
                 enabled=true; trigger=1U; boundary=0U; crash_fault=false;
                 CHECK(cog_store_page_history(db,guard,live,ids,6U)==COG_ERROR_IO);
                 enabled=false;

@@ -1912,6 +1912,34 @@ cog_result_t cog_store_page_history(cog_store_t *s, cog_store_owner_guard_t *g,
     if (!ids || !count || count >= live->node_count) return COG_ERROR_INVALID_ARG;
     for (size_t i = 0U; i < count; ++i)
         if (!ids[i] || (i && ids[i] <= ids[i-1U])) return COG_ERROR_INVALID_ARG;
+    cog_session_summary_t coverage;
+    rc = cog_session_summary_view(live, NULL, &coverage);
+    if (rc != COG_OK) return rc;
+    if (ids[0] <= coverage.first_node_id || ids[count - 1U] >= coverage.last_node_id)
+        return COG_ERROR_INVALID_ARG;
+    /* Walk the active path backwards. A sealed run must begin with a user
+     * input and end with a final assistant. A fork point protects the
+     * shared prefix required by every other resident branch. */
+    size_t remaining = count;
+    bool in_run = false;
+    const cog_message_t *first = NULL;
+    for (const cog_session_node_t *n = cog_session_active(live); n; n = cog_node_parent(n)) {
+        const cog_node_data_t *row = cog_node_data(n);
+        const cog_session_node_t *child = cog_node_first_child(n);
+        if (remaining && child && cog_node_next_sibling(child)) return COG_ERROR_INVALID_STATE;
+        bool selected = remaining && ids[remaining - 1U] == row->node_id;
+        if (selected) {
+            const cog_message_t *m = row->message;
+            if (m->status != COG_MESSAGE_COMPLETE || m->role == COG_MESSAGE_ROLE_SYSTEM ||
+                (m->role == COG_MESSAGE_ROLE_USER && m->name) ||
+                (!in_run && (m->role != COG_MESSAGE_ROLE_ASSISTANT || m->tool_call_count)))
+                return COG_ERROR_INVALID_ARG;
+            first = m;
+            --remaining;
+        } else if (in_run && first->role != COG_MESSAGE_ROLE_USER) return COG_ERROR_INVALID_ARG;
+        in_run = selected;
+    }
+    if (remaining || (in_run && first->role != COG_MESSAGE_ROLE_USER)) return COG_ERROR_INVALID_ARG;
     cog_session_snapshot_t original;
     rc = cog_session_snapshot_view(live, &original);
     if (rc != COG_OK) return rc;
@@ -2008,6 +2036,74 @@ static bool same_page_path(const cog_session_snapshot_t *a, const cog_session_sn
     return true;
 }
 
+/* A newly selected archived fork needs exactly its prior ancestry. Loading
+ * later siblings into the active page would immediately re-trigger pressure
+ * on a short fork and retain configuration from the abandoned continuation. */
+static cog_result_t publish_fork_page(cog_store_t *s, cog_store_owner_guard_t *g,
+    cog_session_t *live, const cog_session_snapshot_t *old, uint64_t target, uint64_t branch)
+{
+    cog_session_snapshot_t next = *old;
+    const cog_node_data_t *tip = node_find(old, target);
+    if (!tip || !tip->message || tip->message->status != COG_MESSAGE_COMPLETE) return COG_ERROR_INVALID_STATE;
+    cog_node_data_t *nodes = calloc(old->node_count, sizeof(*nodes));
+    cog_turn_admission_t *events = old->turn_event_count ? calloc(old->turn_event_count, sizeof(*events)) : NULL;
+    cog_tool_ledger_record_t *ledger = old->ledger_count ? calloc(old->ledger_count, sizeof(*ledger)) : NULL;
+    cog_tool_job_record_t *jobs = old->tool_job_count ? calloc(old->tool_job_count, sizeof(*jobs)) : NULL;
+    cog_session_context_binding_t *bindings = old->context_binding_count ?
+        calloc(old->context_binding_count, sizeof(*bindings)) : NULL;
+    cog_session_context_t *contexts = old->context_count ? calloc(old->context_count, sizeof(*contexts)) : NULL;
+    cog_result_t rc = (!nodes || (old->turn_event_count && !events) || (old->ledger_count && !ledger) ||
+        (old->tool_job_count && !jobs) ||
+        (old->context_binding_count && !bindings) || (old->context_count && !contexts)) ? COG_ERROR_NOMEM : COG_OK;
+    size_t start = old->node_count;
+    for (const cog_node_data_t *n = tip; rc == COG_OK && n; n = node_find(old, n->parent_id)) {
+        if (!start) { rc = COG_ERROR_PROTOCOL; break; }
+        nodes[--start] = *n;
+    }
+    next.nodes = nodes ? nodes + start : NULL;
+    next.node_count = old->node_count - start;
+    next.turn_events = events; next.turn_event_count = 0U;
+    next.ledger = ledger; next.ledger_count = 0U;
+    next.tool_jobs = jobs; next.tool_job_count = 0U;
+    next.context_bindings = bindings; next.context_binding_count = 0U;
+    next.contexts = contexts; next.context_count = 0U;
+    for (size_t i = 0; rc == COG_OK && i < old->turn_event_count; ++i)
+        if (node_find(&next, old->turn_events[i].node_id)) events[next.turn_event_count++] = old->turn_events[i];
+    for (size_t i = 0; rc == COG_OK && i < old->ledger_count; ++i)
+        if (node_find(&next, old->ledger[i].assistant_node_id)) ledger[next.ledger_count++] = old->ledger[i];
+    /* Job visibility is determined by its launch and receipt ancestry. All
+     * jobs on the previous branch remain inspectable in its sealed head.
+     * audit_high_water below prevents a later fork from reissuing a job ID. */
+    for (size_t i = 0; rc == COG_OK && i < old->tool_job_count; ++i) {
+        const cog_tool_job_record_t *job = &old->tool_jobs[i];
+        if (!node_find(&next, job->assistant_node_id)) continue;
+        if (job->receipt_node_id && !node_find(&next, job->receipt_node_id)) {
+            rc = COG_ERROR_INVALID_STATE;
+            break;
+        }
+        jobs[next.tool_job_count++] = *job;
+    }
+    for (size_t i = 0; rc == COG_OK && i < old->context_binding_count; ++i) {
+        uint64_t anchor = old->context_bindings[i].anchor_node_id;
+        if (!anchor || node_find(&next, anchor)) bindings[next.context_binding_count++] = old->context_bindings[i];
+    }
+    for (size_t i = 0; rc == COG_OK && i < old->context_count; ++i) {
+        cog_session_summary_t summary;
+        cog_result_t decoded = cog_session_summary_decode(&old->contexts[i], &summary);
+        if (decoded == COG_OK && !node_find(&next, summary.last_node_id)) continue;
+        if (decoded != COG_OK && decoded != COG_ERROR_NOT_FOUND) { rc = decoded; break; }
+        contexts[next.context_count++] = old->contexts[i];
+    }
+    next.active_node_id = target;
+    next.node_id_high_water = live->next_node_id - 1U; next.audit_high_water = live->audit_high_water;
+    next.context_high_water = live->context_high_water; next.context_binding_high_water = live->context_binding_high_water;
+    next.turn_branch_id = branch; next.turn_fork_node_id = target;
+    next.selected_context_binding_id = tip->context_binding_id;
+    if (rc == COG_OK) rc = publish_page(s, g, live, &next);
+    free(contexts); free(bindings); free(jobs); free(ledger); free(events); free(nodes);
+    return rc;
+}
+
 cog_result_t cog_store_restore_fork_page(cog_store_t *s, cog_store_owner_guard_t *g,
                                          cog_session_t *live, uint64_t node_id)
 {
@@ -2050,18 +2146,8 @@ cog_result_t cog_store_restore_fork_page(cog_store_t *s, cog_store_owner_guard_t
     rc = page_guard(s, g, live);
     if (rc == COG_OK) rc = cog_session_snapshot_view(best, &old);
     const cog_node_data_t *target = rc == COG_OK ? node_find(&old, node_id) : NULL;
-    if (rc == COG_OK && (!target || !paging_idle(best) || unresolved(&old) || pending_jobs(&old) ||
-                        old.tool_job_count != head.tool_job_count)) rc = COG_ERROR_INDETERMINATE;
-    if (rc == COG_OK) {
-        old.node_id_high_water = head.node_id_high_water;
-        old.audit_high_water = head.audit_high_water;
-        old.context_high_water = head.context_high_water;
-        old.context_binding_high_water = head.context_binding_high_water;
-        old.turn_branch_id = high_branch + 1U;
-        old.turn_fork_node_id = node_id;
-        old.selected_context_binding_id = target->context_binding_id;
-        rc = publish_page(s, g, live, &old);
-    }
+    if (rc == COG_OK && (!target || !paging_idle(best) || unresolved(&old) || pending_jobs(&old))) rc = COG_ERROR_INDETERMINATE;
+    if (rc == COG_OK) rc = publish_fork_page(s, g, live, &old, node_id, high_branch + 1U);
     cog_session_free(best);
     return rc;
 }
