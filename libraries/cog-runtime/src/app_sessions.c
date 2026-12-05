@@ -405,11 +405,14 @@ cog_result_t cli_page_idle_history(cog_cli_app_t *app)
     const size_t capacity = app->runtime_config.session.max_nodes ? app->runtime_config.session.max_nodes : CLI_NODES;
     cog_session_snapshot_t view;
     cog_result_t rc = cog_session_snapshot_view(app->session, &view);
-    if (rc != COG_OK || capacity < 8U || view.node_count < capacity - capacity / 4U) return rc;
+    if (rc != COG_OK || capacity < 8U) return rc;
+    bool summaries_full = cli_summary_records_pressure(&view);
+    if (!summaries_full && view.node_count < capacity - capacity / 4U) return COG_OK;
     uint64_t ids[CLI_NODES];
     size_t count = 0U;
     rc = cli_summary_page_nodes(app, ids, CLI_NODES, &count);
-    if (rc == COG_ERROR_NOT_FOUND || (rc == COG_OK && count < capacity / 8U)) return COG_OK;
+    size_t minimum = summaries_full ? 1U : capacity / 8U;
+    if (rc == COG_ERROR_NOT_FOUND || (rc == COG_OK && count < minimum)) return COG_OK;
     if (rc != COG_OK) return rc;
     rc = cog_store_page_history(app->store, app->guard, app->session, ids, count);
     if (rc == COG_ERROR_INDETERMINATE) app->recovery = true;

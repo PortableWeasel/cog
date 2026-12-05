@@ -32,6 +32,7 @@ cog_result_t cli_summary_project(struct cog_cli_app *app, const cog_session_node
 cog_result_t cli_summary_for_check(struct cog_cli_app *app, const cog_session_node_t *tip, size_t *count, bool minimal);
 cog_result_t cli_summary_page_nodes(struct cog_cli_app *app, uint64_t *ids, size_t capacity, size_t *count);
 cog_result_t cli_page_idle_history(struct cog_cli_app *app);
+bool cli_summary_records_pressure(const cog_session_snapshot_t *snapshot);
 bool cli_summary_storage_pressure(struct cog_cli_app *app);
 cog_result_t cli_summary_send(struct cog_cli_app *app, bool reset);
 #endif

@@ -187,6 +187,14 @@ cog_result_t cli_summary_page_nodes(cog_cli_app_t *app, uint64_t *ids, size_t ca
         if (c->eligible[i]) ids[out++] = cog_node_data(c->nodes[i])->node_id;
     return COG_OK;
 }
+bool cli_summary_records_pressure(const cog_session_snapshot_t *snapshot)
+{
+    size_t records = 0;
+    for (size_t i = 0; i < snapshot->context_count; ++i)
+        if (!strcmp(snapshot->contexts[i].namespace_id, COG_SUMMARY_NAMESPACE)) ++records;
+    return records >= SUMMARY_RECORDS - SUMMARY_RECORDS / 4U;
+}
+
 bool cli_summary_storage_pressure(cog_cli_app_t *app)
 {
     if (!cli_chat_compactable(app)) return false;
