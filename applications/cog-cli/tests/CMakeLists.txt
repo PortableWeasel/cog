@@ -657,3 +657,10 @@ if(TARGET test_job_recovery)
         ${CMAKE_CURRENT_SOURCE_DIR}/run_job_recovery.py ${PROJECT_BINARY_DIR} $<TARGET_FILE:test_job_recovery>)
     set_tests_properties(cli-installed-job-recovery PROPERTIES TIMEOUT 30 LABELS "scenario;installed")
 endif()
+
+add_executable(seed_history_page seed_history_page.c)
+target_link_libraries(seed_history_page PRIVATE cog::core)
+add_test(NAME cli-archived-fork COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/run_history_pages.py $<TARGET_FILE:cog-cli>
+    $<TARGET_FILE:seed_history_page> ${CMAKE_BINARY_DIR})
+set_tests_properties(cli-archived-fork PROPERTIES TIMEOUT 60 LABELS "scenario")
