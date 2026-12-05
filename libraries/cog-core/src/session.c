@@ -4,6 +4,7 @@
  * the persistence boundary; private pointer layouts are never wire records.
  */
 #define _POSIX_C_SOURCE 200809L
+#include "turn_diagnostic_internal.h"
 #include "cog/session.h"
 #include "session_internal.h"
 #include <stdalign.h>
@@ -310,7 +311,7 @@ typedef enum insertion_mode {
 } insertion_mode_t;
 
 static cog_result_t insert(cog_session_t *s, cog_session_node_t *parent,
-    const cog_message_t *m, cog_session_node_t **out, insertion_mode_t mode)
+    const cog_message_t *m, cog_session_node_t **out, insertion_mode_t mode, const char *diagnostic)
 {
     const bool job_result = mode == INSERT_JOB_RESULT;
     const bool reconciliation = mode == INSERT_RECONCILIATION || job_result;
@@ -349,6 +350,7 @@ static cog_result_t insert(cog_session_t *s, cog_session_node_t *parent,
         if (a->shared || parent != s->active) return COG_ERROR_INVALID_STATE;
     }
     copy_message(&measure, m, NULL);
+    if (diagnostic) (void)pack_string(&measure, diagnostic);
     if (measure.failed) return COG_ERROR_LIMIT;
     for (size_t i = 0U; i < s->max_nodes; ++i) if (!s->nodes[i].used) { n = &s->nodes[i]; break; }
     if (n == NULL) return COG_ERROR_LIMIT;
@@ -363,6 +365,7 @@ static cog_result_t insert(cog_session_t *s, cog_session_node_t *parent,
     (void)memset(n, 0, sizeof(*n));
     pack_t p = {payload, 0U, false};
     copy_message(&p, m, &n->message);
+    if (diagnostic) n->data.raw_response = pack_string(&p, diagnostic);
     n->payload = payload;
     n->data.node_id = s->next_node_id++;
     n->data.context_binding_id = (parent == s->active || (parent && parent->data.node_id == s->turn_fork_node_id)) ? s->selected_context_binding_id :
@@ -649,12 +652,22 @@ cog_result_t cog_session_add_message(cog_session_t *s, cog_session_node_t *paren
     const cog_message_t *m, cog_session_node_t **out)
 {
     if (s == NULL || m == NULL) return COG_ERROR_NULL_PTR;
-    return insert(s, parent, m, out, INSERT_MESSAGE);
+    return insert(s, parent, m, out, INSERT_MESSAGE, NULL);
 }
 cog_result_t cog_session_append(cog_session_t *s, const cog_message_t *m, cog_session_node_t **out)
 {
     if (s == NULL || m == NULL) return COG_ERROR_NULL_PTR;
-    return insert(s, s->active, m, out, INSERT_MESSAGE);
+    return insert(s, s->active, m, out, INSERT_MESSAGE, NULL);
+}
+
+cog_result_t cog_session_append_diagnostic(cog_session_t *s, const cog_message_t *m,
+    const cog_turn_diagnostic_t *diagnostic, cog_session_node_t **out)
+{
+    if (!s || !m || !diagnostic) return COG_ERROR_NULL_PTR;
+    if (m->role != COG_MESSAGE_ROLE_ASSISTANT) return COG_ERROR_INVALID_ARG;
+    char record[COG_DIAGNOSTIC_BYTES];
+    cog_result_t rc = cog_turn_diagnostic_encode(diagnostic, record);
+    return rc == COG_OK ? insert(s, s->active, m, out, INSERT_MESSAGE, record) : rc;
 }
 
 cog_result_t cog_session_start_turn_request(cog_session_t *s)
@@ -831,7 +844,7 @@ cog_result_t cog_session_commit_ready_turn_events(cog_session_t *s, uint64_t bra
         char name[COG_TURN_EVENT_NAME_BYTES];
         cog_message_t message;
         cog_result_t rc = cog_turn_event_message(&row->event, name, &message);
-        if (rc == COG_OK) rc = insert(s, tail, &message, &tail, INSERT_MESSAGE);
+        if (rc == COG_OK) rc = insert(s, tail, &message, &tail, INSERT_MESSAGE, NULL);
         if (rc != COG_OK) {
             /* No external call can observe this private suffix. At a fork
              * the original leaf is on a sibling path, so unlink explicitly. */
@@ -908,7 +921,7 @@ static cog_result_t legacy(cog_session_t *s, cog_session_node_t *parent,
     if (s == NULL || text == NULL) return COG_ERROR_NULL_PTR;
     if (unresolved(s)) return COG_ERROR_INVALID_STATE;
     m.role = COG_MESSAGE_ROLE_ASSISTANT; m.content = text; m.content_len = strlen(text); m.name = name;
-    rc = insert(s, parent, &m, &n, INSERT_LEGACY_INSPECTION);
+    rc = insert(s, parent, &m, &n, INSERT_LEGACY_INSPECTION, NULL);
     if (rc != COG_OK) return rc;
     n->data.role = role; n->data.message = NULL;
     n->data.tool_name = n->message.name;
@@ -1045,7 +1058,7 @@ cog_result_t cog_session_reconcile_tool(cog_session_t *s, cog_session_node_t *n,
         strcmp(result->tool_call_id, id) != 0 || result->content_len == 0U || result->status != COG_MESSAGE_COMPLETE)
         return COG_ERROR_INVALID_ARG;
     if (l->audit_count == AUDITS_PER_CALL || s->audit_high_water == UINT64_MAX) return COG_ERROR_LIMIT;
-    rc = insert(s, s->active, result, &r, INSERT_RECONCILIATION);
+    rc = insert(s, s->active, result, &r, INSERT_RECONCILIATION, NULL);
     if (rc != COG_OK) return rc;
     rc = audit_add(s, l, resolution, true, r->message.content, r->message.content_len);
     if (out != NULL) *out = r;
@@ -1169,7 +1182,7 @@ static cog_result_t close_launch(cog_session_t *s, cog_tool_job_record_t *job,
     if (m->role != COG_MESSAGE_ROLE_TOOL || m->tool_call_id == NULL || strcmp(m->tool_call_id, job->call_id) != 0)
         return COG_ERROR_INVALID_ARG;
     cog_session_node_t *result = NULL;
-    cog_result_t rc = insert(s, s->active, m, &result, INSERT_JOB_RESULT);
+    cog_result_t rc = insert(s, s->active, m, &result, INSERT_JOB_RESULT, NULL);
     if (rc != COG_OK) return rc;
     if (out != NULL) *out = result;
     return audit_add(s, l, next, recovery, recovery ? result->message.content : NULL,

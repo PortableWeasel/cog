@@ -14,6 +14,7 @@
 add_library(cog-core
     src/message.c
     src/turn_event.c
+    src/turn_diagnostic.c
     src/session.c
     src/event.c
     src/state.c
