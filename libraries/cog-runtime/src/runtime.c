@@ -170,6 +170,42 @@ static cog_result_t select_snapshot(cog_runtime_t *r, cog_instruction_snapshot_t
   r->app->opts.max_tool_rounds = m.max_tool_rounds;
   return COG_OK;
 }
+/* Reconstruct the selected model only from the validated saved manifest.
+ * A failed leaf has no writable branch until explicit continuation. */
+static cog_result_t select_restored_snapshot(cog_runtime_t *r, cog_instruction_snapshot_t *saved)
+{
+  if (!r->resume_profile) return select_snapshot(r, saved);
+  cog_instruction_manifest_t m;
+  cog_result_t rc = cog_instruction_snapshot_view(saved, &m);
+  if (rc != COG_OK) return rc;
+  const cog_runtime_provider_config_t *provider = &r->config.provider;
+  const cog_provider_prompt_template_t *templ = provider->prompt_template;
+  if (!m.provider_connection) return select_snapshot(r, saved);
+  if (strcmp(m.provider_connection, provider->endpoint->name) ||
+      !templ || strcmp(m.template_id, templ->id) || m.template_revision != templ->revision)
+    return COG_ERROR_UNSUPPORTED;
+  if (!strcmp(m.model_id, provider->model_id) && m.max_output_tokens <= r->config.limits.max_output_tokens &&
+      m.max_context_bytes <= r->config.limits.max_context_bytes && m.max_tool_rounds <= r->config.limits.max_tool_rounds)
+    return select_snapshot(r, saved);
+  if (r->resume_source != saved) {
+    if (r->snapshot_high_water == UINT64_MAX || r->snapshot_count >= r->snapshot_capacity) return COG_ERROR_LIMIT;
+    m.model_id = provider->model_id;
+    m.snapshot_id = r->snapshot_high_water + 1U;
+    if (m.max_output_tokens > r->config.limits.max_output_tokens) m.max_output_tokens = r->config.limits.max_output_tokens;
+    if (m.max_tool_rounds > r->config.limits.max_tool_rounds) m.max_tool_rounds = r->config.limits.max_tool_rounds;
+    if (m.max_context_bytes > r->config.limits.max_context_bytes) m.max_context_bytes = r->config.limits.max_context_bytes;
+    cog_instruction_snapshot_t *candidate = NULL;
+    rc = cog_instruction_snapshot_restore(&candidate, &r->config.instruction_limits, &m,
+        COG_INSTRUCTION_EXECUTE, r->bindings, r->config.tools.binding_count, NULL);
+    if (rc != COG_OK) return rc;
+    cog_instruction_snapshot_free(r->resume_snapshot);
+    r->resume_snapshot = candidate;
+    r->resume_source = saved;
+    r->snapshot_high_water = m.snapshot_id;
+  }
+  return select_snapshot(r, r->resume_snapshot);
+}
+
 static cog_result_t current_snapshot(cog_runtime_t *r) {
   cog_session_snapshot_t state;
   cog_result_t rc = cog_session_snapshot_view(r->app->session, &state);
@@ -222,7 +258,7 @@ static cog_result_t current_snapshot(cog_runtime_t *r) {
   }
   for (size_t i = 0U; i < r->snapshot_count; i++)
     if (r->snapshots[i].context_id == selected_id) {
-      return select_snapshot(r, r->snapshots[i].snapshot);
+      return select_restored_snapshot(r, r->snapshots[i].snapshot);
     }
   return COG_ERROR_UNSUPPORTED;
 }
@@ -238,6 +274,17 @@ cog_result_t cli_runtime_cache_publish(cog_runtime_t *r,
       (runtime_snapshot_cache_t){state.context_high_water, *snapshot};
   rc = select_snapshot(r, *snapshot);
   *snapshot = NULL;
+  return rc;
+}
+cog_result_t cli_runtime_save_profile_selection(cog_cli_app_t *app)
+{
+  cog_runtime_t *r = app->runtime_owner;
+  if (!r || !r->resume_snapshot || r->instructions != r->resume_snapshot) return COG_OK;
+  cog_result_t rc = install_context(app, r->resume_snapshot);
+  if (rc == COG_OK) rc = cog_cli_save(app);
+  if (rc == COG_OK) rc = cli_runtime_cache_publish(r, &r->resume_snapshot);
+  if (rc != COG_OK) app->recovery = true;
+  else r->resume_source = NULL;
   return rc;
 }
 static cog_result_t validate_config(const cog_runtime_config_t *c, const cog_cli_configuration_t *host,
@@ -409,7 +456,7 @@ static cog_result_t validate_config(const cog_runtime_config_t *c, const cog_cli
   return COG_OK;
 }
 static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config_t *config,
-    const cog_cli_execution_admission_t *override, const cog_cli_host_runtime_config_t *installed) {
+    const cog_cli_execution_admission_t *override, const cog_cli_host_runtime_config_t *installed, bool resume_profile) {
   cog_cli_configuration_t *supplied=override==NULL ? NULL : override->configuration;
   if (out == NULL) { cog_cli_configuration_free(supplied); return COG_ERROR_NULL_PTR; }
   *out = NULL;
@@ -418,6 +465,8 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
   cog_runtime_t *r = calloc(1U, sizeof(*r));
   if (r == NULL) { cog_cli_configuration_free(supplied); return COG_ERROR_NOMEM; }
   r->config = *config;
+  r->resume_profile = resume_profile && config->mode == COG_RUNTIME_RESUME &&
+      config->instruction_mode == COG_RUNTIME_INSTRUCTIONS_PINNED;
   if (config->session.working_directory != NULL && config->store.backend != &cog_store_null_backend)
     r->config.store.required_capabilities |= COG_STORE_CAP_WORKING_DIRECTORY;
   if (config->session.max_turn_events && config->store.backend != &cog_store_null_backend)
@@ -701,13 +750,13 @@ fail:
   (void)cog_runtime_close(&r, rc);
   return rc;
 }
-cog_result_t cli_runtime_new_coordinator(cog_runtime_t **out, const cog_runtime_config_t *config,
-    const cog_cli_host_runtime_config_t *host) {
-  return runtime_create(out, config, NULL, host);
+cog_result_t cli_runtime_new_saved(cog_runtime_t **out, const cog_runtime_config_t *config,
+    const cog_cli_execution_admission_t *admission, bool resume_profile, const cog_cli_host_runtime_config_t *host) {
+  return runtime_create(out, config, admission, host, resume_profile);
 }
 cog_result_t cli_runtime_new_admitted(cog_runtime_t **out, const cog_runtime_config_t *config,
     const cog_cli_execution_admission_t *admission) {
-  return runtime_create(out, config, admission, NULL);
+  return runtime_create(out, config, admission, NULL, false);
 }
 cog_result_t cog_runtime_new(cog_runtime_t **out,const cog_runtime_config_t *config) {
   return cli_runtime_new_admitted(out,config,NULL);
@@ -1197,6 +1246,7 @@ cog_result_t cog_runtime_close(cog_runtime_t **owner, cog_result_t primary) {
   free(r->policy_storage);
   if (!r->snapshots_loaded)
     cog_instruction_snapshot_free(r->instructions);
+  cog_instruction_snapshot_free(r->resume_snapshot);
   for (size_t i = 0U; i < r->snapshot_count; i++)
     cog_instruction_snapshot_free(r->snapshots[i].snapshot);
   free(r->snapshots);

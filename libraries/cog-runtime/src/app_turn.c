@@ -165,6 +165,8 @@ cog_result_t cog_cli_begin_request(cog_cli_app_t *app, bool reset, cog_state_t *
     }
     if (can_fold && (rc == COG_ERROR_LIMIT || (rc == COG_OK &&
         (app->compaction.force || pressure || budget.allowed_output < budget.requested_output)))) {
+        rc = cli_runtime_save_profile_selection(app);
+        if (rc != COG_OK) return rc;
         rc = cli_summary_send(app, reset);
         app->compaction.state = rc == COG_OK ? CLI_SUMMARY_RUNNING : CLI_SUMMARY_FAILED;
         app->compaction.error = rc;
@@ -178,6 +180,7 @@ cog_result_t cog_cli_begin_request(cog_cli_app_t *app, bool reset, cog_state_t *
     const bool local_limit = rc == COG_ERROR_LIMIT;
     if (local_limit && app->frontend && app->frontend->error)
         app->frontend->error(app, "Context budget exhausted. Shorten the input, fork earlier or select a larger model.", rc);
+    if (rc == COG_OK) rc = cli_runtime_save_profile_selection(app);
     if (rc == COG_OK && app->runtime_config.session.max_turn_events) {
         /* A durable dispatch marker denotes possible transport admission. */
         rc = cog_session_start_turn_request(app->session);

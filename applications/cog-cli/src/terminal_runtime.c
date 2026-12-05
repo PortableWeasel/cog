@@ -279,12 +279,14 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
         .kind = COG_CLI_EXECUTION_ROOT, .configuration = configuration, .observer = observer,
         .local_child_net = local_children ? &child_net : NULL};
     if (host) {
-        rc = cli_runtime_new_coordinator(&runtime, &config, host);
+        rc = cli_runtime_new_saved(&runtime, &config, NULL, saved->explicit_profile_model, host);
         if (rc != COG_OK) fputs("cog-cli: could not open pinned headless session or initialize workers\n", stderr);
     } else {
-        rc = cli_runtime_new_admitted(&runtime, &config, &admission);
+        rc = cli_runtime_new_saved(&runtime, &config, &admission, saved->explicit_profile_model, NULL);
         configuration = NULL; /* Admission consumes the configuration on success and failure. */
     }
+    if (rc == COG_ERROR_UNSUPPORTED && pinned && !fresh)
+        fputs("cog-cli: resume with a compatible profile on the saved provider and prompt template, or start a new session\n", stderr);
     if (rc == COG_OK && pinned && !fresh && !adopt_legacy) {
         cog_instruction_manifest_t manifest;
         rc = cog_instruction_snapshot_view(runtime->instructions, &manifest);

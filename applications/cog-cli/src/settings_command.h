@@ -8,6 +8,7 @@
 typedef struct cog_cli_saved_selection {
     char directory[COG_SETTINGS_VALUE_CAPACITY];
     char agent_file[COG_SETTINGS_VALUE_CAPACITY];
+    bool explicit_profile_model;
     cog_settings_profile_t profile;
 } cog_cli_saved_selection_t;
 /** Resolve a committed named profile or agent without looking up secrets. */

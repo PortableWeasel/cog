@@ -344,6 +344,7 @@ cog_result_t cog_cli_load_selection(const char *name, const char *agent,
         rc = cog_settings_resolve_profile(selection->directory, name, model, profile);
         if (rc != COG_OK) return rc;
     }
+    selection->explicit_profile_model = name && !model && profile->schema_version;
     if (!profile->schema_version && !profile->credential_ref[0]) return COG_ERROR_NOT_FOUND;
     options->endpoint_name = !strcmp(profile->contract, "openrouter.chat-completions")
         ? "openrouter" : profile->contract;

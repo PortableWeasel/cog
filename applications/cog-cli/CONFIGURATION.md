@@ -446,8 +446,13 @@ UI path as their argument. A pinned
 headless session supports creation and compatible resume. Select the same agent
 when resuming. Its saved instruction text survives edits or removal of the
 original prompt and agent files. The coordinator owns the pinned root locally.
-Pinned resume requires a compatible provider connection, model and prompt template.
-Start a new session to use an incompatible selection.
+On pinned resume an explicitly named committed profile can select a new model
+on the saved provider connection and prompt template. The selected model must
+satisfy the saved role's model constraint. The profile can lower the saved
+ceilings. Cog keeps the saved instructions and tool grants, and binds the new
+selection to the branch before its next dispatch. An incomplete assistant leaf
+still requires explicit continuation. Raw model overrides require the original
+pinned model. Start a new session to use a different provider connection.
 The explicit legacy adoption command above runs in standalone mode.
 
 A delegate task accepts an optional `profile` name. Omitting it copies the

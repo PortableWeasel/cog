@@ -31,7 +31,9 @@ struct cog_runtime {
   cog_instruction_snapshot_t *instructions;
   runtime_snapshot_cache_t *snapshots;
   size_t snapshot_count, snapshot_capacity;
-  bool snapshots_loaded;
+  bool snapshots_loaded, resume_profile;
+  const cog_instruction_snapshot_t *resume_source;
+  cog_instruction_snapshot_t *resume_snapshot;
   cog_provider_prompt_compiler_t *compiler;
   cog_instruction_source_reader_t *reader;
   cog_runtime_t *source_owner; /**< Borrowed pinned reader/lease owner for local children;
@@ -116,13 +118,15 @@ cog_prompt_tool_policy_t cli_runtime_child_policy(const cog_runtime_t *runtime,
     const cog_prompt_tool_binding_t *binding);
 
 /** Create a pinned root with an installed UI coordinator. Host options are borrowed during construction. */
-cog_result_t cli_runtime_new_coordinator(cog_runtime_t **out, const cog_runtime_config_t *config,
+cog_result_t cli_runtime_new_saved(cog_runtime_t **out, const cog_runtime_config_t *config,
+    const cog_cli_execution_admission_t *admission, bool resume_profile,
     const cog_cli_host_runtime_config_t *host);
 cog_result_t cli_runtime_new_admitted(cog_runtime_t **out,
     const cog_runtime_config_t *config, const cog_cli_execution_admission_t *admission);
 cog_result_t cli_runtime_app_close(cog_cli_app_t **app, cog_result_t primary);
 cog_result_t cli_runtime_initial_preflight(cog_cli_app_t *app);
 cog_result_t cli_runtime_initial_context(cog_cli_app_t *app);
+cog_result_t cli_runtime_save_profile_selection(cog_cli_app_t *app);
 cog_result_t cli_runtime_admit_event(cog_runtime_t *runtime, uint64_t branch,
     const cog_turn_event_t *event, uint64_t *sequence);
 cog_result_t cli_runtime_select_for_continuation(cog_runtime_t *runtime);

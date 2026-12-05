@@ -14,6 +14,7 @@ from run_headless_local import replacements, wait_for
 
 cli, build = map(Path, sys.argv[1:3])
 posts = []
+wire = []
 
 class Provider(BaseHTTPRequestHandler):
     def do_POST(self):
@@ -22,6 +23,7 @@ class Provider(BaseHTTPRequestHandler):
         request = json.loads(body)
         prompt = request["messages"][-1]["content"]
         posts.append(prompt)
+        wire.append(request)
         if prompt == "dropped after upload":
             self.close_connection = True
             return
@@ -198,3 +200,37 @@ with tempfile.TemporaryDirectory(prefix="turn-diag-") as tmp, ExitStack() as cle
     lost = view_with(out2,ctl2,"uncertain")
     evidence = next(row for row in lost["diagnostics"].values() if row["outcome"] == "uncertain")
     assert evidence["replay_safe"] is False and posts.count("dropped after upload") == 1
+
+    # Select a smaller committed model on the saved provider and continue an
+    # interrupted pinned conversation using the original instruction bytes.
+    settings = root/"config"/"cog"
+    rules = settings/"rules.md"
+    rules.write_text("Preserve these original rules.")
+    for key,value in {
+        "prompts.fixture.file":"rules.md", "profiles.test.system-prompt":"fixture",
+        "profiles.small.provider":"local", "profiles.small.model":"smaller", "profiles.small.system-prompt":"fixture",
+        "providers.local.models.smaller":"{}", "models.smaller.service-id":"small-model",
+        "models.smaller.context-window-tokens":"2048", "profiles.small.limits.max-output-tokens":"64",
+    }.items():
+        subprocess.run([cli,"config","set",key,value],check=True,env=env)
+    subprocess.run([cli,"config","commit"],check=True,env=env)
+    path = root/"profile"
+    h,_=start("profile-host","--headless","--socket",path,"--session","profile-test","--profile","test")
+    wait_for(path.exists,[h])
+    c,log=start("profile-control","--attach","--socket",path,"--attach-json")
+    wait_for(lambda:bool(replacements(log)),[c])
+    send(c,{"type":"submit","text":"forbidden"})
+    v=view_with(log,c,"error")
+    key=next(k for k in v["diagnostics"])
+    h.terminate()
+    h.wait(timeout=8)
+    rules.write_text("An edit must not reach the model.")
+    h2,_=start("profile-host2","--headless","--socket",path,"--resume","profile-test","--profile","small")
+    wait_for(path.exists,[h2])
+    c2,log2=start("profile-control2","--attach","--socket",path,"--attach-json")
+    view_with(log2,c2,"error")
+    send(c2,{"type":"continue","node":key,"text":"smaller continuation"})
+    done=view_with(log2,c2,"completed")
+    assert wire[-1]["model"] == "small-model" and wire[-1]["max_completion_tokens"] == 64
+    assert "Preserve these original rules" in wire[-1]["messages"][0]["content"]
+    assert posts.count("smaller continuation") == 1
