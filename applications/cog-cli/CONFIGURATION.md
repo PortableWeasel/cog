@@ -372,7 +372,12 @@ most 256 output tokens and 2048 bytes. A summary is stored as assistant
 conversation data with a source range. Cog keeps instructions, pending work
 and the latest exchange verbatim. Each new fold incorporates the previous
 summary and the next complete exchanges. It saves the checkpoint before
-issuing the next user completion. The original messages remain available in
+issuing the next user completion. Up to 512 additional bytes of exact recent
+tool artifact handles and result node IDs are carried with the summary. The
+older result nodes in its covered range retain their tool call IDs, statuses
+and handles. A completed call is eligible once its exchange closes. Cog keeps
+a child's question verbatim unless its own exchange contains a successful,
+matching reply. The original messages remain available in
 session history. A fork can use only summaries on its own ancestry.
 
 If a protected input is too large, shorten the input or choose a larger model.

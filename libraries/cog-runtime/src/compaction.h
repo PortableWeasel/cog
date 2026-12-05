@@ -11,7 +11,8 @@ typedef struct cli_compaction {
     uint64_t attempt;
     cog_session_summary_t used, pending;
     const cog_session_node_t *nodes[CLI_NODES]; /* Selected root-to-tip projection. */
-    char text[COG_SUMMARY_TEXT_BYTES + 1U];
+    char text[COG_SUMMARY_TEXT_BYTES + COG_SUMMARY_REFERENCE_BYTES + 1U];
+    char references[COG_SUMMARY_REFERENCE_BYTES + 1U];
     size_t length;
     bool eligible[CLI_NODES];
     uint64_t sequence;

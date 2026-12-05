@@ -90,6 +90,9 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as tmp:
         launch("--fork","root","--from-node","2","--prompt","Early fork")
         assert all(row.get("name") != "conversation_summary" for row in requests[-1]["messages"])
         assert draft(0) in [row.get("content") for row in requests[-1]["messages"]]
+        launch("--fork","root","--from-node","20","--prompt","Late fork")
+        assert any(row.get("name") == "conversation_summary" for row in requests[-1]["messages"])
+        assert all(row.get("content") != "Early fork" for row in requests[-1]["messages"])
         # Relax the local window and exercise definitive remote rejections independently.
         schema["models"]["m"]["context-window-tokens"] = 20000
         settings.write_text(json.dumps(schema))

@@ -10,10 +10,12 @@ extern "C" {
 #endif
 #define COG_SUMMARY_NAMESPACE "cog.compaction"
 #define COG_SUMMARY_TEXT_BYTES 2048U
+#define COG_SUMMARY_REFERENCE_BYTES 512U
 typedef struct cog_session_summary {
     uint64_t summary_id, previous_id, first_node_id, last_node_id, message_count;
     const char *text; /**< Borrowed until session reset/free. */
-    size_t text_bytes;
+    size_t text_bytes; /**< Combined semantic text and exact reference suffix. */
+    size_t reference_bytes; /**< Last bytes of text, generated from verified durable tool artifacts. */
 } cog_session_summary_t;
 /** @brief Decode one immutable context record. NOT_FOUND denotes a different namespace. */
 cog_result_t cog_session_summary_decode(const cog_session_context_t *record, cog_session_summary_t *out);

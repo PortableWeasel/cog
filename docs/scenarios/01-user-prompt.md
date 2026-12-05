@@ -88,11 +88,14 @@ provider-reported input count are available through
 `cli-context-compaction` submits ten prompts to a local Chat Completions peer,
 reopening the same store for each turn. It checks successive independently
 budgeted, tools-disabled summaries, the preserved original transcript and
-a fork before coverage. The exact-counter fixture uses a 100-token context
+forks before and after coverage. The exact-counter fixture uses a 100-token context
 with 20 reserved for output, 55 for fixed instructions, tools, a child
 question and the current input, 24 per older exchange and 8 for a summary.
 Three folds yield 63 input tokens, one user completion and the original
-child request ID. Other cases cover a smaller selected model, summary failure,
+child request ID. Each old exchange contains a closed tool call with its
+immutable artifact. The exact handles survive three provider summaries.
+The store fixture reopens at three checkpoints: before the summary save,
+after it but before dispatch, and after the dispatch marker. Other cases cover a smaller selected model, summary failure,
 a definitive provider refusal, an unclassified HTTP error and a lost response.
 
 ### Oversized workspace output
