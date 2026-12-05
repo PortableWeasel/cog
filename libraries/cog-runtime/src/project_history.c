@@ -304,3 +304,24 @@ cog_result_t cog_project_child_load(cog_project_t *project, const char *parent, 
     if (base >= 0) close(base);
     return rc;
 }
+
+cog_result_t cog_project_tool_output_read(cog_project_t *project, const char *parent,
+    const char *child, uint64_t node, size_t index, size_t offset, void *buffer,
+    size_t capacity, size_t *written, size_t *total)
+{
+    if (!project || !parent || !written || !total || (!buffer && capacity)) return COG_ERROR_NULL_PTR;
+    cog_store_t *store = NULL;
+    int base = -1;
+    cog_result_t rc = bound_store(project, parent, &base, &store);
+    if (rc == COG_OK && child) {
+        cog_session_t *view = NULL;
+        cog_store_load_report_t report;
+        rc = direct_child(store, parent, child, &view, &report);
+        cog_session_free(view);
+    }
+    if (rc == COG_OK) rc = cog_store_tool_output_read(store, child ? child : parent, node,
+        index, offset, buffer, capacity, written, total);
+    cog_store_free(store);
+    if (base >= 0) close(base);
+    return rc;
+}

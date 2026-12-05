@@ -626,3 +626,31 @@ serial (starting at 1 for the first nonempty line) and a numeric Cog result.
 Zero acknowledges admission. A subsequent replacement shows execution.
 If a process disappears before its receipt arrives, treat that result as
 unknown. Reattach for a fresh view before accepting new explicit input.
+
+
+## Inspect retained tool output
+
+Large foreground command, read and search results retain the call identity,
+status, possible effects and exit code. Their model-facing head and tail share
+at most 4,096 bytes, further bounded by the configured tool output limit, the
+logical context size, the known token window and the number of sibling calls.
+The final compiled request still undergoes normal token and body admission.
+The result records the output's byte count, retained byte count and whether
+the artifact is complete. After a custom tool truncates its own output, the
+count is a lower bound. Where storage is unavailable, the preview says why.
+
+For example, read 128 bytes at offset 4096 of the artifact named in a tool
+result from the session `review`:
+
+```sh
+cog tool-output .cog-store review tool-7-0 4096 128
+```
+
+Omit both numbers to read all retained bytes. Output is binary-safe; redirect
+it to a file for inspection if appropriate. A child result belongs to the
+child's session ID in its root's selected store. Artifact names can repeat in
+different sessions. The file backend retains at most 4 MiB per result (the
+prefix), 16 MiB/256 files per session and 64 MiB/1,024 files per store. Even
+past the individual cap, workspace previews show the actual final bytes.
+Full stores keep existing results and identify newly unavailable output in the
+transcript. Removing an artifact makes subsequent reads return not-found.
