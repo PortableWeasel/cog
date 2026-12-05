@@ -779,7 +779,9 @@ void cog_session_release_child_result(cog_session_t *session, uint64_t branch_id
  * A producer retry with identical bytes returns its original sequence. A
  * conflicting retry returns PROTOCOL. Full reservations return AGAIN. The
  * owner must checkpoint before acknowledging a producer or dispatching.
- * This operation preserves the selected history, including during a stream. */
+ * This operation preserves the selected history, including during a stream.
+ * For a paged key whose identity requires sealed history this entry point
+ * returns UNSUPPORTED. Use cog_store_admit_page_event with its owning store. */
 cog_result_t cog_session_admit_turn_event(cog_session_t *session, uint64_t branch_id,
     const cog_turn_event_t *event, uint64_t *sequence);
 

@@ -10,6 +10,18 @@
 extern "C" {
 #endif
 
+#define COG_PAGE_RECEIPT_NAMESPACE "cog.page-receipts"
+/** @brief Get the greatest allocated admission sequence and human ordinal,
+ * including previously paged rows. Both are zero for a new session. */
+cog_result_t cog_session_turn_receipt_limits(const cog_session_t *session, uint64_t *sequence, uint64_t *user_ordinal);
+/** @brief Admit with historical duplicate detection. Identical retries return
+ * the original sequence and added=false, conflicts return PROTOCOL. The caller
+ * saves new admissions before acknowledging producers. Consults the fenced
+ * file store for a previously paged key. NULL store is sufficient when the
+ * session can establish the answer from its resident evidence. */
+cog_result_t cog_store_admit_page_event(cog_store_t *store, cog_session_t *session, uint64_t branch,
+    const cog_turn_event_t *event, uint64_t *sequence, bool *added);
+
 /** @brief Archive completed exchanges from a previously summarized branch.
  * covered_nodes are sorted original IDs of whole exchanges represented by the
  * summary. The caller retains summary anchors, tools with outstanding effects,

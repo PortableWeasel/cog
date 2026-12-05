@@ -4,6 +4,7 @@
 #include "composition_internal.h"
 #include "runtime_internal.h"
 #include <cog/chat_completions.h>
+#include <cog/session_pages.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -712,7 +713,8 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
     cog_session_snapshot_t state;
     rc = cog_session_snapshot_view(r->app->session, &state);
     for (size_t i = 0; rc == COG_OK && i < state.context_count; ++i)
-      if (strcmp(state.contexts[i].namespace_id, COG_SUMMARY_NAMESPACE)) rc = COG_ERROR_INVALID_STATE;
+      if (strcmp(state.contexts[i].namespace_id, COG_SUMMARY_NAMESPACE) &&
+          strcmp(state.contexts[i].namespace_id, COG_PAGE_RECEIPT_NAMESPACE)) rc = COG_ERROR_INVALID_STATE;
     if (rc == COG_OK)
       rc = cli_runtime_initial_preflight(r->app);
     if (rc == COG_OK)
@@ -884,13 +886,11 @@ cog_result_t cog_runtime_step(cog_runtime_t *r, cog_runtime_step_t *step) {
 cog_result_t cli_runtime_admit_event(cog_runtime_t *r, uint64_t branch,
     const cog_turn_event_t *event, uint64_t *sequence) {
   if (r->app->recovery) return COG_ERROR_INDETERMINATE;
-  cog_session_snapshot_t before;
-  cog_result_t rc = cog_session_snapshot_view(r->app->session, &before);
+  bool added;
+  uint64_t accepted;
+  cog_result_t rc = cog_store_admit_page_event(r->app->store,r->app->session,branch,event,&accepted,&added);
   if (rc != COG_OK) return rc;
-  uint64_t accepted = 0;
-  rc = cog_session_admit_turn_event(r->app->session, branch, event, &accepted);
-  if (rc != COG_OK) return rc;
-  if (accepted > before.turn_event_count) {
+  if (added) {
     rc = cog_cli_save(r->app);
     if (rc != COG_OK) { r->app->recovery = true; return rc; }
     if (branch == r->app->turn_branch) ++r->app->ready_turn_events;
@@ -927,14 +927,10 @@ cog_result_t cog_runtime_submit(cog_runtime_t *r, const char *text,
       cog_result_t rc = cog_runtime_fork(r, cog_node_data(safe)->node_id);
       if (rc != COG_OK) return rc;
     }
-    cog_session_snapshot_t state;
-    cog_result_t rc = cog_session_snapshot_view(r->app->session, &state);
+    uint64_t high, ordinal;
+    cog_result_t rc = cog_session_turn_receipt_limits(r->app->session, &high, &ordinal);
     if (rc != COG_OK) return rc;
-    uint64_t ordinal = state.turn_event_count;
-    for (size_t i = 0; i < state.turn_event_count; ++i) {
-      const cog_turn_event_t *prior = &state.turn_events[i].event;
-      if (prior->kind == COG_TURN_USER && prior->ordinal > ordinal) ordinal = prior->ordinal;
-    }
+    if (high > ordinal) ordinal = high;
     if (ordinal == UINT64_MAX) return COG_ERROR_LIMIT;
     cog_turn_event_t event = {COG_TURN_USER, 0, ordinal + 1U, text, bytes};
     uint64_t sequence;
@@ -1300,7 +1296,8 @@ static cog_result_t context_capacity(const cog_runtime_t *r,
     const cog_session_snapshot_t *state, size_t count) {
   size_t used = 0U, records = 0U;
   for(size_t i=0U;i<state->context_count;i++) {
-    if (!strcmp(state->contexts[i].namespace_id, COG_SUMMARY_NAMESPACE)) continue;
+    if (!strcmp(state->contexts[i].namespace_id, COG_SUMMARY_NAMESPACE) ||
+        !strcmp(state->contexts[i].namespace_id, COG_PAGE_RECEIPT_NAMESPACE)) continue;
     ++records;
     size_t name_bytes=strlen(state->contexts[i].namespace_id)+1U;
     if(name_bytes>SIZE_MAX-used || state->contexts[i].data_bytes>SIZE_MAX-used-name_bytes)
