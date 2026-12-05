@@ -859,6 +859,8 @@ cog_result_t cog_runtime_submit(cog_runtime_t *r, const char *text,
     if (r->app->ready_turn_events >= r->config.limits.max_queued_inputs &&
         !(r->app->continuation_required && !queue)) return COG_ERROR_OVERFLOW;
     if (!cog_cli_text_valid(text, bytes)) return COG_ERROR_INVALID_ARG;
+    cog_result_t preflight = cli_preflight_idle_input(r->app, text, bytes);
+    if (preflight != COG_OK) return preflight;
     if (r->app->continuation_required && !queue) {
       cog_session_node_t *leaf = cog_session_active(r->app->session);
       cog_session_node_t *safe = r->app->turn_uncertain ? leaf : cog_node_parent(leaf);
@@ -1572,7 +1574,7 @@ prepare_provider(cog_runtime_t *r,
     rc = cog_provider_prompt_compiler_new(&compiler, provider->prompt_template,
                                           &provider->compiler_limits);
   if (rc == COG_OK)
-    rc = cog_provider_connect(provider->endpoint, &connected);
+    rc = cli_connect_provider(configuration, provider->endpoint, &connected);
   if (rc == COG_OK)
     rc = preflight_provider(r, provider, connected, compiler, change ? change->snapshot : snapshot);
   if(rc==COG_OK && r->host!=NULL)

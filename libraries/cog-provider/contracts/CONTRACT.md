@@ -71,6 +71,25 @@ error. Mock fixture preflight uses an independent 128 KiB arena and deliberately
 accepts arbitrary structurally valid opaque fixture data; it is not a protocol
 compatibility oracle. No preflight path allocates or touches the transport.
 
+Both Chat Completions adapters budget the complete rendered HTTP entity at
+preflight and send. With a known combined model window, emitted output is
+`min(request.max_tokens, window - input_tokens)`. Input at or above the
+window returns LIMIT before transport admission. A zero window preserves the
+requested cap. The caller supplies the resolved output ceiling in the request.
+The exact serialized body including its terminating byte must fit
+`limits.request_bytes` independently.
+
+A host can register a deterministic local tokenizer and chat template for
+the selected model with `cog_chat_completions_set_counter`. Both adapters
+otherwise estimate one token per escaped UTF-8 entity byte (excluding only
+the decimal output cap), plus eight per message and sixteen for generation.
+Those allowances cover common formatting costs, and a remote template can
+differ. The CLI uses this estimate. `cog_chat_completions_last_budget`
+returns the method and input prediction for the last transport-accepted
+request with any provider-reported input usage for that same request. Cost
+and durable usage come from the provider response. A refused send or later
+preflight preserves the previous budget.
+
 The approved recognized opaque entry kinds share one inbound/outbound validator:
 actual-kind payloads are strings when present; common id is string/null, format
 is string, and index is a finite number. Optional fields remain optional and

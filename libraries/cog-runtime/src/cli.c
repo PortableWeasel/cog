@@ -273,7 +273,7 @@ static cog_result_t construct(cog_cli_app_t **out, const cog_cli_options_t *inpu
         if (h->frozen_items == NULL || h->frozen_text == NULL) { rc = COG_ERROR_NOMEM; goto fail; }
     }
     if(app->runtime_resolved && !cog_cli_metadata(app)) {
-        rc=cog_provider_connect(app->runtime_config.provider.endpoint,&app->provider);
+        rc=cli_connect_provider(app->configuration,app->runtime_config.provider.endpoint,&app->provider);
         if(rc==COG_OK)rc=cli_runtime_initial_preflight(app);
         if(rc!=COG_OK)goto fail;
     }
@@ -314,7 +314,7 @@ static cog_result_t construct(cog_cli_app_t **out, const cog_cli_options_t *inpu
     if(app->provider!=NULL)rc=COG_OK;
     else if (app->opts.mock_deltas != NULL)
         rc = cog_mock_provider_new_deltas(app->opts.mock_deltas, app->opts.mock_delta_count, &app->provider);
-    else rc = cog_provider_connect(cog_cli_configuration_endpoint(app->configuration), &app->provider);
+    else rc = cli_connect_provider(app->configuration, cog_cli_configuration_endpoint(app->configuration), &app->provider);
     if (rc != COG_OK) goto fail;
     app->log_sink = (cog_obs_sink_t){.name = "log", .deliver = log_deliver,
         .user = app, .min_severity = COG_OBS_TRACE};
@@ -509,6 +509,8 @@ static cog_result_t input_add(cog_cli_app_t *app, const char *text, size_t lengt
     if (app->recovery) return COG_ERROR_INDETERMINATE;
     if (app->runtime_owner && app->runtime_owner->config.session.max_turn_events)
         return cog_runtime_submit(app->runtime_owner, text, length, queue);
+    cog_result_t preflight = cli_preflight_idle_input(app, text, length);
+    if (preflight != COG_OK) return preflight;
     if (app->input_order == UINT64_MAX) return COG_ERROR_LIMIT;
     for (size_t i = 0U; i < CLI_INPUTS; i++) if (!app->inputs[i].used) {
         cli_input_t *slot = &app->inputs[i];

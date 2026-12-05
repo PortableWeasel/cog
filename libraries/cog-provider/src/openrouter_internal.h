@@ -22,6 +22,10 @@ typedef struct or_provider
     const cog_endpoint_t *endpoint;
     cog_openrouter_config_t config;
     cog_request_id_t request_id;
+    size_t body_limit;
+    cog_chat_token_counter_t token_counter;
+    void *counter_context;
+    cog_chat_request_budget_t budget;
     char *request, *line, *frame, *item_bytes, *opaque_bytes, *url, *headers;
     void *parser_pool, *writer_pool;
     void *preflight_parser_pool, *preflight_writer_pool;
@@ -48,7 +52,7 @@ typedef struct or_provider
 cog_result_t or_json_read(or_provider *p, const char *s, size_t n,
                           yyjson_doc **out);
 cog_result_t or_encode(or_provider *p, const cog_provider_request_t *request,
-                       size_t *len);
+                       const cog_model_t *model, cog_chat_request_budget_t *budget);
 cog_result_t or_decode(or_provider *p, const char *s, size_t n);
 cog_result_t or_eof(or_provider *p);
 cog_result_t or_emit(or_provider *p, const cog_provider_delta_t *item);

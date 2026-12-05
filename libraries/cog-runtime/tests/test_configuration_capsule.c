@@ -13,6 +13,7 @@ int main(void)
         .tool_policy=COG_CLI_TOOL_POLICY_ALLOW,.max_output_tokens=100U,.max_tool_rounds=3U,
         .max_turn_ms=1000U,.max_tool_ms=500U,.max_tool_output_bytes=4096U,
         .max_context_bytes=8192U,.max_retry_elapsed_ms=100U};
+    c->request_body_limit = 2048U;
     strcpy(c->secret,"test-secret");
     unsigned char capsule[12]={'C','G','I','M',1,0,0,0,1,0,0,0};
     cog_cli_instruction_capsule_t value={.identity={.catalog_generation=3U,.snapshot_id=5U},
@@ -59,7 +60,7 @@ int main(void)
     assert(cli_configuration_instruction_capsule(clone)->identity.snapshot_id==5U);
     assert(cli_configuration_instruction_capsule(replacement)->identity.snapshot_id==6U);
     cog_cli_configuration_free(replacement);
-    static const cog_model_t model={.id="test/model",.capabilities=COG_MODEL_CAPABILITY_STREAMING|COG_MODEL_CAPABILITY_TOOLS};
+    static const cog_model_t model={.id="test/model",.context_window=80U,.capabilities=COG_MODEL_CAPABILITY_STREAMING|COG_MODEL_CAPABILITY_TOOLS};
     static const cog_model_table_t models={&model,1U};
     cog_openrouter_config_t adapter={0};
     cog_endpoint_t endpoint={.name="host-label",.base_url="https://example.test/api",.api_key="typed-secret",
@@ -84,6 +85,7 @@ int main(void)
     assert(cog_cli_configuration_bootstrap_new(&exported_copy,again,m,(cog_net_ctx_t *)(void *)&net,&decoded_probe)==COG_OK);
     assert(strcmp(exported_copy->secret,"typed-secret")==0 && strcmp(exported_copy->options.workspace_root,"/workspace")==0);
     assert(exported_copy->tool_mask==1U && exported_copy->generation==8U);
+    assert(exported_copy->options.model_context_window==80U && exported_copy->options.max_output_tokens==80U);
     cog_cli_configuration_free(exported_copy);cog_cli_configuration_free(exported);
     endpoint.api_key = NULL;
     adapter.allow_unauthenticated = true;
@@ -99,11 +101,23 @@ int main(void)
     assert(exported_copy->options.single_tool_call && exported_copy->options.parallel_tool_calls_set);
     assert(!exported_copy->options.parallel_tool_calls && exported_copy->tool_mask == 1U);
     cog_cli_configuration_free(exported_copy);
-    cog_cli_configuration_free(exported);
     again[m - 5U] = 8U; /* Unknown capability flag. */
     assert(cog_cli_configuration_bootstrap_new(&exported_copy, again, m,
         (cog_net_ctx_t *)(void *)&net, &decoded_probe) == COG_ERROR_PROTOCOL);
     assert(exported_copy == NULL);
+    exported->request_body_limit = 4194304U;
+    assert(cog_cli_configuration_bootstrap_encode(exported, &probe, &net, again, sizeof(again), &m) == COG_OK);
+    assert(memcmp(again, "CGB6", 4U) == 0);
+    assert(cog_cli_configuration_bootstrap_new(&exported_copy, again, m,
+        (cog_net_ctx_t *)(void *)&net, &decoded_probe) == COG_OK);
+    assert(exported_copy->request_body_limit == 4194304U);
+    cog_cli_configuration_free(exported_copy);
+    assert(cog_cli_configuration_bootstrap_new(&exported_copy, again, m - 1U,
+        (cog_net_ctx_t *)(void *)&net, &decoded_probe) == COG_ERROR_PROTOCOL);
+    memset(again + m - 8U, 0, 8U);
+    assert(cog_cli_configuration_bootstrap_new(&exported_copy, again, m,
+        (cog_net_ctx_t *)(void *)&net, &decoded_probe) == COG_ERROR_PROTOCOL);
+    cog_cli_configuration_free(exported);
     typed.instruction_mode=COG_RUNTIME_INSTRUCTIONS_DISABLED;bindings[1].policy=COG_PROMPT_TOOL_ASK;
     assert(cli_configuration_runtime_new(&exported,&typed)==COG_ERROR_UNSUPPORTED && exported==NULL);
     cog_cli_configuration_free(decoded);cog_cli_configuration_free(clone);

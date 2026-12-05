@@ -134,7 +134,8 @@ cog_result_t cli_configuration_selected_child_new(cog_cli_configuration_t **out,
  * the CA field. CGB4 appends a possibly empty scope and an explicit one-byte
  * Chat Completions parallel tool setting (1 false, 2 true). CGB5 extends
  * the same shape with absent parallel support (0), unauthenticated/disabled/
- * single-call flags and the model context token ceiling. No task, resolver, host pointers or
+ * single-call flags and the model context token ceiling. CGB6 appends a nonzero
+ * eight-byte HTTP body ceiling. No task, resolver, host pointers or
  * untrusted path override. All copied strings bounded by J. No allocation.
  * Caller must nonoptimizable-wipe entire reserved arena on every retirement/
  * failure. This payload goes ONLY parent->authenticated owned worker; never

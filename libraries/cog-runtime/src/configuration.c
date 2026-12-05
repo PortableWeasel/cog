@@ -1,6 +1,7 @@
 /** @file configuration.c @brief Owned effective configuration and secret lifetime. */
 #define _POSIX_C_SOURCE 200809L
 #include "configuration.h"
+#include "cli_process_limit.h"
 #include "child_profile.h"
 #include <cog/workspace.h>
 #include <limits.h>
@@ -24,6 +25,7 @@ typedef enum configuration_origin {
 } configuration_origin_t;
 struct cog_cli_configuration {
     cog_cli_options_t options;
+    size_t request_body_limit;
     const cog_endpoint_t *resolved_endpoint;
     bool instruction_attached;
     cog_cli_instruction_capsule_t instructions;
@@ -46,6 +48,19 @@ struct cog_cli_configuration {
     cog_cli_safe_labels_t labels;
     char session_label[LABEL_BYTES], model_label[LABEL_BYTES];
 };
+cog_result_t cli_connect_provider(const cog_cli_configuration_t *configuration, const cog_endpoint_t *endpoint, cog_provider_t **out)
+{
+    cog_result_t rc = cog_provider_connect(endpoint, out);
+    if (rc == COG_OK && configuration->request_body_limit && (endpoint->vtable == &cog_chat_completions_provider_vtable ||
+        endpoint->vtable == &cog_openrouter_provider_vtable)) {
+        rc = cog_chat_completions_set_body_limit(*out, configuration->request_body_limit);
+        if (rc != COG_OK) {
+            (void)cog_provider_disconnect(*out);
+            *out = NULL;
+        }
+    }
+    return rc;
+}
 static void clear(void *data, size_t size)
 {
     volatile unsigned char *p = data;
@@ -481,6 +496,10 @@ static cog_result_t configuration_new(cog_cli_configuration_t **out,
     rc = overlay(&c->options, input, c->file_fields);
     if (rc != COG_OK)
         goto fail;
+    if (c->options.backend == COG_CLI_BACKEND_REAL && !metadata_action(input->session_action)) {
+        rc = cli_process_request_body_limit(&c->request_body_limit);
+        if (rc != COG_OK) goto fail;
+    }
     if ((input->explicit_options & COG_CLI_OPT_ENDPOINT) != 0U ||
         getenv("COG_ENDPOINT") != NULL)
         c->endpoint_present = true;
@@ -587,6 +606,7 @@ cog_result_t cog_cli_configuration_clone_new(cog_cli_configuration_t **out,
         metadata_action(current->options.session_action))) return COG_ERROR_INVALID_ARG;
     cog_cli_configuration_t *c = calloc(1U, sizeof(*c));
     if (c == NULL) return COG_ERROR_NOMEM;
+    c->request_body_limit = current->request_body_limit;
     c->options = current->options;
     c->options.net = net;
     c->options.credential_read = NULL; c->options.credential_arg = NULL;
@@ -630,6 +650,7 @@ cog_result_t cog_cli_configuration_reload_new(
         return COG_ERROR_NOMEM;
     /* This is resolved state, not a second invocation of startup precedence.
      * The fresh zeroed owner has no endpoint/model/adapter aliases into current. */
+    c->request_body_limit = current->request_body_limit;
     c->options = current->options;
     c->generation = generation;
     c->endpoint_present = current->endpoint_present;
@@ -920,6 +941,7 @@ cog_result_t cli_configuration_selected_child_new(cog_cli_configuration_t **out,
     deadline = now_ms + remaining; /* bounded by the finite, checked parent deadline */
     c = calloc(1U, sizeof(*c));
     if (c == NULL) return COG_ERROR_NOMEM;
+    c->request_body_limit = parent->request_body_limit;
     c->options = parent->options;
     c->options.background_job_timeout_ms = 0U;
     c->generation = generation; c->origin = ORIGIN_CHILD;
@@ -999,6 +1021,7 @@ typedef struct bootstrap_view {
     uint64_t generation;
     uint32_t mask;
     cog_cli_options_t options;
+    size_t request_body_limit;
     const cog_endpoint_t *resolved_endpoint;
     bool instruction_attached;
     cog_cli_instruction_capsule_t instructions;
@@ -1126,7 +1149,8 @@ static cog_result_t bootstrap_read(const void *input, size_t length, bootstrap_v
     if (length < 4U) return COG_ERROR_PROTOCOL;
     bool scoped = memcmp(input, "CGB3", 4U) == 0;
     bool parallel = memcmp(input, "CGB4", 4U) == 0;
-    bool model = memcmp(input, "CGB5", 4U) == 0;
+    bool body_limit = memcmp(input, "CGB6", 4U) == 0;
+    bool model = body_limit || memcmp(input, "CGB5", 4U) == 0;
     if (!model && !parallel && !scoped && memcmp(input, "CGB1", 4U) != 0)
         return memcmp(input, "CGB", 3U) == 0 ? COG_ERROR_UNSUPPORTED : COG_ERROR_PROTOCOL;
     memset(v, 0, sizeof(*v)); r.p = (const unsigned char *)input + 4U; r.left = length - 4U;
@@ -1177,6 +1201,11 @@ static cog_result_t bootstrap_read(const void *input, size_t length, bootstrap_v
         if (!read_number(&r, 4U, &number)) return COG_ERROR_PROTOCOL;
         v->options.model_context_window = (uint32_t)number;
     }
+    if (body_limit) {
+        if (!read_number(&r, 8U, &number) || number == 0U) return COG_ERROR_PROTOCOL;
+        if (number > SIZE_MAX) return COG_ERROR_LIMIT;
+        v->request_body_limit = (size_t)number;
+    }
     if (r.left) return COG_ERROR_PROTOCOL;
     return bootstrap_valid(v);
 }
@@ -1219,12 +1248,14 @@ cog_result_t cog_cli_configuration_bootstrap_encode(const cog_cli_configuration_
     fields[B_SCOPE] = c->options.tool_scope_base;
     bool scoped = fields[B_SCOPE] != NULL && fields[B_SCOPE][0] != 0;
     bool parallel = c->options.parallel_tool_calls_set;
-    bool model = c->options.allow_unauthenticated || c->options.model_tools_disabled ||
+    bool body_limit = c->request_body_limit != 0U;
+    bool model = body_limit || c->options.allow_unauthenticated || c->options.model_tools_disabled ||
         c->options.single_tool_call || c->options.model_context_window != 0U ||
         (parallel && !is_chat_endpoint(c->options.endpoint_name));
     if (scoped || parallel || model) bytes += 4U;
     if (parallel || model) ++bytes;
     if (model) bytes += 5U;
+    if (body_limit) bytes += 8U;
     v.generation = c->generation; v.mask = c->tool_mask; v.options = c->options;
     v.probe = *probe; v.transport = *transport;
 #define DEFAULT(member, value) if (v.transport.member == 0U) v.transport.member = value
@@ -1253,7 +1284,7 @@ cog_result_t cog_cli_configuration_bootstrap_encode(const cog_cli_configuration_
     if (c->instruction_attached) {
         memcpy(p, "CGB2", 4U); p += 4U; write_number(&p, bytes, 4U);
     }
-    memcpy(p, model ? "CGB5" : parallel ? "CGB4" : scoped ? "CGB3" : "CGB1", 4U); p += 4;
+    memcpy(p, body_limit ? "CGB6" : model ? "CGB5" : parallel ? "CGB4" : scoped ? "CGB3" : "CGB1", 4U); p += 4;
 #define WRITE(member, width) write_number(&p, (uint64_t)(member), width)
     WRITE(v.generation, 8U); WRITE(v.options.tool_policy, 1U); WRITE(v.mask, 1U);
     WRITE(v.options.max_output_tokens, 4U); WRITE(v.options.max_tool_rounds, 4U);
@@ -1276,6 +1307,7 @@ cog_result_t cog_cli_configuration_bootstrap_encode(const cog_cli_configuration_
         write_number(&p, flags, 1U);
         write_number(&p, c->options.model_context_window, 4U);
     }
+    if (body_limit) write_number(&p, c->request_body_limit, 8U);
     if (c->instruction_attached) {
         write_number(&p, c->instructions.identity.catalog_generation, 8U);
         write_number(&p, c->instructions.identity.snapshot_id, 8U);
@@ -1327,6 +1359,7 @@ cog_result_t cog_cli_configuration_bootstrap_new(cog_cli_configuration_t **out,
     if (rc != COG_OK) return rc;
     c = calloc(1U, sizeof(*c));
     if (c == NULL) return COG_ERROR_NOMEM;
+    c->request_body_limit = v.request_body_limit;
     c->options = v.options; c->options.net = net;
     c->options.backend = COG_CLI_BACKEND_REAL; c->options.store_mode = COG_CLI_STORE_DURABLE;
     c->origin = ORIGIN_BOOTSTRAP; c->generation = v.generation;
@@ -1405,6 +1438,12 @@ cog_result_t cli_configuration_runtime_new(cog_cli_configuration_t **out,const c
  o->working_directory=config->session.working_directory;
  o->store_mode=config->store.backend==&cog_store_null_backend ? COG_CLI_STORE_DISABLED : COG_CLI_STORE_DURABLE;
  o->model_id=config->provider.model_id;
+ if (config->mode != COG_RUNTIME_RECOVER && config->provider.endpoint &&
+     (config->provider.endpoint->vtable == &cog_openrouter_provider_vtable ||
+      config->provider.endpoint->vtable == &cog_chat_completions_provider_vtable)) {
+     cog_result_t limit_rc = cli_process_request_body_limit(&c->request_body_limit);
+     if (limit_rc != COG_OK) { cog_cli_configuration_free(c); return limit_rc; }
+ }
  o->endpoint_name=config->provider.endpoint==NULL ? NULL : config->provider.endpoint->name;
  o->base_url=config->provider.endpoint==NULL ? NULL : config->provider.endpoint->base_url;
  o->tool_policy=COG_CLI_TOOL_POLICY_ASK;
@@ -1428,8 +1467,7 @@ cog_result_t cli_configuration_runtime_new(cog_cli_configuration_t **out,const c
       config->provider.prompt_template!=(chat ? &cog_chat_completions_prompt_template : &cog_openrouter_prompt_template)) {
      cog_cli_configuration_free(c);return COG_ERROR_UNSUPPORTED;
    }
-   if((endpoint->api_version!=NULL && endpoint->api_version[0]!='\0') ||
-      (model->context_window!=0U && config->limits.max_output_tokens>model->context_window)) {
+   if(endpoint->api_version!=NULL && endpoint->api_version[0]!='\0') {
      cog_cli_configuration_free(c);return COG_ERROR_UNSUPPORTED;
    }
    o->endpoint_name=chat ? "openai.chat-completions" : "openrouter";
@@ -1472,7 +1510,10 @@ cog_result_t cli_configuration_runtime_new(cog_cli_configuration_t **out,const c
    }
    o->tool_policy=allow?COG_CLI_TOOL_POLICY_ALLOW:ask?COG_CLI_TOOL_POLICY_ASK:COG_CLI_TOOL_POLICY_DENY;
  }
- o->max_output_tokens=config->limits.max_output_tokens;o->max_tool_rounds=config->limits.max_tool_rounds;
+ o->max_output_tokens=config->limits.max_output_tokens;
+ if (o->model_context_window && o->max_output_tokens > o->model_context_window)
+     o->max_output_tokens=o->model_context_window;
+ o->max_tool_rounds=config->limits.max_tool_rounds;
  o->max_turn_ms=config->limits.max_turn_ms;o->max_tool_ms=config->limits.max_tool_ms;
  o->max_tool_output_bytes=config->limits.max_tool_output_bytes;o->max_context_bytes=config->limits.max_context_bytes;
  o->max_retries=config->limits.max_retries;o->max_retry_elapsed_ms=config->limits.max_retry_elapsed_ms;

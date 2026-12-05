@@ -114,7 +114,7 @@ static cog_result_t candidate_provider(cog_cli_app_t *app, cog_cli_configuration
         return COG_ERROR_INVALID_ARG;
     if (app->opts.mock_deltas != NULL)
         rc = cog_mock_provider_new_deltas(app->opts.mock_deltas, app->opts.mock_delta_count, provider);
-    else rc = cog_provider_connect(cog_cli_configuration_endpoint(configuration), provider);
+    else rc = cli_connect_provider(configuration, cog_cli_configuration_endpoint(configuration), provider);
     return cog_cli_observation_check(app, rc);
 }
 static cog_result_t preflight(cog_cli_app_t *app, cog_cli_configuration_t *configuration,

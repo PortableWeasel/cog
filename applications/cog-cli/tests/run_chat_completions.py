@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 sys.dont_write_bytecode = True
-from run_headless_local import receipt, replacements, wait_for as wait_for_host
+from run_headless_local import receipt as command_receipt, replacements, wait_for as wait_for_host
 
 build = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
@@ -26,6 +26,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                     "-addext", "subjectAltName=DNS:localhost"], check=True, capture_output=True)
     (root / "sample.txt").write_text("fixture history")
     requests = []
+    request_sizes = []
     durable_reply = "A durable child reply. " * 240
     durable_pages = []
     child_sessions = {}
@@ -74,7 +75,9 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
             self.wfile.write(body)
 
         def do_POST(self):
-            req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            request_sizes.append(len(raw))
+            req = json.loads(raw)
             requests.append((req, self.headers["Authorization"], self.path))
             delta = {"role": "assistant", "content": "complete"}
             finish = "stop"
@@ -255,8 +258,10 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                     delta = {"content": "Parent confirmed the color"}
                 elif asking and cancelled and (last.get("name") or "").endswith("-result") and "status=4 " in text:
                     delta = {"content": "Parent confirmed cancellation"}
-            body = ("data: " + json.dumps({"choices": [{"index": 0, "delta": delta,
-                    "finish_reason": finish}]}) + "\n\ndata: [DONE]\n\n").encode()
+            frame = {"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+            if req["model"] == "fixture/tiny":
+                frame["usage"] = {"prompt_tokens": 11, "completion_tokens": 2}
+            body = ("data: " + json.dumps(frame) + "\n\ndata: [DONE]\n\n").encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(body)))
@@ -484,6 +489,10 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                             stdin=subprocess.PIPE, stdout=output, text=True) as controller:
                         try:
                             wait_for_host(lambda: replacements(views), [host, controller])
+                            if prompt == "A fitting second attempt":
+                                controller.stdin.write("x" * 7000 + "\n")
+                                controller.stdin.flush()
+                                assert wait_for_host(lambda: command_receipt(views, 1), [host, controller])["result"] == -17
                             controller.stdin.write(prompt + "\n")
                             controller.stdin.flush()
                             if prompt in ("Coordinate callbacks", "Cancel waiting child"):
@@ -497,7 +506,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                                     for serial in range(2, 18):
                                         controller.stdin.write(f"/cancel {child_id}\n")
                                         controller.stdin.flush()
-                                        result = wait_for_host(lambda: receipt(views, serial), [host, controller])
+                                        result = wait_for_host(lambda: command_receipt(views, serial), [host, controller])
                                         if result["result"] == 0:
                                             break
                                         assert result["result"] == -9, result
@@ -546,6 +555,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         headless_turn(["--headless", "--socket", ui, *common, "--profile", "pinned", "--session", "truncated"],
                       "Truncate this response", "complete")
         before = len(requests)
+        env["COG_MAX_REQUEST_BYTES"] = "4194304"
         coordinator = headless_turn([*native, "--session", "dispatch", "--profile", "pinned"],
                                     "Dispatch the pair", "Dispatch finished")
         assert set(child_senders) == {"first child", "second child"}
@@ -599,6 +609,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 if parent == "pinned":
                     assert "The pinned host rule." in request["messages"][0]["content"]
             assert "second child done" in selected[-1][0]["messages"][-1]["content"]
+        del env["COG_MAX_REQUEST_BYTES"]
         # Exercise the original instruction-free launch with an explicit HTTP contract.
         explicit = ["--endpoint", "openai.chat-completions", "--base-url",
                     f"http://localhost:{servers[-1].server_port}/v1", "--model", "local/model.v1",
@@ -743,7 +754,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         schema = {
             "schema-version": 1,
             "models": {
-                "base": {"service-id": "local/base.v1", "context-window-tokens": 1024,
+                "base": {"service-id": "local/base.v1", "context-window-tokens": 32768,
                          "max-output-tokens": 90, "tool-calls": "parallel"},
                 "alternate": {"service-id": "local/alt.v1", "context-window-tokens": 2048,
                               "tool-calls": "none"},
@@ -805,6 +816,49 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
             "local/base.v1", 35, None, "/v2/chat/completions")
         assert run("--model", "base", "--no-store", "--prompt", "Versioned model override") == "complete\n"
         assert requests[-1][0]["model"] == "local/base.v2"
+        # Identical prepared history across independent no-store launches lets
+        # the HTTP peer verify both sides of the actual combined token boundary.
+        schema["models"]["tiny"] = {"service-id": "fixture/tiny", "tool-calls": "none"}
+        schema["providers"]["lab"]["models"]["tiny"] = {}
+        schema["profiles"]["budget"] = {
+            "provider": "lab", "model": "tiny", "limits": {"max-output-tokens": 97}}
+        settings = versioned / "settings.json"
+        settings.write_text(json.dumps(schema))
+        args = ["--profile", "budget", "--no-store", "--prompt", "Snow 雪 and a quote: \""]
+        assert run(*args) == "complete\n"
+        request = requests[-1][0]
+        assert request["max_completion_tokens"] == 97
+        input_budget = request_sizes[-1] - 2 + 16 + 8 * len(request["messages"])
+        usage = subprocess.run([cli, "--usage", *args], text=True, env=env, capture_output=True, check=True, timeout=15)
+        assert f"request budget (wire estimate): input={input_budget} requested-output=97 allowed-output=97" in usage.stderr
+        assert "reported usage: input=11 output=2" in usage.stderr
+        wire_size = request_sizes[-1]
+        env["COG_MAX_REQUEST_BYTES"] = str(wire_size)
+        assert run(*args) == "complete\n"
+        before = len(requests)
+        for ceiling in (str(wire_size - 1), "0", "invalid", ""):
+            env["COG_MAX_REQUEST_BYTES"] = ceiling
+            run(*args, ok=False)
+        assert len(requests) == before
+        del env["COG_MAX_REQUEST_BYTES"]
+        schema["models"]["tiny"]["context-window-tokens"] = input_budget + 7
+        settings.write_text(json.dumps(schema))
+        assert run(*args) == "complete\n"
+        assert requests[-1][0]["max_completion_tokens"] == 7
+        schema["models"]["tiny"]["context-window-tokens"] = input_budget
+        settings.write_text(json.dumps(schema))
+        before = len(requests)
+        run(*args, ok=False)
+        run(*args[:-1], args[-1] + "x" * 1000, ok=False)
+        assert len(requests) == before
+        schema["models"]["tiny"]["context-window-tokens"] = 4096
+        settings.write_text(json.dumps(schema))
+        env["COG_MAX_REQUEST_BYTES"] = "4096"
+        headless_turn(["--headless", "--socket", ui, "--profile", "budget", "--session", "budget-retry"],
+                      "A fitting second attempt", "complete")
+        assert len(requests) == before + 1
+        assert all("xxx" not in (m.get("content") or "") for m in requests[-1][0]["messages"])
+        del env["COG_MAX_REQUEST_BYTES"]
         before = len(requests)
         run("--model", "unknown", "--no-store", "--prompt", "Unavailable model", ok=False)
         (versioned / "first.md").write_text("---\nUnterminated header")

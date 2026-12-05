@@ -273,23 +273,20 @@ static cog_result_t request_headers(or_provider *p, char *output)
     return COG_OK;
 }
 
-static cog_result_t compatibility(or_provider *p,
-                                   const cog_provider_request_t *r)
+static cog_result_t compatibility(or_provider *p, const cog_provider_request_t *r,
+                                  const cog_model_t **model)
 {
     if (r->max_tokens == 0U ||
         r->configuration_generation != p->endpoint->generation)
         return COG_ERROR_INVALID_ARG;
-    const cog_model_t *model = NULL;
-    cog_result_t rc = cog_endpoint_model_lookup(p->endpoint, r->model_id, &model);
+    cog_result_t rc = cog_endpoint_model_lookup(p->endpoint, r->model_id, model);
     if (rc != COG_OK)
         return rc;
     if ((r->stream &&
-         !cog_model_has_capability(model, COG_MODEL_CAPABILITY_STREAMING)) ||
+         !cog_model_has_capability(*model, COG_MODEL_CAPABILITY_STREAMING)) ||
         (r->tools_json != NULL &&
-         !cog_model_has_capability(model, COG_MODEL_CAPABILITY_TOOLS)))
+         !cog_model_has_capability(*model, COG_MODEL_CAPABILITY_TOOLS)))
         return COG_ERROR_UNSUPPORTED;
-    if (model->context_window != 0U && r->max_tokens > model->context_window)
-        return COG_ERROR_LIMIT;
     return request_headers(p, NULL);
 }
 static cog_result_t preflight(cog_provider_t *base,
@@ -299,7 +296,8 @@ static cog_result_t preflight(cog_provider_t *base,
     (void)stage; /* Generic dispatch owns ordered-history eligibility. */
     if (p->active)
         return COG_ERROR_INVALID_STATE;
-    cog_result_t rc = compatibility(p, r);
+    const cog_model_t *model = NULL;
+    cog_result_t rc = compatibility(p, r, &model);
     if (rc != COG_OK)
         return rc;
     /* A completed turn can retain an opaque document in its writer pool.
@@ -312,8 +310,8 @@ static cog_result_t preflight(cog_provider_t *base,
         !yyjson_alc_pool_init(&scratch.writer, p->preflight_writer_pool,
                              p->config.limits.writer_bytes))
         return COG_ERROR_LIMIT;
-    size_t len = 0U;
-    return or_encode(&scratch, r, &len);
+    cog_chat_request_budget_t budget;
+    return or_encode(&scratch, r, model, &budget);
 }
 static cog_result_t send_request(cog_provider_t *base,
                                  const cog_provider_request_t *r)
@@ -326,7 +324,8 @@ static cog_result_t send_request(cog_provider_t *base,
     cog_result_t rc = cog_provider_request_validate(r);
     if (rc != COG_OK)
         return rc;
-    rc = compatibility(p, r);
+    const cog_model_t *model = NULL;
+    rc = compatibility(p, r, &model);
     if (rc != COG_OK)
         return rc;
     if (p->opaque_doc != NULL)
@@ -334,8 +333,8 @@ static cog_result_t send_request(cog_provider_t *base,
         yyjson_mut_doc_free(p->opaque_doc);
         p->opaque_doc = NULL;
     }
-    size_t len = 0U;
-    rc = or_encode(p, r, &len);
+    cog_chat_request_budget_t budget;
+    rc = or_encode(p, r, model, &budget);
     if (rc != COG_OK)
         return rc;
     p->opaque_doc = yyjson_mut_doc_new(&p->writer);
@@ -352,10 +351,11 @@ static cog_result_t send_request(cog_provider_t *base,
     if (rc != COG_OK)
         return rc;
     rc = (p->standard ? cog_net_request_http_or_https : cog_net_request)(p->config.net, "POST", p->url, p->headers, p->request,
-                         len, &p->request_id);
+                         budget.body_bytes, &p->request_id);
     wipe(p->headers, p->config.limits.request_bytes);
     if (rc != COG_OK)
         return rc;
+    p->budget = budget;
     p->active = true;
     p->terminal = false;
     p->item_ready = false;
@@ -746,6 +746,46 @@ static cog_result_t error(const cog_provider_t *base, cog_provider_error_t *out)
     *out = p->error;
     return COG_OK;
 }
+static bool is_chat_adapter(const cog_provider_t *base)
+{
+    return base->vtable == &cog_openrouter_provider_vtable ||
+           base->vtable == &cog_chat_completions_provider_vtable;
+}
+
+cog_result_t cog_chat_completions_set_counter(cog_provider_t *base, cog_chat_token_counter_t counter,
+                                               void *context)
+{
+    if (base == NULL) return COG_ERROR_NULL_PTR;
+    if (!is_chat_adapter(base)) return COG_ERROR_UNSUPPORTED;
+    or_provider *p = (or_provider *)base;
+    if (p->active) return COG_ERROR_INVALID_STATE;
+    p->token_counter = counter;
+    p->counter_context = context;
+    return COG_OK;
+}
+
+cog_result_t cog_chat_completions_set_body_limit(cog_provider_t *base, size_t bytes)
+{
+    if (base == NULL) return COG_ERROR_NULL_PTR;
+    if (!is_chat_adapter(base)) return COG_ERROR_UNSUPPORTED;
+    or_provider *p = (or_provider *)base;
+    if (p->active) return COG_ERROR_INVALID_STATE;
+    p->body_limit = bytes;
+    return COG_OK;
+}
+
+cog_result_t cog_chat_completions_last_budget(const cog_provider_t *base, cog_chat_request_budget_t *out)
+{
+    if (base == NULL || out == NULL) return COG_ERROR_NULL_PTR;
+    if (!is_chat_adapter(base)) return COG_ERROR_UNSUPPORTED;
+    const or_provider *p = (const or_provider *)base;
+    if (!p->budget.body_bytes) return COG_ERROR_NOT_FOUND;
+    *out = p->budget;
+    out->reported_input_known = p->usage.tokens_known;
+    out->reported_input_tokens = p->usage.input_tokens;
+    return COG_OK;
+}
+
 static cog_result_t or_connect(const cog_endpoint_t *e, cog_provider_t **out)
 {
     return chat_connect(e, out, false);

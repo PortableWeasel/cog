@@ -202,8 +202,65 @@ static cog_result_t opaque_entries_supported(yyjson_val *details)
     }
     return COG_OK;
 }
+static cog_result_t count_input(or_provider *p, const cog_provider_request_t *r,
+                                const char *json, size_t bytes, cog_chat_request_budget_t *budget)
+{
+    if (p->token_counter) {
+        cog_result_t rc = p->token_counter(p->counter_context, r->model_id, json, bytes, &budget->input_tokens);
+        if (rc == COG_OK) {
+            budget->method = COG_CHAT_COUNT_MODEL_TOKENIZER;
+            return COG_OK;
+        }
+        if (rc != COG_ERROR_UNSUPPORTED) return rc;
+    }
+    /* Count the entire escaped entity, excluding only the decimal reply cap.
+     * This leaves room for byte-fallback tokenization and role/generation
+     * markers. A remote template is opaque; this is explicitly an estimate. */
+    size_t digits = 1;
+    for (uint32_t n = r->max_tokens; n >= 10U; n /= 10U) ++digits;
+    if (bytes < digits) return COG_ERROR_PROTOCOL;
+    uint64_t estimate = bytes - digits;
+    if (estimate > UINT64_MAX - 16U ||
+        r->message_count > (UINT64_MAX - 16U - estimate) / 8U) return COG_ERROR_OVERFLOW;
+    budget->method = COG_CHAT_COUNT_WIRE_ESTIMATE;
+    budget->input_tokens = estimate + 16U + 8U * (uint64_t)r->message_count;
+    return COG_OK;
+}
+
+static cog_result_t write_budgeted(or_provider *p, const cog_provider_request_t *r, const cog_model_t *model,
+                                   yyjson_mut_doc *doc, yyjson_mut_val *cap, cog_chat_request_budget_t *budget)
+{
+    size_t bytes = 0;
+    char *json = yyjson_mut_write_opts(doc, 0U, &p->writer, &bytes, NULL);
+    if (!json) return COG_ERROR_LIMIT;
+    *budget = (cog_chat_request_budget_t){.context_window = model->context_window,
+        .requested_output = r->max_tokens, .allowed_output = r->max_tokens};
+    cog_result_t rc = count_input(p, r, json, bytes, budget);
+    if (rc == COG_OK && model->context_window) {
+        if (budget->input_tokens >= model->context_window) rc = COG_ERROR_LIMIT;
+        else {
+            uint32_t remaining = model->context_window - (uint32_t)budget->input_tokens;
+            if (budget->allowed_output > remaining) {
+                budget->allowed_output = remaining;
+                yyjson_mut_set_uint(cap, remaining);
+                p->writer.free(p->writer.ctx, json);
+                json = yyjson_mut_write_opts(doc, 0U, &p->writer, &bytes, NULL);
+                if (!json) return COG_ERROR_LIMIT;
+            }
+        }
+    }
+    if (rc == COG_OK && (bytes >= p->config.limits.request_bytes ||
+        (p->body_limit && bytes > p->body_limit))) rc = COG_ERROR_LIMIT;
+    if (rc == COG_OK) {
+        memcpy(p->request, json, bytes + 1U);
+        budget->body_bytes = bytes;
+    }
+    p->writer.free(p->writer.ctx, json);
+    return rc;
+}
+
 cog_result_t or_encode(or_provider *p, const cog_provider_request_t *r,
-                       size_t *len)
+                       const cog_model_t *model, cog_chat_request_budget_t *budget)
 {
     yyjson_mut_doc *d = yyjson_mut_doc_new(&p->writer);
     if (d == NULL)
@@ -211,10 +268,11 @@ cog_result_t or_encode(or_provider *p, const cog_provider_request_t *r,
     cog_result_t rc = COG_ERROR_LIMIT;
     yyjson_mut_val *root = yyjson_mut_obj(d), *messages = yyjson_mut_arr(d);
     yyjson_mut_doc_set_root(d, root);
+    yyjson_mut_val *cap = yyjson_mut_uint(d, r->max_tokens);
     if (!add(d, root, "model", str(d, r->model_id, strlen(r->model_id))) ||
         !add(d, root, "messages", messages) ||
         !add(d, root, "stream", yyjson_mut_bool(d, r->stream)) ||
-        !add(d, root, p->standard ? "max_completion_tokens" : "max_tokens", yyjson_mut_uint(d, r->max_tokens)))
+        !add(d, root, p->standard ? "max_completion_tokens" : "max_tokens", cap))
         goto end;
     if (!p->standard) {
         yyjson_mut_val *reasoning = yyjson_mut_obj(d);
@@ -355,19 +413,7 @@ cog_result_t or_encode(or_provider *p, const cog_provider_request_t *r,
             rc = COG_ERROR_LIMIT;
         }
     }
-    {
-        char *bytes = yyjson_mut_write_opts(d, 0U, &p->writer, len, NULL);
-        if (bytes == NULL)
-            goto end;
-        if (*len >= p->config.limits.request_bytes)
-            rc = COG_ERROR_LIMIT;
-        else
-        {
-            memcpy(p->request, bytes, *len + 1U);
-            rc = COG_OK;
-        }
-        p->writer.free(p->writer.ctx, bytes);
-    }
+    rc = write_budgeted(p, r, model, d, cap, budget);
 end:
     yyjson_mut_doc_free(d);
     return rc;

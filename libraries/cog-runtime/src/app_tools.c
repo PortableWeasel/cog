@@ -370,8 +370,7 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
                 rc = cog_cli_save(app);
             }
         }
-        if (rc == COG_OK) rc = cog_cli_begin_request(app, true);
-        *next = CLI_MODEL;
+        if (rc == COG_OK) rc = cog_cli_begin_request(app, true, next);
         return rc;
     }
     cog_message_tool_call_t *call = &app->call_views[app->tool_index];

@@ -1,6 +1,7 @@
 /** @file app_turn.c @brief Static application transitions and fair service. */
 #define _POSIX_C_SOURCE 200809L
 #include "app_internal.h"
+#include <cog/chat_completions.h>
 #include "execution_internal.h"
 #include "runtime_internal.h"
 #include <errno.h>
@@ -51,26 +52,60 @@ cog_result_t cog_cli_context_check(cog_cli_app_t *app, size_t count)
     }
     return COG_OK;
 }
-cog_result_t cog_cli_begin_request(cog_cli_app_t *app, bool reset)
+static cog_result_t prepare_request(cog_cli_app_t *app, const cog_session_node_t *parent,
+                                    const cog_message_t *extra, cog_provider_request_t *request)
 {
-    if (app->recovery || app->shutdown || app->cancelling) return COG_ERROR_INDETERMINATE;
-    if (app->now - app->started_at >= app->opts.max_turn_ms) return COG_ERROR_TIMEOUT;
     size_t count = 0U;
-    cog_result_t rc = cog_session_copy_history(app->session, NULL, app->history, CLI_NODES, &count);
-    if (rc == COG_OK) rc = cog_cli_context_check(app, count);
+    cog_result_t rc = cog_session_copy_history(app->session, parent, app->history, CLI_NODES, &count);
     if (rc != COG_OK) return rc;
-    cog_provider_request_t request = {.model_id = app->opts.model_id,
+    if (extra) {
+        if (count == CLI_NODES) return COG_ERROR_LIMIT;
+        app->history[count++] = *extra;
+    }
+    rc = cog_cli_context_check(app, count);
+    if (rc != COG_OK) return rc;
+    *request = (cog_provider_request_t){.model_id = app->opts.model_id,
         .messages = app->history, .message_count = count, .stream = true,
         .max_tokens = app->opts.max_output_tokens,
         .configuration_generation = app->configuration_generation};
     if (app->workspace != NULL || (app->headless != NULL && app->tools_json_len > 2U)) {
-        request.tools_json = app->tools_json; request.tools_json_len = app->tools_json_len;
+        request->tools_json = app->tools_json;
+        request->tools_json_len = app->tools_json_len;
     }
+    return cli_runtime_compile(app, request);
+}
+
+/* An idle submission has a stable parent and complete prospective history.
+ * Reject it before persisting an input the socket client could otherwise
+ * only recover from by forking. Busy/queued turns are checked at dispatch. */
+cog_result_t cli_preflight_idle_input(cog_cli_app_t *app, const char *text, size_t bytes)
+{
+    if (!app->provider || (app->provider->vtable != &cog_openrouter_provider_vtable &&
+        app->provider->vtable != &cog_chat_completions_provider_vtable) ||
+        app->active || app->ready_turn_events || app->turn_prepared || app->continuation_required ||
+        app->future_provider || (app->runtime_owner && app->runtime_owner->future_selection))
+        return COG_OK;
+    for (size_t i = 0; i < CLI_INPUTS; ++i) if (app->inputs[i].used) return COG_OK;
+    cog_message_t input = {.role = COG_MESSAGE_ROLE_USER, .content = text, .content_len = bytes};
+    cog_provider_request_t request;
+    cog_result_t rc = prepare_request(app, app->fork_parent, &input, &request);
+    return rc == COG_OK ? cog_provider_preflight(app->provider, &request, COG_PROVIDER_PREFLIGHT_COMPLETE) : rc;
+}
+
+cog_result_t cog_cli_begin_request(cog_cli_app_t *app, bool reset, cog_state_t *next)
+{
+    if (app->recovery || app->shutdown || app->cancelling) return COG_ERROR_INDETERMINATE;
+    if (app->now - app->started_at >= app->opts.max_turn_ms) return COG_ERROR_TIMEOUT;
     if (app->request_serial == UINT64_MAX) return COG_ERROR_LIMIT;
-    rc = cog_cli_observation_provider_begin(app);
+    cog_result_t rc = cog_cli_observation_provider_begin(app);
     if (rc != COG_OK) return rc;
-    rc=cli_runtime_compile(app,&request);
+    cog_provider_request_t request;
+    rc = prepare_request(app, NULL, NULL, &request);
+    if (rc == COG_OK && app->runtime_config.session.max_turn_events)
+        rc = cog_provider_preflight(app->provider, &request, COG_PROVIDER_PREFLIGHT_COMPLETE);
+    const bool local_limit = rc == COG_ERROR_LIMIT;
     if (rc == COG_OK && app->runtime_config.session.max_turn_events) {
+        /* A durable dispatch marker denotes possible transport admission. */
         rc = cog_session_start_turn_request(app->session);
         if (rc == COG_OK) rc = cog_cli_save(app);
         if (rc != COG_OK) app->recovery = true;
@@ -79,10 +114,16 @@ cog_result_t cog_cli_begin_request(cog_cli_app_t *app, bool reset)
     if (rc == COG_OK) {
         if (reset) reset_turn(app);
         app->request_serial++; app->provider_active = true;
+        *next = CLI_MODEL;
     }
     (void)cog_cli_observation_check(app, rc);
     if (rc != COG_OK) cog_cli_observation_provider_end(app, rc, 0);
     app->observation_retry = false;
+    if (local_limit && app->headless && app->headless->socket_conversation) {
+        reset_turn(app);
+        *next = CLI_IDLE;
+        rc = cog_cli_finish_partial(app, rc);
+    }
     return cog_cli_observation_check(app, rc);
 }
 static cog_result_t append_turn(cog_cli_app_t *app, cog_message_status_t status, bool calls)
@@ -107,7 +148,7 @@ static cog_result_t append_turn(cog_cli_app_t *app, cog_message_status_t status,
     app->display_sequence++;
     rc = cog_cli_save(app);
     if (rc == COG_ERROR_INDETERMINATE) app->recovery = true;
-    if (rc == COG_OK && status == COG_MESSAGE_COMPLETE && app->opts.show_usage && app->headless == NULL)
+    if (rc == COG_OK && status == COG_MESSAGE_COMPLETE && app->opts.show_usage)
         rc = app->frontend != NULL && app->frontend->usage != NULL ? app->frontend->usage(app, app->assistant) : COG_OK;
     return rc;
 }
@@ -371,12 +412,10 @@ static cog_handler_result_t input(cog_core_t *core, const cog_event_t *event)
         reset_turn(app);
         if (app->headless->kind == COG_CLI_EXECUTION_LOCAL_CHILD ||
             app->headless->kind == COG_CLI_EXECUTION_REMOTE_CHILD) {
-            r.status = cog_cli_begin_request(app, false);
-            if (r.status == COG_OK) r.transition = CLI_MODEL;
+            r.status = cog_cli_begin_request(app, false, &r.transition);
         } else r.status = cli_execution_barrier(app, CLI_AFTER_USER_SAVE, CLI_MODEL, &r.transition);
     } else if (r.status == COG_OK) {
-        r.status = cog_cli_begin_request(app, true);
-        if (r.status == COG_OK) r.transition = CLI_MODEL;
+        r.status = cog_cli_begin_request(app, true, &r.transition);
     }
     if (r.status != COG_OK) app->active = false;
     return r;
@@ -401,7 +440,7 @@ static cog_handler_result_t advance(cog_core_t *core, const cog_event_t *event)
             return r;
         }
         if (app->now < app->retry_at) return r;
-        r.status = cog_cli_begin_request(app, true); r.transition = CLI_MODEL;
+        r.status = cog_cli_begin_request(app, true, &r.transition);
     } else {
         r.status = cog_cli_tools_step(app, &r.transition);
         if (r.status == COG_ERROR_AGAIN) r.status = COG_OK;
@@ -470,7 +509,7 @@ static cog_handler_result_t publication(cog_core_t *core, const cog_event_t *eve
     if (after == CLI_AFTER_USER_SAVE) {
         if (app->cancelling || app->shutdown) {
             result.status = cog_cli_finish_partial(app, COG_ERROR_ABORTED); result.transition = CLI_IDLE;
-        } else result.status = cog_cli_begin_request(app, false);
+        } else result.status = cog_cli_begin_request(app, false, &result.transition);
     }
     return result;
 }
