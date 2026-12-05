@@ -100,7 +100,7 @@ static cog_result_t worker_instruction_preflight(cog_cli_worker_host_t *worker,
         .max_tokens=profile.manifest.max_output_tokens,
         .configuration_generation=cli_configuration_generation(configuration)};
     if(rc==COG_OK) rc=cog_provider_prompt_compile(compiler,cog_cli_configuration_endpoint(bound)->vtable,&input,&request);
-    if(rc==COG_OK) rc=cog_provider_connect(cog_cli_configuration_endpoint(bound),&provider);
+    if(rc==COG_OK) rc=cli_connect_provider(bound,cog_cli_configuration_endpoint(bound),&provider);
     if(rc==COG_OK) rc=cog_provider_preflight(provider,&request,COG_PROVIDER_PREFLIGHT_COMPLETE);
     if(provider!=NULL) { cog_result_t closed=cog_provider_disconnect(provider);if(rc==COG_OK)rc=closed; }
     (void)cog_provider_prompt_compiler_free(compiler);

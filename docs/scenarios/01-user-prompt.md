@@ -12,6 +12,7 @@ sequenceDiagram
     App->>Core: cog_core_enqueue(USER_INPUT)
     Core->>Session: cog_session_append(user message)
     Core->>Provider: cog_provider_send(copied request)
+    Provider->>Provider: Render messages and tools, reserve reply space, verify body limit
     loop Fair service while queue remains busy
       Core->>Provider: cog_provider_poll(now,deadline)
       Core->>Provider: cog_provider_next(delta,storage,capacity,required)
@@ -65,6 +66,13 @@ CTest: `scenario-test_01_user_prompt`.
 
 - History array OVERFLOW changes count only; retry before send, no hidden allocation/pruning. next OVERFLOW leaves metadata/storage/sequence unchanged across poll. Internal workspace LIMIT is terminal, not a resize retry.
 - Network loss after displayed text produces INCOMPLETE, preserves accepted output and forbids transparent resend. Save failure propagates and stops continuation.
+
+The Chat Completions send checks the entire rendered prompt against any known
+combined window before admitting the HTTP request. Every subsequent send
+budgets its new history and schemas independently. The local prediction and
+provider-reported input count are available through
+`cog_chat_completions_last_budget`. See `unit-openrouter` and
+`cli-chat-completions-history` for the one-token boundary and no-wire refusal.
 
 ## R03: Fragmented SSE, UTF-8, tool identity and opaque data
 

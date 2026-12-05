@@ -1,6 +1,7 @@
 /** @file terminal.c @brief CLI-only terminal compatibility adapter. */
 #define _POSIX_C_SOURCE 200809L
 #include <cog_cli/cli.h>
+#include <cog/chat_completions.h>
 #include "app_internal.h"
 #include "execution_internal.h"
 #include "terminal_runtime.h"
@@ -481,7 +482,19 @@ static cog_result_t terminal_text(cog_cli_app_t *app,const char *text,size_t byt
  return (bytes==0U || fwrite(text,1U,bytes,app->out)==bytes) && fflush(app->out)==0 ? COG_OK : COG_ERROR_IO;
 }
 static cog_result_t terminal_usage(cog_cli_app_t *app,const cog_session_node_t *node)
-{ return cog_cli_usage(app,node,stderr,false); }
+{
+    cog_chat_request_budget_t budget;
+    if (cog_chat_completions_last_budget(app->provider, &budget) == COG_OK) {
+        const char *method = budget.method == COG_CHAT_COUNT_MODEL_TOKENIZER ?
+            "model tokenizer" : "wire estimate";
+        if (fprintf(stderr, "node=%" PRIu64 " request budget (%s): input=%" PRIu64
+            " requested-output=%" PRIu32 " allowed-output=%" PRIu32 " body-bytes=%zu\n",
+            cog_node_data(node)->node_id, method, budget.input_tokens, budget.requested_output,
+            budget.allowed_output, budget.body_bytes) < 0) return COG_ERROR_IO;
+        return cog_cli_usage(app, node, stderr, true);
+    }
+    return cog_cli_usage(app, node, stderr, false);
+}
 static cog_result_t terminal_ask(cog_cli_app_t *app,const cog_message_tool_call_t *call)
 {
  (void)app;

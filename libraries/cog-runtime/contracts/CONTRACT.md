@@ -54,7 +54,7 @@ credential, model, effective instruction bindings and context/output/round
 budgets. The worker applies the selected adapter's URL rules and derives its
 buffer reservations from those budgets. CGB4 carries an explicit Chat
 Completions parallel-tool-call setting, including an explicit false value.
-CGB2 wraps the configuration and pinned instruction manifest for transfer. Native session
+CGB5 adds selected model capabilities and the optional context window. When a host sets a process HTTP body ceiling, CGB6 also carries that exact byte count into the worker. Older capsules decode with no additional body ceiling. CGB2 wraps the configuration and pinned instruction manifest for transfer. Native session
 ceilings are 1024 nodes/16 calls, payload 16 times context budget, 16 context
 records/bindings and context arena 16 times instruction capacity; the parent must
 reserve at least those ceilings. Smaller configurations fail before launch.

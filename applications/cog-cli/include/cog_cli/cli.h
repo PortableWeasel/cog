@@ -179,8 +179,8 @@ typedef struct cog_cli_options {
        Required for RECOVER and for RESUME/FORK adoption of unowned v1/v2 data
        (DENIED if absent); optional for owned RESUME/FORK, invalid for NEW/LIST.
        A live store guard still prevents concurrent owner admission. */
-    bool show_usage; /**< --usage prints only reported availability/counts/cost
-       for completed turns to stderr; false keeps streamed stdout text-only. */
+    bool show_usage; /**< --usage prints request budgets for built-in chat adapters and
+       separately reported usage to stderr on completed turns. */
     /** Durable store directory override; NULL selects the mode-specific default. */
     const char *store_dir;
     cog_cli_store_mode_t store_mode; /**< --store DIR selects DURABLE;

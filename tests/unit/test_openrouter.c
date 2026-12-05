@@ -2,6 +2,7 @@
  * I/O. */
 #include <assert.h>
 #include <cog/openrouter.h>
+#include <cog/chat_completions.h>
 #include <cog/provider.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -265,6 +266,10 @@ static void valid(void)
         assert(d.usage.tokens_known && d.usage.input_tokens == 9U &&
                d.usage.output_tokens == 7U);
         assert(d.usage.cost_known && d.usage.reasoning_tokens_known);
+        cog_chat_request_budget_t budget;
+        assert(cog_chat_completions_last_budget(p, &budget) == COG_OK);
+        assert(budget.method == COG_CHAT_COUNT_WIRE_ESTIMATE && budget.input_tokens != 9U);
+        assert(budget.reported_input_known && budget.reported_input_tokens == 9U);
         d = obtain(p, storage, sizeof(storage));
         assert(d.sequence == ++seq && d.kind == COG_PROVIDER_DELTA_FINISH &&
                d.outcome == COG_OK &&
@@ -773,8 +778,8 @@ static void preflight_profile(void)
     expect_preflight(p, &r, COG_PROVIDER_PREFLIGHT_PENDING_TOOLS, COG_ERROR_INVALID_ARG);
     r.configuration_generation = 7U; r.max_tokens = 0U;
     expect_preflight(p, &r, COG_PROVIDER_PREFLIGHT_PENDING_TOOLS, COG_ERROR_INVALID_ARG);
-    r.max_tokens = 4097U;
-    expect_preflight(p, &r, COG_PROVIDER_PREFLIGHT_PENDING_TOOLS, COG_ERROR_LIMIT);
+    r.max_tokens = 4097U; /* The output cap can shrink to fit the combined window. */
+    expect_preflight(p, &r, COG_PROVIDER_PREFLIGHT_PENDING_TOOLS, COG_OK);
     r.max_tokens = 512U;
     r.tools_json = "[{\"type\":\"function\",\"function\":{\"name\":\"echo\",\"parameters\":{}}}]";
     r.tools_json_len = strlen(r.tools_json);
@@ -877,6 +882,12 @@ static void preflight_state_and_limits(void)
     expect_preflight(p, &request, COG_PROVIDER_PREFLIGHT_COMPLETE, COG_ERROR_LIMIT); stop(p);
     config.limits.writer_bytes = writer_saved;
 
+    /* Exercise the opaque/parser byte limits independently of a token window. */
+    cog_model_t no_window = model;
+    no_window.context_window = 0;
+    cog_model_table_t limits_models = {&no_window, 1U};
+    cog_endpoint_t limits_endpoint = endpoint;
+    limits_endpoint.models = &limits_models;
     char opaque[8194];
     const char prefix[] = "{\"reasoning_details\":[{\"type\":\"reasoning.encrypted\",\"data\":\"";
     const char suffix[] = "\"}]}";
@@ -890,7 +901,7 @@ static void preflight_state_and_limits(void)
                              .opaque = &o, .opaque_count = 1U};
     cog_provider_request_t r = request;
     r.messages = &message; r.message_count = 1U;
-    assert(cog_provider_connect(&endpoint, &p) == COG_OK);
+    assert(cog_provider_connect(&limits_endpoint, &p) == COG_OK);
     expect_preflight(p, &r, COG_PROVIDER_PREFLIGHT_COMPLETE, COG_OK);
     o.size = 8193U;
     expect_preflight(p, &r, COG_PROVIDER_PREFLIGHT_COMPLETE, COG_ERROR_LIMIT);
@@ -898,12 +909,12 @@ static void preflight_state_and_limits(void)
     stop(p);
     size_t parser_saved = config.limits.parser_bytes;
     config.limits.parser_bytes = 128U;
-    assert(cog_provider_connect(&endpoint, &p) == COG_OK);
+    assert(cog_provider_connect(&limits_endpoint, &p) == COG_OK);
     expect_preflight(p, &r, COG_PROVIDER_PREFLIGHT_COMPLETE, COG_ERROR_LIMIT); stop(p);
     config.limits.parser_bytes = parser_saved;
     size_t depth_saved = config.limits.max_json_depth;
     config.limits.max_json_depth = 1U;
-    assert(cog_provider_connect(&endpoint, &p) == COG_OK);
+    assert(cog_provider_connect(&limits_endpoint, &p) == COG_OK);
     expect_preflight(p, &r, COG_PROVIDER_PREFLIGHT_COMPLETE, COG_ERROR_LIMIT); stop(p);
     config.limits.max_json_depth = depth_saved;
 }
@@ -1024,9 +1035,107 @@ static void opaque_unknown_roundtrip_and_tool_gate(void)
     assert(d.kind == COG_PROVIDER_DELTA_FINISH && d.outcome == COG_ERROR_PROTOCOL);
     stop(p); /* No TOOL_BEGIN/ARGUMENTS/END escaped the malformed frame. */
 }
+struct fixture_counter {
+    uint64_t tokens;
+    cog_result_t rc;
+};
+
+static cog_result_t count_fixture(void *opaque, const char *model_id,
+                                  const char *json, size_t bytes, uint64_t *tokens)
+{
+    struct fixture_counter *counter = opaque;
+    assert(!strcmp(model_id, "test") && bytes == strlen(json));
+    assert(strstr(json, "instructions") && strstr(json, "雪") && strstr(json, "tool_calls"));
+    assert(strstr(json, "reasoning_details") && strstr(json, "tool_call_id") && strstr(json, "schema marker"));
+    *tokens = counter->tokens;
+    return counter->rc;
+}
+
+static void request_budget(void)
+{
+    const char args[] = "{\"x\":1}";
+    const char opaque[] = "{\"reasoning_details\":[]}";
+    const char tools[] = "[{\"type\":\"function\",\"function\":{\"name\":\"echo\",\"description\":\"schema marker\",\"parameters\":{}}}]";
+    cog_message_tool_call_t call = {"c", "echo", args, sizeof(args)-1U};
+    cog_message_opaque_t continuation = {"openrouter.chat-completions", "json-v1",
+        (const unsigned char *)opaque, sizeof(opaque)-1U};
+    cog_message_t history[] = {
+        {.role=COG_MESSAGE_ROLE_SYSTEM, .content="instructions", .content_len=12U},
+        {.role=COG_MESSAGE_ROLE_USER, .content="雪", .content_len=sizeof("雪")-1U},
+        {.role=COG_MESSAGE_ROLE_ASSISTANT, .tool_calls=&call, .tool_call_count=1U,
+         .opaque=&continuation, .opaque_count=1U},
+        {.role=COG_MESSAGE_ROLE_TOOL, .tool_call_id="c", .content="result", .content_len=6U}
+    };
+    cog_provider_request_t r = request;
+    r.messages = history; r.message_count = 4U; r.tools_json = tools; r.tools_json_len = sizeof(tools)-1U;
+    cog_model_t chosen = model;
+    cog_model_table_t registry = {&chosen, 1U};
+    cog_endpoint_t target = endpoint; target.models = &registry;
+    cog_chat_request_budget_t budget;
+    for (uint32_t window = 19U; window <= 22U; ++window) {
+        chosen.context_window = window;
+        cog_provider_t *p = NULL;
+        assert(cog_provider_connect(&target, &p) == COG_OK);
+        struct fixture_counter counter = {.tokens=20U, .rc=COG_OK};
+        assert(cog_chat_completions_set_counter(p, count_fixture, &counter) == COG_OK);
+        counter.rc = COG_ERROR_IO;
+        expect_preflight(p, &r, COG_PROVIDER_PREFLIGHT_COMPLETE, COG_ERROR_IO);
+        counter.rc = COG_OK;
+        size_t before_net = net_calls;
+        if (window <= 20U) {
+            assert(cog_provider_send(p, &r) == COG_ERROR_LIMIT && before_net == net_calls);
+            assert(cog_chat_completions_last_budget(p, &budget) == COG_ERROR_NOT_FOUND);
+        } else {
+            assert(cog_provider_send(p, &r) == COG_OK);
+            assert(cog_chat_completions_last_budget(p, &budget) == COG_OK);
+            assert(budget.method == COG_CHAT_COUNT_MODEL_TOKENIZER && budget.input_tokens == 20U);
+            assert(budget.requested_output == r.max_tokens && budget.allowed_output == window-20U);
+            assert(budget.context_window == window && !budget.reported_input_known);
+            assert(strstr(captured, window == 21U ? "\"max_tokens\":1," : "\"max_tokens\":2,"));
+            assert(budget.body_bytes == strlen(captured));
+            assert(cog_chat_completions_set_counter(p, NULL, NULL) == COG_ERROR_INVALID_STATE);
+        }
+        stop(p);
+    }
+    /* Unknown window retains its output ceiling; an unrecognized tokenizer
+     * falls back to the full rendered entity including its Unicode and tools. */
+    chosen.context_window = 0U;
+    cog_provider_t *p = NULL;
+    struct fixture_counter unknown = {.rc=COG_ERROR_UNSUPPORTED};
+    assert(cog_provider_connect(&target, &p) == COG_OK);
+    assert(cog_chat_completions_set_counter(p, count_fixture, &unknown) == COG_OK);
+    assert(cog_provider_send(p, &r) == COG_OK);
+    assert(cog_chat_completions_last_budget(p, &budget) == COG_OK);
+    assert(budget.method == COG_CHAT_COUNT_WIRE_ESTIMATE && !budget.context_window);
+    assert(budget.allowed_output == r.max_tokens && budget.body_bytes == strlen(captured));
+    assert(budget.input_tokens == budget.body_bytes - 3U + 16U + 8U * r.message_count);
+    size_t wire_bytes = budget.body_bytes;
+    stop(p);
+    for (size_t limit = wire_bytes - 1U; limit <= wire_bytes + 1U; ++limit) {
+        assert(cog_provider_connect(&target, &p) == COG_OK);
+        assert(cog_chat_completions_set_body_limit(p, limit) == COG_OK);
+        size_t before = net_calls;
+        assert(cog_provider_send(p, &r) == (limit < wire_bytes ? COG_ERROR_LIMIT : COG_OK));
+        assert(net_calls == before + (limit >= wire_bytes ? 1U : 0U));
+        stop(p);
+    }
+    chosen.context_window = 1024U;
+    char large[8192];
+    const char *description = strstr(tools, "schema marker");
+    size_t offset = (size_t)(description - tools);
+    memcpy(large, tools, offset);
+    memset(large + offset, 'x', 6000U);
+    strcpy(large + offset + 6000U, description);
+    r.tools_json = large; r.tools_json_len = strlen(large);
+    assert(cog_provider_connect(&target, &p) == COG_OK);
+    size_t before = net_calls;
+    assert(cog_provider_send(p, &r) == COG_ERROR_LIMIT && net_calls == before);
+    stop(p);
+}
 int main(void)
 {
     allocation_counter_control();
+    request_budget();
     opaque_recognized_fields();
     opaque_unknown_roundtrip_and_tool_gate();
     preflight_profile();

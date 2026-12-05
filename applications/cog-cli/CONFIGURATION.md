@@ -338,6 +338,35 @@ For direct OpenAI usage, `--endpoint openai.chat-completions --model ID`
 defaults to `https://api.openai.com/v1` and `env:OPENAI_API_KEY`. Custom
 bearer-authenticated endpoints can supply `--base-url` and `--credential-ref`.
 
+## Reply space and request limits
+
+For both Chat Completions protocols, Cog budgets each outbound request after
+rendering the instructions, history, latest input, tool declarations, calls,
+results and provider-specific continuation data. If the resolved offering has
+a combined `context-window-tokens`, Cog reduces the output cap to the space
+left after input. Fewer than one available reply token produces a local limit
+error before transmission. An unknown window leaves the resolved output cap
+in effect. Use the serving model's actual combined window when configuring an
+offering. This applies on subsequent tool rounds, child turns and resumed
+sessions as well as the first prompt.
+
+The CLI estimates conservatively from the full escaped UTF-8 request and
+message framing. Tool descriptions and long non-ASCII inputs can consume a
+substantial share of a small window. The estimate may refuse an input the
+server could fit. A server's hidden template can also use more tokens than
+estimated. Use `--usage` to print the input estimate, reserved output and
+body size for each completed request. The separate reported usage line gives
+the provider’s actual counts when available.
+
+Byte limits still apply independently. With the default `max-context-bytes`
+of 1 MiB, the CLI's serialized request buffer holds 4 MiB including the local
+terminating byte. Operators can also set `COG_MAX_REQUEST_BYTES` to a positive decimal HTTP
+body ceiling, for example `4194304` for a 4 MiB relay. This independent limit
+counts the serialized entity and excludes headers and the terminating byte.
+An unset value leaves the other byte limits in effect. A malformed value
+prevents a real-provider launch. Workers inherit the resolved ceiling.
+A budget refusal preserves the retained conversation without summarizing it.
+
 ## Delegate from the standalone terminal
 
 ```sh
