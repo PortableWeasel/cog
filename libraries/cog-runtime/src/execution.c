@@ -385,7 +385,10 @@ cog_result_t cog_cli_execution_apply_command(cog_cli_app_t *app, const cog_cli_c
     if (rc != COG_ERROR_OVERFLOW && rc != COG_OK) return rc;
     if (child(h) && cmd->kind != COG_CLI_COMMAND_CANCEL) return COG_ERROR_DENIED;
     if (cmd->kind == COG_CLI_COMMAND_CANCEL) return cog_cli_app_cancel(app);
-    if (cmd->kind == COG_CLI_COMMAND_SUBMIT) return cog_cli_app_queue(app, cmd->text, cmd->text_len);
+    bool ordered = app->runtime_owner && app->runtime_config.session.max_turn_events;
+    if (cmd->kind == COG_CLI_COMMAND_SUBMIT)
+        return ordered ? cog_runtime_submit(app->runtime_owner, cmd->text, cmd->text_len, true) :
+            cog_cli_app_queue(app, cmd->text, cmd->text_len);
     if (cmd->kind == COG_CLI_COMMAND_CONTINUE || cmd->kind == COG_CLI_COMMAND_FORK) {
         if (serial == 0U || serial != h->mutation_serial || h->publication_pending || app->active)
             return COG_ERROR_INVALID_STATE;
@@ -393,9 +396,11 @@ cog_result_t cog_cli_execution_apply_command(cog_cli_app_t *app, const cog_cli_c
         if (cmd->kind == COG_CLI_COMMAND_CONTINUE) {
             if (!app->continuation_required || node == NULL || cog_node_data(node)->node_id != cmd->node_id)
                 return COG_ERROR_INVALID_STATE;
-            return cog_cli_app_submit(app, cmd->text, cmd->text_len);
+            return ordered ? cog_runtime_submit(app->runtime_owner, cmd->text, cmd->text_len, false) :
+                cog_cli_app_submit(app, cmd->text, cmd->text_len);
         }
-        return cog_cli_app_fork(app, cmd->node_id);
+        return ordered ? cog_runtime_fork(app->runtime_owner, cmd->node_id) :
+            cog_cli_app_fork(app, cmd->node_id);
     }
     if (cmd->kind != COG_CLI_COMMAND_POLICY) return COG_ERROR_DENIED;
     if (!h->policy_pending || serial != h->prompt_serial || app->cancelling || app->shutdown ||

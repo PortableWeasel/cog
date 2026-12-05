@@ -33,7 +33,7 @@ cog_result_t cog_cli_terminal_recover(const cog_cli_configuration_t *startup, in
         .session_id = options->source_session_id, .previous_processes_fenced = options->previous_processes_fenced,
         .session = {.max_payload_bytes = context * 4U, .max_contexts = CONTEXT_SLOTS,
             .max_context_bindings = 2U * CONTEXT_SLOTS, .max_context_bytes = CONTEXT_SLOTS * INSTRUCTION_BYTES,
-            .max_tool_jobs = 64U, .max_tool_job_output_bytes = 65536U},
+            .max_turn_events = CLI_NODES, .max_tool_jobs = 64U, .max_tool_job_output_bytes = 65536U},
         .store = {.base_dir = options->store_dir, .require_owner = true,
             .max_record_bytes = context * 16U + 2U * CONTEXT_SLOTS * INSTRUCTION_BYTES},
         .limits = terminal_limits(options)};
@@ -57,7 +57,7 @@ static const char *workspace_scope(const char *root, const char *directory)
     return NULL;
 }
 
-static cog_result_t saved_directory(const cog_runtime_config_t *config, char *path, size_t capacity)
+static cog_result_t saved_session(cog_runtime_config_t *config, char *path, size_t capacity)
 {
     cog_store_t *store = NULL;
     cog_session_t *session = NULL;
@@ -65,6 +65,10 @@ static cog_result_t saved_directory(const cog_runtime_config_t *config, char *pa
     cog_result_t rc = cog_store_new(&store, &config->store);
     if (rc == COG_OK)
         rc = cog_store_load_ex(store, config->session_id, COG_STORE_LOAD_INSPECT, &session, &report);
+    cog_session_snapshot_t snapshot;
+    if (rc == COG_OK) rc = cog_session_snapshot_view(session, &snapshot);
+    if (rc == COG_OK && (snapshot.turn_event_count || snapshot.turn_branch_id || snapshot.turn_request_node_id))
+        config->session.max_turn_events = CLI_NODES;
     if (rc == COG_OK) {
         const char *directory = cog_session_working_directory(session);
         if (directory == NULL) directory = ".";
@@ -137,6 +141,7 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
         .session = {.max_payload_bytes = context * 4U, .max_contexts = pinned ? CONTEXT_SLOTS : 0U,
             .max_context_bindings = pinned ? 2U * CONTEXT_SLOTS : 0U,
             .max_context_bytes = pinned ? CONTEXT_SLOTS * INSTRUCTION_BYTES : 0U,
+            .max_turn_events = host ? CLI_NODES : 0U,
             .max_tool_jobs = jobs ? options->max_tool_jobs : 0U,
             .max_tool_job_output_bytes = jobs ? options->max_tool_job_output_bytes : 0U,
             .working_directory = options->working_directory},
@@ -162,15 +167,15 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     const cog_prompt_tool_policy_t policy = options->tool_policy == COG_CLI_TOOL_POLICY_ALLOW ?
         COG_PROMPT_TOOL_ALLOW : options->tool_policy == COG_CLI_TOOL_POLICY_ASK ?
         COG_PROMPT_TOOL_ASK : COG_PROMPT_TOOL_DENY;
+    if (!fresh && durable) {
+        rc = saved_session(&config, owner_directory, sizeof(owner_directory));
+        if (rc != COG_OK) goto done;
+    }
     if (options->workspace_root) {
         rc = cog_workspace_resolve_directory(options->workspace_root, ".", root, sizeof(root));
         if (rc != COG_OK) goto done;
         const char *selected = options->working_directory ? options->working_directory : ".";
-        if (adopt_legacy || (host && !fresh)) {
-            rc = saved_directory(&config, owner_directory, sizeof(owner_directory));
-            if (rc != COG_OK) goto done;
-            selected = owner_directory;
-        }
+        if (adopt_legacy || (host && !fresh)) selected = owner_directory;
         rc = cog_workspace_resolve_directory(root, selected, directory, sizeof(directory));
         if (rc != COG_OK) goto done;
         if (fresh) config.session.working_directory = directory;

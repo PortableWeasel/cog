@@ -1,6 +1,9 @@
 # Ordered parent turns
 
-Tix project `d3dea29`. The live workbench enables the bounded session inbox.
+Tix project `d3dea29`. The live workbench and saved-profile socket coordinator enable the bounded session inbox.
+Socket submissions enter in the same order as child notifications. Resume
+restores the recorded inbox before taking the next input, including when
+opening a browser-created session in the standalone terminal.
 The coordinator reserves terminal-result capacity before accepting a background
 job or child. A delegated task can run in the background with
 `"background": true` and send progress with `send_message` to `"parent"`.

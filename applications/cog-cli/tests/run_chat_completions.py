@@ -47,10 +47,11 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                     pass
         raise AssertionError("Provider request did not originate in the coordinator or its worker")
 
-    def delegate_fields(request):
+    def delegate_fields(request, background=None):
         declaration = next(t["function"] for t in request["tools"] if t["function"]["name"] == "delegate")
         options = declaration["parameters"]["properties"]
-        assert "background" not in options
+        if background is not None:
+            assert ("background" in options) == background, options
         return options["tasks"]["items"]["properties"]
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -113,7 +114,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                     "Recovered from refused search", "Hello from the child"]
                 delta["content"] = "Both children finished"
             if last.get("content") == "Try an explicit profile":
-                assert "profile" not in delegate_fields(req)
+                assert "profile" not in delegate_fields(req, background=False)
                 delta = {"tool_calls": [{"index": 0, "id": "explicit_profile", "type": "function",
                          "function": {"name": "delegate", "arguments": json.dumps({
                              "tasks": [{"task": "Give the fixture greeting", "profile": "router"}]})}}]}
@@ -128,7 +129,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 headless = last["content"] == "Headless long reply"
                 names = {t["function"]["name"] for t in req["tools"]}
                 assert ("read_child_result" in names) == (not headless)
-                assert ("profile" in delegate_fields(req)) == headless
+                assert ("profile" in delegate_fields(req, background=headless)) == headless
                 delta = {"tool_calls": [{"index": 0, "id": "delegate_long", "type": "function",
                          "function": {"name": "delegate", "arguments":
                                       '{"tasks":[{"task":"Give the durable fixture reply"}]}'}}]}
@@ -180,7 +181,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 finish = "tool_calls"
             last = req["messages"][-1]
             if last.get("content") in ("Dispatch the pair", "Named dispatch", "Unknown dispatch", "Pinned named dispatch"):
-                assert "profile" in delegate_fields(req)
+                assert "profile" in delegate_fields(req, background=True if last["content"] == "Dispatch the pair" else None)
                 tasks = [{"task": task} for task in ("first child", "second child")]
                 if last["content"] != "Dispatch the pair":
                     tasks[1]["profile"] = "router" if last["content"] == "Named dispatch" else "missing"
