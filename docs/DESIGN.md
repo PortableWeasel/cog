@@ -334,3 +334,11 @@ profile order. Request settings resolve from explicit launch inputs, profile
 fields, shared defaults, and host defaults. The provider’s effective model
 limits cap the request and inform tool advertisement. Provider requests omit
 bearer authentication when the version 1 connection has no credential reference.
+
+
+Committed profile resolution can also retain the numeric contributions of each
+layer. The installed limit report combines that snapshot with the launch policy,
+known transport bounds and optional read-only catalog data for the exact service
+model. Callers can identify an absent serving ceiling separately from an explicit
+request budget. Externally supplied route bounds have provenance distinct from
+the local runtime. See [CLI configuration](../applications/cog-cli/CONFIGURATION.md).

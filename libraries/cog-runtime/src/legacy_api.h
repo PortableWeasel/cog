@@ -70,7 +70,7 @@ extern "C" {
 #endif
 
 /** Version string reported by --version. */
-#define COG_CLI_VERSION "0.1.0"
+#define COG_CLI_VERSION "0.1.13"
 
 /**
  * @brief Mock behaviour selected by --mock-mode.

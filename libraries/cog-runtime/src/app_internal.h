@@ -11,12 +11,11 @@ typedef struct cog_config_tree cog_config_tree_t;
 /* O4 private implementation layout; standalone constructors leave this NULL. */
 typedef struct cli_execution_state cli_execution_state_t;
 #include <stdatomic.h>
-#define CLI_NODES 1024U
+#include "cli_capacity.h"
 #define CLI_CALLS 16U
 #define CLI_OPAQUE 16U
 #define CLI_INPUTS 8U
 #define CLI_ID_BYTES 256U
-#define CLI_ARGUMENT_BYTES 65536U
 #define CLI_SCHEMA_BYTES 65536U
 #define CLI_CODEC_BYTES 1048576U
 #define CLI_LIST_IDS 1024U

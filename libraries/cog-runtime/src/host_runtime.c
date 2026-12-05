@@ -1656,8 +1656,8 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
         }
         r->net_template = *config->net_config;
 #define HOST_DEFAULT(member, value) if (r->net_template.member == 0U) r->net_template.member = (value)
-        HOST_DEFAULT(max_connections, 4U); HOST_DEFAULT(connect_timeout_ms, 10000U);
-        HOST_DEFAULT(stall_timeout_ms, 30000U); HOST_DEFAULT(max_request_bytes, 1048576U);
+        HOST_DEFAULT(max_connections, 4U); HOST_DEFAULT(connect_timeout_ms, COG_NET_DEFAULT_CONNECT_MS);
+        HOST_DEFAULT(stall_timeout_ms, COG_NET_DEFAULT_STALL_MS); HOST_DEFAULT(max_request_bytes, 1048576U);
         HOST_DEFAULT(max_header_bytes, 65536U); HOST_DEFAULT(chunk_bytes, 16384U);
         HOST_DEFAULT(chunks_per_request, 8U); HOST_DEFAULT(service_quantum, 16U);
 #undef HOST_DEFAULT

@@ -20,6 +20,7 @@ static void usage(FILE *stream)
           "  show [PATH]        Print staged fields and values\n"
           "  list [PATH]        List collections, instances, fields or reference targets\n"
           "  models discover PROVIDER   Print exact service model IDs from the committed connection\n"
+          "  limits [--profile NAME] [--model ALIAS] [--offline] [limit options]   Report JSON limits\n"
           "  changes            Show staged assignments and deletions\n"
           "  commit             Validate and save this editor's draft\n"
           "  revert             Discard this editor's draft\n", stream);
@@ -70,7 +71,8 @@ static cog_result_t print_model(void *user, const char *name)
     return puts(name) < 0 ? COG_ERROR_IO : COG_OK;
 }
 
-static cog_result_t read_catalog(cog_net_ctx_t *net, cog_request_id_t id, char *body)
+static cog_result_t read_catalog(cog_net_ctx_t *net, cog_request_id_t id, char *body,
+    const char *selected, cog_model_catalog_limits_t *limits)
 {
     size_t used = 0;
     uint64_t start = 0;
@@ -102,7 +104,8 @@ static cog_result_t read_catalog(cog_net_ctx_t *net, cog_request_id_t id, char *
         if (item.is_complete) {
             void *scratch = malloc(PARSER_BYTES);
             if (!scratch) return COG_ERROR_NOMEM;
-            rc = cog_model_catalog_decode(body, used, scratch, PARSER_BYTES, print_model, NULL);
+            rc = selected ? cog_model_catalog_limits(body, used, scratch, PARSER_BYTES, selected, limits)
+                          : cog_model_catalog_decode(body, used, scratch, PARSER_BYTES, print_model, NULL);
             free(scratch);
             return rc;
         }
@@ -125,40 +128,42 @@ static cog_result_t expand_path(const char *prefix, const char *suffix, char *pa
     return rc;
 }
 
-static cog_result_t discover(const char *directory, const char *name)
+cog_result_t cog_cli_fetch_catalog(const char *directory, const cog_settings_profile_t *connection,
+    const char *selected, cog_model_catalog_limits_t *limits)
 {
-    cog_settings_profile_t connection;
-    cog_result_t rc = cog_settings_resolve_provider(directory, name, &connection);
-    if (rc != COG_OK) return rc;
+    cog_result_t rc;
     const char *token = NULL;
-    if (*connection.credential_ref) {
-        if (strncmp(connection.credential_ref, "env:", 4)) return COG_ERROR_UNSUPPORTED;
-        const char *env_name = connection.credential_ref + 4;
+    if (*connection->credential_ref) {
+        if (strncmp(connection->credential_ref, "env:", 4)) return COG_ERROR_UNSUPPORTED;
+        const char *env_name = connection->credential_ref + 4;
         const char *letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_";
         if (!*env_name || !strchr(letters, *env_name) ||
             env_name[strspn(env_name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")])
             return COG_ERROR_INVALID_ARG;
         token = getenv(env_name);
         if (!token || !*token) return COG_ERROR_DENIED;
-    } else if (!connection.schema_version) {
+    } else if (!connection->schema_version) {
         return COG_ERROR_DENIED;
     }
-    if (connection.schema_version && *connection.ca_bundle && connection.ca_bundle[0] != '/') {
-        rc = expand_path(directory, connection.ca_bundle, connection.ca_bundle);
+    char expanded_ca[COG_SETTINGS_VALUE_CAPACITY];
+    const char *ca = *connection->ca_bundle ? connection->ca_bundle : NULL;
+    if (connection->schema_version && *connection->ca_bundle && connection->ca_bundle[0] != '/') {
+        rc = expand_path(directory, connection->ca_bundle, expanded_ca);
+        ca = expanded_ca;
         if (rc != COG_OK) return rc;
     }
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return COG_ERROR_UNAVAILABLE;
     cog_net_config_t config = {.max_connections = 1, .host_runtime_initialized = true,
         .dependency_memory = COG_NET_DEPENDENCY_MEMORY_DYNAMIC,
-        .ca_bundle = *connection.ca_bundle ? connection.ca_bundle : NULL};
+        .ca_bundle = ca};
     cog_net_ctx_t *net = NULL;
     rc = cog_net_new(&net, &config);
     cog_request_id_t id;
-    if (rc == COG_OK) rc = cog_model_catalog_request(net, connection.contract,
-        connection.base_url, token, &id);
+    if (rc == COG_OK) rc = cog_model_catalog_request(net, connection->contract,
+        connection->base_url, token, &id);
     if (rc == COG_OK) {
         char *body = malloc(CATALOG_BYTES);
-        rc = body ? read_catalog(net, id, body) : COG_ERROR_NOMEM;
+        rc = body ? read_catalog(net, id, body, selected, limits) : COG_ERROR_NOMEM;
         free(body);
         cog_result_t released = cog_net_request_release(net, id);
         if (rc == COG_OK) rc = released;
@@ -182,11 +187,21 @@ int cog_cli_settings_command(int argc, char **argv)
         usage(stdout);
         return 0;
     }
+    if (!strcmp(argv[0], "limits")) {
+        char directory[4096];
+        cog_result_t rc = settings_directory(dir, directory);
+        if (rc == COG_OK) rc = cog_cli_limits_command(directory, argc - 1, argv + 1);
+        if (rc == COG_OK) return 0;
+        fprintf(stderr, "cog config limits: could not resolve limits (%d)\n", (int)rc);
+        return 1;
+    }
     if (!strcmp(argv[0], "models")) {
         if (argc != 3 || strcmp(argv[1], "discover")) { usage(stderr); return 2; }
         char directory[4096];
         cog_result_t rc = settings_directory(dir, directory);
-        if (rc == COG_OK) rc = discover(directory, argv[2]);
+        cog_settings_profile_t connection;
+        if (rc == COG_OK) rc = cog_settings_resolve_provider(directory, argv[2], &connection);
+        if (rc == COG_OK) rc = cog_cli_fetch_catalog(directory, &connection, NULL, NULL);
         if (rc == COG_OK && fflush(stdout)) rc = COG_ERROR_IO;
         if (rc == COG_OK) return 0;
         const char *reason = "catalog unavailable";

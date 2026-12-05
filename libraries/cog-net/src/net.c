@@ -371,8 +371,8 @@ cog_result_t cog_net_new(cog_net_ctx_t **out, const cog_net_config_t *config)
     ctx->header_bytes = config->max_header_bytes != 0U ? config->max_header_bytes : 65536U;
     ctx->chunk_bytes = config->chunk_bytes != 0U ? config->chunk_bytes : 16384U;
     ctx->chunks = config->chunks_per_request != 0U ? config->chunks_per_request : 8U;
-    ctx->connect_ms = config->connect_timeout_ms != 0U ? config->connect_timeout_ms : 10000U;
-    ctx->stall_ms = config->stall_timeout_ms != 0U ? config->stall_timeout_ms : 30000U;
+    ctx->connect_ms = config->connect_timeout_ms != 0U ? config->connect_timeout_ms : COG_NET_DEFAULT_CONNECT_MS;
+    ctx->stall_ms = config->stall_timeout_ms != 0U ? config->stall_timeout_ms : COG_NET_DEFAULT_STALL_MS;
     ctx->quantum = config->service_quantum != 0U ? config->service_quantum : 16U;
     ctx->global_selected = NO_SELECTION;
     ctx->http_inspector = config->http_inspector;

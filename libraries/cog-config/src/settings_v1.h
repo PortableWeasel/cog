@@ -38,7 +38,7 @@ cog_result_t cog_settings_v1_unquote(const char *input, char output[VALUE_CAP]);
 cog_result_t cog_settings_v1_list(const cog_config_txn_t *txn, const char *path,
     cog_settings_visit_fn visit, void *user);
 cog_result_t cog_settings_v1_model(const cog_config_txn_t *txn, const char *provider, const char *model,
-    cog_settings_profile_t *out);
+    cog_settings_profile_t *out, cog_settings_limit_layers_t *layers);
 cog_result_t cog_settings_v1_number(const char *value, uintmax_t minimum, uintmax_t maximum,
     uintmax_t *out);
 bool cog_settings_v1_relative_path(const char *path);

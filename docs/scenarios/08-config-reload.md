@@ -152,3 +152,10 @@ determines how much of the remaining context budget a request consumes.
 CTest: `cli-chat-completions-history` captures typed profile launches with
 default and explicit model selection, ordered fragments, unauthenticated
 HTTP and HTTPS, scoped tool grants and failure before send.
+
+The installed `cli-config-commands` fixture selects two offerings of one local
+model and switches profiles against a loopback catalog. It compares the
+requested policy, runtime and serving ceilings, changes an explicit launch
+cap, and verifies that an offline, unavailable or malformed catalog leaves
+unreported capacities unknown. It exercises both schema generations and checks
+that previewing limits preserves the editor's draft.

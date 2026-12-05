@@ -23,6 +23,7 @@ add_library(cog-runtime
     src/child_result.c
     src/cli.c
     src/configuration.c
+    src/limit_report.c
     src/control.c
     src/control_receipt.c
     src/delegation.c

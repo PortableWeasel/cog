@@ -686,23 +686,25 @@ static cog_result_t parse_limit(const struct limit_field *field, const char *val
 }
 
 static cog_result_t resolve_limits(cog_config_txn_t *txn, const char *collection,
-    const char *name, cog_settings_limits_t *out)
+    const char *name, cog_settings_limits_t *out, cog_settings_limits_t *layer)
 {
     for (size_t i = 0; i < sizeof(limits) / sizeof(limits[0]); ++i) {
         const char *value;
         cog_result_t rc = record_value(txn, collection, name, limits[i].key, &value);
         if (rc == COG_ERROR_NOT_FOUND) continue;
         if (rc == COG_OK) rc = parse_limit(&limits[i], value, out);
+        if (rc == COG_OK && layer) rc = parse_limit(&limits[i], value, layer);
         if (rc != COG_OK) return rc;
     }
     return COG_OK;
 }
 
 static cog_result_t resolve_profile_model(cog_config_txn_t *txn, const char *provider,
-    const char *selection, cog_settings_profile_t *profile)
+    const char *selection, cog_settings_profile_t *profile, cog_settings_limit_layers_t *layers)
 {
     if (strlen(selection) >= VALUE_CAP) return COG_ERROR_LIMIT;
     if (!scalar_ok(selection)) return COG_ERROR_INVALID_ARG;
+    if (layers) memcpy(layers->model, selection, strlen(selection) + 1U);
     const char *id, *preference, *defaults;
     char collection[KEY_CAP];
     int length = snprintf(collection, sizeof(collection), "providers.%s.models", provider);
@@ -714,7 +716,7 @@ static cog_result_t resolve_profile_model(cog_config_txn_t *txn, const char *pro
         return COG_OK;
     }
     if (rc != COG_OK) return rc;
-    rc = resolve_limits(txn, collection, selection, &profile->limits);
+    rc = resolve_limits(txn, collection, selection, &profile->limits, layers ? &layers->offering : NULL);
     if (rc != COG_OK) return rc;
     memcpy(profile->model, id, strlen(id) + 1U);
     rc = record_value(txn, collection, selection, "overrides.parallel-tool-calls", &preference);
@@ -857,10 +859,11 @@ static cog_result_t resolve_profile_agent(void *opaque, const char *path, const 
 }
 
 static cog_result_t resolve_v1_profile(cog_config_txn_t *txn, const char *name,
-    const char *model_override, const char *agent, cog_settings_profile_t *profile)
+    const char *model_override, const char *agent, cog_settings_profile_t *profile, cog_settings_limit_layers_t *layers)
 {
     cog_result_t rc = resolve_defaults(txn, profile);
     if (rc != COG_OK) return rc;
+    if (layers) layers->defaults = profile->limits;
     bool use_preferences = !name && !model_override;
     const char *provider, *model, *value;
     if (!name) name = profile->profile_name;
@@ -882,10 +885,11 @@ static cog_result_t resolve_v1_profile(cog_config_txn_t *txn, const char *name,
         if (rc == COG_OK) rc = cog_settings_visit_array(value, resolve_profile_agent, &agents);
         else if (rc == COG_ERROR_NOT_FOUND) rc = COG_OK;
     }
-    if (rc == COG_OK)
-        rc = cog_settings_v1_model(txn, provider, model_override ? model_override :
-            choice.model[0] ? choice.model : model, profile);
-    if (rc == COG_OK) rc = resolve_limits(txn, "profiles", name, &profile->limits);
+    const char *selected = model_override ? model_override : choice.model[0] ? choice.model : model;
+    if (rc == COG_OK) rc = cog_settings_v1_model(txn, provider, selected, profile, layers);
+    if (rc == COG_OK && layers) memcpy(layers->model, selected, strlen(selected) + 1U);
+    if (rc == COG_OK) rc = resolve_limits(txn, "profiles", name, &profile->limits,
+                                           layers ? &layers->profile : NULL);
     if (rc != COG_OK) return rc;
     rc = record_value(txn, "profiles", name, "system-prompt", &value);
     if (rc == COG_ERROR_NOT_FOUND) return COG_OK;
@@ -894,7 +898,7 @@ static cog_result_t resolve_v1_profile(cog_config_txn_t *txn, const char *name,
 }
 
 static cog_result_t resolve_profile(cog_config_txn_t *txn, const char *name,
-    const char *model_override, cog_settings_profile_t *profile)
+    const char *model_override, cog_settings_profile_t *profile, cog_settings_limit_layers_t *layers)
 {
     const char *provider, *model, *prompt, *file;
     cog_result_t rc = name ? COG_OK : cog_config_get(txn, "profiles.selected", &name);
@@ -903,10 +907,12 @@ static cog_result_t resolve_profile(cog_config_txn_t *txn, const char *name,
     if (rc != COG_OK) return rc;
     memcpy(profile->profile_name, name, strlen(name) + 1U);
     rc = record_value(txn, "profiles", name, "model", &model);
-    if (rc == COG_OK) rc = resolve_limits(txn, "providers", provider, &profile->limits);
+    if (rc == COG_OK) rc = resolve_limits(txn, "providers", provider, &profile->limits,
+                                           layers ? &layers->provider : NULL);
     if (rc == COG_OK)
-        rc = resolve_profile_model(txn, provider, model_override ? model_override : model, profile);
-    if (rc == COG_OK) rc = resolve_limits(txn, "profiles", name, &profile->limits);
+        rc = resolve_profile_model(txn, provider, model_override ? model_override : model, profile, layers);
+    if (rc == COG_OK) rc = resolve_limits(txn, "profiles", name, &profile->limits,
+                                           layers ? &layers->profile : NULL);
     if (rc != COG_OK) return rc;
     rc = record_value(txn, "profiles", name, "system-prompt", &prompt);
     if (rc == COG_ERROR_NOT_FOUND) return COG_OK;
@@ -930,8 +936,8 @@ cog_result_t cog_settings_resolve_provider(const char *directory, const char *na
     return rc;
 }
 
-cog_result_t cog_settings_resolve_profile(const char *directory, const char *name,
-    const char *model_override, cog_settings_profile_t *out)
+static cog_result_t profile_with_layers(const char *directory, const char *name,
+    const char *model_override, cog_settings_profile_t *out, cog_settings_limit_layers_t *layers)
 {
     if (!directory || !out) return COG_ERROR_NULL_PTR;
     cog_settings_profile_t profile = {0};
@@ -940,11 +946,27 @@ cog_result_t cog_settings_resolve_profile(const char *directory, const char *nam
     cog_result_t rc = cog_settings_load_committed(directory, &tree);
     if (rc == COG_OK) rc = cog_config_begin(tree, &txn);
     if (rc == COG_OK) {
-        if (cog_settings_v1_tree(txn)) rc = resolve_v1_profile(txn, name, model_override, NULL, &profile);
-        else rc = resolve_profile(txn, name, model_override, &profile);
+        if (cog_settings_v1_tree(txn)) rc = resolve_v1_profile(txn, name, model_override, NULL, &profile, layers);
+        else rc = resolve_profile(txn, name, model_override, &profile, layers);
     }
     cog_config_tree_free(tree);
     if (rc == COG_OK) *out = profile;
+    return rc;
+}
+
+cog_result_t cog_settings_resolve_profile(const char *directory, const char *name,
+    const char *model_override, cog_settings_profile_t *out)
+{
+    return profile_with_layers(directory, name, model_override, out, NULL);
+}
+
+cog_result_t cog_settings_resolve_profile_limits(const char *directory, const char *name,
+    const char *model_override, cog_settings_profile_t *out, cog_settings_limit_layers_t *layers)
+{
+    if (!layers) return COG_ERROR_NULL_PTR;
+    cog_settings_limit_layers_t snapshot = {0};
+    cog_result_t rc = profile_with_layers(directory, name, model_override, out, &snapshot);
+    if (rc == COG_OK) *layers = snapshot;
     return rc;
 }
 
@@ -977,8 +999,8 @@ cog_result_t cog_settings_resolve_agent(const char *directory, const char *name,
         } else if (rc == COG_ERROR_NOT_FOUND) rc = COG_OK;
     }
     if (rc == COG_OK) {
-        if (versioned) rc = resolve_v1_profile(txn, profile_override, model_override, name, &agent.profile);
-        else rc = resolve_profile(txn, profile_override, model_override, &agent.profile);
+        if (versioned) rc = resolve_v1_profile(txn, profile_override, model_override, name, &agent.profile,NULL);
+        else rc = resolve_profile(txn, profile_override, model_override, &agent.profile,NULL);
     }
     cog_config_tree_free(tree);
     if (rc == COG_OK) *out = agent;

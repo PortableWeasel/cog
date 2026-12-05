@@ -80,6 +80,11 @@ typedef enum cog_net_http_part {
 typedef void (*cog_net_http_fn)(void *user, const cog_net_ctx_t *ctx,
     cog_request_id_t id, cog_net_http_part_t part, const char *bytes, size_t len);
 
+/** Default DNS, TCP and TLS connection deadline, in milliseconds. */
+#define COG_NET_DEFAULT_CONNECT_MS 10000U
+/** Default byte inactivity deadline after the response begins, in milliseconds. */
+#define COG_NET_DEFAULT_STALL_MS 30000U
+
 /** @brief Context constructor settings; zero limits select documented defaults. */
 typedef struct cog_net_config {
     size_t max_connections; /**< Transfer slots; default 4, includes terminal retained. */

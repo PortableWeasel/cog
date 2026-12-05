@@ -503,6 +503,66 @@ select the alias with `cog config set profiles.dev.model coder` for a profile
 using lab, then run `cog config commit`. Discovery leaves drafts and committed
 aliases intact. Ordinary `config list` works offline.
 
+### Inspect a profile's limits
+
+`cog config limits` resolves the default committed profile and prints one JSON
+object. Select another committed profile or offered model with `--profile` and
+`--model`. For example:
+
+```sh
+cog config limits --profile lab --model coder --max-output-tokens 2048
+cog config --dir ./settings limits --profile lab --offline
+```
+
+The top-level fields include the schema `version` (1), `profile`, `provider`,
+local `model`, exact `service_id` and configured `tool_calls` capability (null
+if unspecified). By default this command performs one
+catalog GET using the selected connection and looks up that exact service ID.
+It reads vLLM's `max_model_len` and compatible `context_length` as total context
+tokens. A distinct generation ceiling requires `max_output_tokens` or
+`top_provider.max_completion_tokens`. If multiple advertised fields describe
+the same capacity, the report takes the smaller value. Ordinary conversation
+launches and sends do not query this catalog.
+
+`discovery.status` is `live`, `offline`, `not-found`, `denied`, `timeout`,
+`unsupported`, `malformed`, `limit` or `unavailable`. A live observation carries
+`freshness: "live"` and Unix seconds in `observed_at`. Other statuses carry
+`freshness: "unknown"` and null metadata. The CLI has no catalog cache. A consumer
+retaining an older observation can label it stale using its original timestamp.
+Offline mode skips network and credential resolution. Missing or invalid
+settings and malformed invocation limits return a nonzero exit status.
+
+Each member of `limits` names its `unit` and reports:
+
+- `requested` and `requested_source` identify the selected policy before capability
+  constraints. Capability-only rows have no request.
+- `runtime` gives the local launch budget. `effective` intersects it with known
+  serving and route constraints. `source` identifies the limiting input.
+- `inputs` maps the numeric contributions from built-in, CLI config, environment,
+  saved defaults, model, provider, offering, profile, invocation, served model,
+  runtime, host and relay. Unknown entries are null. Zero retries is a known value.
+
+`context-window-tokens` and `model-output-ceiling-tokens` are independent.
+`max-output-tokens` measures the requested output budget, which also has to fit
+inside the total window. An advertised window alone leaves the separate serving
+output ceiling unknown. A profile inspection has no prompt, history or tool
+schema to measure, so its output budget is an upper bound before prompt budgeting.
+
+All eight execution flags in the configuration table and numeric settings from
+an explicit `--config PATH` use launch precedence. The serialized request
+and tool argument byte ceilings exclude the trailing NUL. The provider frame
+row measures bytes in one assembled frame, including SSE separators. The
+saved root transport request row includes method, URL and headers. Connection
+timeout covers DNS, TCP and TLS. Response stall timeout measures inactivity
+after the response has started. A tool or retry interval can consume at most
+the remaining turn time. A relay's HTTP timeout applies separately to each call.
+
+A positive decimal `COG_MAX_REQUEST_BYTES` identifies the process-wide HTTP
+body ceiling. Operators can supply known external limits for this specific
+route using `--relay-max-request-bytes BYTES` and `--relay-timeout-ms MS`.
+Those flags describe the external relay to the reporting command. Absent
+external limits remain unknown.
+
 ### Browser and subprocess attach
 
 Invoke `cog --attach SOCKET --attach-json` with pipes. Each nonempty stdin

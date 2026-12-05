@@ -298,7 +298,7 @@ static cog_result_t construct(cog_cli_app_t **out, const cog_cli_options_t *inpu
         if (rc != COG_OK) goto fail;
     }
     cog_provider_limits_t limits = {
-        .request_bytes = app->opts.max_context_bytes * 4U,
+        .request_bytes = cli_provider_request_bytes(app->opts.max_context_bytes),
         .parser_bytes = app->opts.max_context_bytes * 16U,
         .writer_bytes = app->opts.max_context_bytes * 8U,
         .max_json_depth = 64U, .max_frame_bytes = app->opts.max_context_bytes,

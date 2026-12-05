@@ -76,7 +76,8 @@ static char *trim(char *s)
     *end = '\0';
     return s;
 }
-static cog_result_t file_options(cog_cli_configuration_t *c, const char *path)
+static cog_result_t file_options(const char *path, char *file, cog_cli_options_t *options,
+    uint32_t *file_fields, bool *endpoint_present)
 {
     int fd;
     size_t len, i, start = 0U;
@@ -89,7 +90,7 @@ static cog_result_t file_options(cog_cli_configuration_t *c, const char *path)
     if(fd<0) return COG_ERROR_IO;
     len=0U;
     while(len<FILE_BYTES+1U) {
-        ssize_t n=read(fd,c->file+len,FILE_BYTES+1U-len);
+        ssize_t n=read(fd,file+len,FILE_BYTES+1U-len);
         if(n<0 && errno==EINTR) continue;
         if(n<0) { (void)close(fd); return COG_ERROR_IO; }
         if(n==0) break;
@@ -98,17 +99,17 @@ static cog_result_t file_options(cog_cli_configuration_t *c, const char *path)
     if(close(fd)!=0) return COG_ERROR_IO;
     if (len > FILE_BYTES)
         return COG_ERROR_LIMIT;
-    if (memchr(c->file, '\0', len) != NULL)
+    if (memchr(file, '\0', len) != NULL)
         return COG_ERROR_INVALID_ARG;
-    c->file[len] = '\0';
+    file[len] = '\0';
     for (i = 0U; i <= len; ++i)
-        if (c->file[i] == '\n' || i == len) {
+        if (file[i] == '\n' || i == len) {
             char *line, *eq, *key, *val;
             size_t j;
             if (i - start >= FIELD_BYTES)
                 return COG_ERROR_LIMIT;
-            c->file[i] = '\0';
-            line = trim(c->file + start);
+            file[i] = '\0';
+            line = trim(file + start);
             start = i + 1U;
             if (*line == '\0' || *line == '#')
                 continue;
@@ -126,8 +127,8 @@ static cog_result_t file_options(cog_cli_configuration_t *c, const char *path)
                         return COG_ERROR_INVALID_ARG;
                     seen |= field->bit;
                     if (field->bit == COG_CLI_OPT_ENDPOINT)
-                        c->endpoint_present = true;
-                    rc = cog_cli_field_set(&c->options, field, val);
+                        *endpoint_present = true;
+                    rc = cog_cli_field_set(options, field, val);
                     if (rc != COG_OK)
                         return rc;
                     break;
@@ -135,9 +136,37 @@ static cog_result_t file_options(cog_cli_configuration_t *c, const char *path)
             if (j == cog_cli_field_count)
                 return COG_ERROR_INVALID_ARG;
         }
-    c->file_fields = seen;
+    *file_fields = seen;
     return COG_OK;
 }
+cog_limit_source_t cli_limit_precedence(bool explicit_option, bool saved, bool versioned,
+    bool environment, bool file)
+{
+    if (explicit_option) return COG_LIMIT_INVOCATION;
+    if (saved && (versioned || (!environment && !file))) return COG_LIMIT_PROFILE;
+    if (environment) return COG_LIMIT_ENVIRONMENT;
+    return file ? COG_LIMIT_CONFIG : COG_LIMIT_BUILTIN;
+}
+
+cog_result_t cli_configuration_file_numbers(const char *path, cog_cli_options_t *numbers, uint32_t *mask)
+{
+    if (!path) { *mask = 0U; return COG_OK; }
+    char file[FILE_BYTES + 1U];
+    bool endpoint_present = false;
+    cog_cli_options_t options = {0};
+    cog_result_t rc = file_options(path, file, &options, mask, &endpoint_present);
+    if (rc == COG_OK) {
+        for (size_t i = 0; i < cog_cli_field_count; ++i) {
+            const cli_field_t *f = &cog_cli_fields[i];
+            if (f->kind != CLI_SIZE && f->kind != CLI_U32) continue;
+            size_t bytes = f->kind == CLI_SIZE ? sizeof(size_t) : sizeof(uint32_t);
+            memcpy((char *)numbers + f->offset, (const char *)&options + f->offset, bytes);
+        }
+    }
+    clear(file, sizeof(file));
+    return rc;
+}
+
 static cog_result_t overlay(cog_cli_options_t *o, const cog_cli_options_t *input, uint32_t file_fields)
 {
     size_t i;
@@ -154,8 +183,9 @@ static cog_result_t overlay(cog_cli_options_t *o, const cog_cli_options_t *input
         bool saved = (input->saved_limit_options & f->bit) != 0U;
         if (saved && !input->settings_v1 && f->kind != CLI_SIZE && f->kind != CLI_U32)
             return COG_ERROR_INVALID_ARG;
-        if ((input->explicit_options & f->bit) != 0U ||
-            (saved && (input->settings_v1 || (env == NULL && !(file_fields & f->bit))))) {
+        cog_limit_source_t origin = cli_limit_precedence((input->explicit_options & f->bit) != 0U,
+            saved, input->settings_v1, env != NULL, (file_fields & f->bit) != 0U);
+        if (origin == COG_LIMIT_INVOCATION || origin == COG_LIMIT_PROFILE) {
             size_t bytes = 0U;
             switch (f->kind) {
             case CLI_STRING:
@@ -475,7 +505,7 @@ static cog_result_t configuration_new(cog_cli_configuration_t **out,
         return COG_ERROR_NOMEM;
     cog_cli_options_defaults(&c->options);
     c->generation = generation;
-    rc = file_options(c, input->config_path);
+    rc = file_options(input->config_path, c->file, &c->options, &c->file_fields, &c->endpoint_present);
     if (rc != COG_OK)
         goto fail;
     rc = overlay(&c->options, input, c->file_fields);

@@ -21,6 +21,19 @@ cog_result_t cog_model_catalog_request(cog_net_ctx_t *net, const char *contract,
  */
 cog_result_t cog_model_catalog_decode(const char *data, size_t len,
     void *scratch, size_t capacity, cog_result_t (*visit)(void *, const char *), void *user);
+/** @brief Numeric capacities advertised for one exact service model.
+ * Zero means the endpoint omitted the corresponding capacity. The total
+ * token window is independent of a distinct generation ceiling. */
+typedef struct cog_model_catalog_limits {
+    uint64_t context_tokens, output_tokens;
+} cog_model_catalog_limits_t;
+
+/** @brief Read the exact service_id from a GET /models response using caller scratch.
+ * Recognizes vLLM max_model_len, context_length and explicit output limits.
+ * NOT_FOUND denotes an absent ID, PROTOCOL a malformed or duplicate selected
+ * entry, LIMIT insufficient parser space. Output is unchanged on failure. */
+cog_result_t cog_model_catalog_limits(const char *data, size_t len, void *scratch,
+    size_t capacity, const char *service_id, cog_model_catalog_limits_t *out);
 #ifdef __cplusplus
 }
 #endif

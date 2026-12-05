@@ -130,6 +130,23 @@ cog_result_t cog_settings_resolve_provider(const char *directory, const char *na
 cog_result_t cog_settings_resolve_profile(const char *directory, const char *name,
     const char *model_override, cog_settings_profile_t *out);
 
+/** @brief Numeric inputs captured from the same committed revision as the selected profile.
+ * Zero token capacities denote absent metadata. Defaults/profile apply to v1 policies.
+ * Legacy provider and offering policies retain their own slots. model names the
+ * selected local alias (or direct service selection on legacy stores). */
+typedef struct cog_settings_limit_layers {
+    char model[COG_SETTINGS_VALUE_CAPACITY];
+    cog_settings_limits_t defaults, provider, offering, profile;
+    uint32_t model_context_tokens, model_output_tokens;
+    uint32_t offering_context_tokens, offering_output_tokens;
+} cog_settings_limit_layers_t;
+
+/** @brief Resolve a profile and its individual limit layers in one committed read.
+ * Uses the same selection and error contract as cog_settings_resolve_profile.
+ * Both caller-owned outputs remain unchanged on failure. */
+cog_result_t cog_settings_resolve_profile_limits(const char *directory, const char *name,
+    const char *model_override, cog_settings_profile_t *out, cog_settings_limit_layers_t *layers);
+
 /** @brief Committed agent source and the profile selected for that source. */
 typedef struct cog_settings_agent {
     char instructions_file[COG_SETTINGS_VALUE_CAPACITY]; /**< Relative to settings directory. */

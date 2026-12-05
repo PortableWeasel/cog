@@ -125,7 +125,7 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     cog_model_t model;
     cog_model_table_t models;
     const cog_provider_limits_t provider_limits = {
-        .request_bytes = context * 4U, .parser_bytes = context * 16U,
+        .request_bytes = cli_provider_request_bytes(context), .parser_bytes = context * 16U,
         .writer_bytes = context * 8U, .max_json_depth = 64U, .max_frame_bytes = context,
         .retained_delta_bytes = context + 65536U, .retained_delta_count = 16U,
         .max_text_bytes = context, .max_tool_calls = CLI_CALLS, .max_tool_id_bytes = CLI_ID_BYTES,
@@ -273,7 +273,7 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     }
     const cog_net_config_t child_net = {.host_runtime_initialized = true,
         .dependency_memory = COG_NET_DEPENDENCY_MEMORY_DYNAMIC,
-        .max_request_bytes = context * 8U, .max_connections = 4U,
+        .max_request_bytes = cli_transport_request_bytes(context), .max_connections = 4U,
         .ca_bundle = saved->profile.ca_bundle[0] ? saved->profile.ca_bundle : NULL};
     const cog_cli_execution_admission_t admission = {
         .kind = COG_CLI_EXECUTION_ROOT, .configuration = configuration, .observer = observer,

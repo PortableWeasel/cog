@@ -1,6 +1,7 @@
 #ifndef COG_CLI_OPTIONS_INTERNAL_H
 #define COG_CLI_OPTIONS_INTERNAL_H
 #include "legacy_api.h"
+#include <cog/limit_report.h>
 typedef enum cli_field_kind {
     CLI_STRING,
     CLI_BACKEND,
@@ -27,4 +28,8 @@ cog_result_t cog_cli_session_options_validate(const cog_cli_options_t *options);
 void cog_cli_options_defaults(cog_cli_options_t *options);
 cog_result_t cog_cli_field_set(cog_cli_options_t *options, const cli_field_t *field,
                                const char *value);
+cog_limit_source_t cli_limit_precedence(bool explicit_option, bool saved, bool versioned,
+    bool environment, bool file);
+cog_result_t cli_configuration_file_numbers(const char *path, cog_cli_options_t *numbers, uint32_t *mask);
+cog_result_t cli_report_limit_option(const char *flag, const char *value, cog_settings_limits_t *out);
 #endif

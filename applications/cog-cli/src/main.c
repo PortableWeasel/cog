@@ -240,7 +240,7 @@ int main(int argc, char **argv)
         runtime = true;
         config = (cog_net_config_t){.host_runtime_initialized = true,
             .dependency_memory = COG_NET_DEPENDENCY_MEMORY_DYNAMIC,
-            .max_request_bytes = context * 8U, .max_connections = 4U,
+            .max_request_bytes = cli_transport_request_bytes(context), .max_connections = 4U,
             .observer = observer ? cog_cli_observer_capture : NULL, .observer_user = observer,
             .ca_bundle = selection.profile.ca_bundle[0] ? selection.profile.ca_bundle : NULL};
         rc = cog_net_new(&net, &config);

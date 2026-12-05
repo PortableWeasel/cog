@@ -375,7 +375,7 @@ static cog_result_t model_ceilings(const cog_config_txn_t *txn, const char *base
 }
 
 cog_result_t cog_settings_v1_model(const cog_config_txn_t *txn, const char *provider, const char *model,
-    cog_settings_profile_t *out)
+    cog_settings_profile_t *out, cog_settings_limit_layers_t *layers)
 {
     if (!cog_settings_v1_id(model, strlen(model))) return COG_ERROR_INVALID_ARG;
     char base[KEY_CAP], override[KEY_CAP];
@@ -390,6 +390,13 @@ cog_result_t cog_settings_v1_model(const cog_config_txn_t *txn, const char *prov
     if (rc == COG_OK) rc = model_field(txn, base, override, "service-id", &value);
     if (rc != COG_OK) return rc;
     memcpy(out->model, value, strlen(value) + 1U);
+    if (layers) {
+        rc = model_tokens(txn, base, NULL, "context-window-tokens", &layers->model_context_tokens);
+        if (rc == COG_OK) rc = model_tokens(txn, base, NULL, "max-output-tokens", &layers->model_output_tokens);
+        if (rc == COG_OK) rc = model_tokens(txn, override, NULL, "context-window-tokens", &layers->offering_context_tokens);
+        if (rc == COG_OK) rc = model_tokens(txn, override, NULL, "max-output-tokens", &layers->offering_output_tokens);
+        if (rc != COG_OK) return rc;
+    }
     rc = model_ceilings(txn, base, override, &out->context_window_tokens,
         &out->max_model_output_tokens);
     if (rc != COG_OK) return rc;
