@@ -25,11 +25,16 @@ class Provider(BaseHTTPRequestHandler):
         if prompt == "forbidden":
             self.send_response(403)
             reply = b'{"error":{"message":"secret-fixture-error"}}'
+        elif prompt == "context":
+            self.send_response(400)
+            reply = b'{"error":{"code":"context_length_exceeded","message":"secret-fixture-error"}}'
         elif prompt == "retry" and posts.count(prompt) == 1:
             self.send_response(429)
             self.send_header("Retry-After", "1")
             reply = b'{"error":{"message":"secret-fixture-error"}}'
         else:
+            if prompt in ("cancel", "timeout"):
+                time.sleep(2)
             self.send_response(200)
             self.send_header("Content-Type","text/event-stream")
             event = {"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}],
@@ -37,7 +42,10 @@ class Provider(BaseHTTPRequestHandler):
             reply = ("data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n").encode()
         self.send_header("Content-Length", str(len(reply)))
         self.end_headers()
-        self.wfile.write(reply)
+        try:
+            self.wfile.write(reply)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
 with tempfile.TemporaryDirectory(prefix="turn-diag-") as tmp, ExitStack() as cleanup:
     root = Path(tmp)
@@ -81,7 +89,11 @@ with tempfile.TemporaryDirectory(prefix="turn-diag-") as tmp, ExitStack() as cle
         return any(row["outcome"] == outcome for row in view.get("diagnostics",{}).values())
 
     def view_with(path,p,outcome):
-        wait_for(lambda:any(has(v,outcome) for v in replacements(path)),[p],12)
+        try:
+            wait_for(lambda:any(has(v,outcome) for v in replacements(path)),[p],12)
+        except AssertionError as error:
+            views = replacements(path)
+            raise AssertionError((outcome, views[-1] if views else None, path.read_text()[-150:])) from error
         return next(v for v in reversed(replacements(path)) if has(v,outcome))
 
     host,_ = start("host","--headless","--socket",sock,"--session","test","--profile","test")
@@ -112,3 +124,28 @@ with tempfile.TemporaryDirectory(prefix="turn-diag-") as tmp, ExitStack() as cle
     assert ok["last_retry"]["retry_after_ms"] == 1000
     assert ok["budget"]["method"] == "wire-estimate" and ok["budget"]["context_window"] == 32768
     assert posts == ["forbidden","retry","retry"]
+
+    # A structured server rejection without a removable prefix has no safe
+    # automatic retry. Continue explicitly, then cancel a transport-active exchange.
+    second = root / "second"
+    host3,_ = start("host3","--headless","--socket",second,"--session","second","--profile","test")
+    wait_for(second.exists,[host3])
+    ctl3,out3 = start("client3","--attach","--socket",second,"--attach-json")
+    wait_for(lambda:bool(replacements(out3)),[ctl3])
+    send(ctl3,{"type":"submit","text":"context"})
+    context = view_with(out3,ctl3,"context-overflow")
+    key, e = next((key,v) for key,v in context["diagnostics"].items() if v["outcome"] == "context-overflow")
+    assert e["http_status"] == 400 and e["category"] == "context" and posts.count("context") == 1
+    send(ctl3,{"type":"continue","node":key,"text":"cancel"})
+    wait_for(lambda:"cancel" in posts and any(any(i[3] == "cancel" for i in v["items"]) for v in replacements(out3)),[ctl3])
+    send(ctl3,{"type":"cancel"})
+    view_with(out3,ctl3,"cancelled")
+    third = root/"third"
+    host4,_ = start("host4","--headless","--socket",third,"--session","third","--profile","test","--max-turn-ms","500")
+    wait_for(third.exists,[host4])
+    ctl4,out4 = start("client4","--attach","--socket",third,"--attach-json")
+    wait_for(lambda:bool(replacements(out4)),[ctl4])
+    send(ctl4,{"type":"submit","text":"timeout"})
+    timeout = view_with(out4,ctl4,"timeout")
+    elapsed = next(v for v in timeout["diagnostics"].values() if v["outcome"] == "timeout")
+    assert elapsed["code"] == -12 and host4.poll() is None and posts.count("timeout") == 1
