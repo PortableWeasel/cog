@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "project_binding.h"
 #include "project_catalog.h"
+#include <cog/session_pages.h>
 
 #include <dirent.h>
 #include <errno.h>
@@ -302,5 +303,26 @@ cog_result_t cog_project_child_load(cog_project_t *project, const char *parent, 
     if (rc == COG_OK) rc = direct_child(store, parent, id, out, report);
     cog_store_free(store);
     if (base >= 0) close(base);
+    return rc;
+}
+
+cog_result_t cog_project_history_previous_page(cog_project_t *project, const char *root,
+    const char *child, cog_store_checkpoint_t before, cog_session_t **out, cog_store_checkpoint_t *page)
+{
+    if (!out || !project || !root || !page) return COG_ERROR_NULL_PTR;
+    *out = NULL;
+    if (child && !project_valid_id(child, COG_PROJECT_SESSION_ID_MAX + 1U)) return COG_ERROR_INVALID_ARG;
+    int base = -1;
+    cog_store_t *store = NULL;
+    cog_result_t rc = bound_store(project, root, &base, &store);
+    if (rc == COG_OK && child) {
+        cog_session_t *direct = NULL;
+        cog_store_load_report_t report;
+        rc = direct_child(store, root, child, &direct, &report);
+        cog_session_free(direct);
+    }
+    if (rc == COG_OK) rc = cog_store_previous_page(store, child ? child : root, before, out, page);
+    if (base >= 0) close(base);
+    cog_store_free(store);
     return rc;
 }

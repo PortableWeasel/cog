@@ -211,6 +211,13 @@ cog_result_t cog_project_children_visit(cog_project_t *project, const char *pare
 cog_result_t cog_project_child_load(cog_project_t *project, const char *parent_id, const char *child_id,
                                     cog_session_t **out, cog_store_load_report_t *report);
 
+/** @brief Inspect an earlier sealed history page of a bound root or its direct child.
+ * Pass {0} initially and the previous result cursor on each subsequent read.
+ * NOT_FOUND ends the sequence. The caller owns the inspection session.
+ */
+cog_result_t cog_project_history_previous_page(cog_project_t *project, const char *root_id,
+    const char *child_id, cog_store_checkpoint_t before, cog_session_t **out, cog_store_checkpoint_t *page);
+
 #ifdef __cplusplus
 }
 #endif

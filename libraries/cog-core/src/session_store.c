@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "cog/session_store.h"
+#include "cog/session_pages.h"
 #include "session_store_codec.h"
 #include "session_store_file.h"
 #include "session_internal.h"
@@ -24,6 +25,7 @@
 #define MAN_SIZE 64U
 #define MAN_LOG_SIZE 88U
 #define MAN_DRAFT_SIZE 112U
+#define MAN_PAGE_SIZE 136U
 #define GEN_SIZE 40U
 #define LOG_HEADER_SIZE 56U
 #define DOMAIN ".cog-domain.lock"
@@ -40,6 +42,7 @@ typedef struct manifest {
     bool present;
     uint64_t first_transaction, last_start, legacy_generation;
     uint64_t draft_parent, draft_size, draft_checksum;
+    uint64_t page_generation, page_offset, page_previous;
 } manifest_t;
 struct cog_store_owner_guard {
     cog_store_t *store;
@@ -214,16 +217,17 @@ static int session_dir(cog_store_t *s, const char *id)
 }
 static cog_result_t manifest_read(int dir, manifest_t *m)
 {
-    unsigned char p[MAN_DRAFT_SIZE]; size_t n = 0U;
+    unsigned char p[MAN_PAGE_SIZE]; size_t n = 0U;
     cog_result_t rc = read_at(dir, MANIFEST, p, sizeof(p), &n);
     if (rc == COG_ERROR_NOT_FOUND) { *m = (manifest_t){0}; return COG_OK; }
     if (rc == COG_ERROR_LIMIT) return COG_ERROR_IO;
     if (rc != COG_OK) return rc;
     bool draft = n == MAN_DRAFT_SIZE && memcmp(p, "COGMAN4\0", 8U) == 0;
-    bool logged = draft || (n == MAN_LOG_SIZE && memcmp(p, "COGMAN3\0", 8U) == 0);
+    bool paged = n == MAN_PAGE_SIZE && memcmp(p, "COGMAN5\0", 8U) == 0;
+    bool logged = paged || draft || (n == MAN_LOG_SIZE && memcmp(p, "COGMAN3\0", 8U) == 0);
     if ((!logged && (n != MAN_SIZE || memcmp(p, "COGMAN2\0", 8U) != 0)) ||
         get64(p + n - 8U) != checksum(p, n - 8U)) return COG_ERROR_IO;
-    if (get64(p + 8U) != (draft ? 4U : logged ? 3U : 2U)) return COG_ERROR_UNSUPPORTED;
+    if (get64(p + 8U) != (paged ? 5U : draft ? 4U : logged ? 3U : 2U)) return COG_ERROR_UNSUPPORTED;
     manifest_t v = {.generation = get64(p + 16U), .size = get64(p + 24U),
         .checksum = get64(p + 32U), .owner = {get64(p + 40U), get64(p + 48U)}, .present = true};
     if (logged) {
@@ -234,7 +238,13 @@ static cog_result_t manifest_read(int dir, manifest_t *m)
             v.last_start > v.size || v.size - v.last_start < LOG_HEADER_SIZE ||
             ((v.generation == v.first_transaction) != (v.last_start == 0U))) return COG_ERROR_PROTOCOL;
     }
-    if (draft) {
+    if (paged) {
+        v.page_generation = get64(p + 104U); v.page_offset = get64(p + 112U);
+        v.page_previous = get64(p + 120U);
+        if (v.page_generation <= v.first_transaction || v.page_generation > v.generation ||
+            !v.page_offset || v.page_offset > v.last_start) return COG_ERROR_PROTOCOL;
+    }
+    if (draft || (paged && get64(p + 88U))) {
         v.draft_parent = get64(p + 80U); v.draft_size = get64(p + 88U);
         v.draft_checksum = get64(p + 96U);
         if (v.draft_parent == 0U || v.draft_size == 0U || v.draft_size > (uint64_t)INT64_MAX ||
@@ -253,10 +263,11 @@ static cog_result_t manifest_publish(int dir, const manifest_t *m, bool *publish
     const char *tmp = ".manifest.tmp";
     bool logged = m->first_transaction != 0U;
     bool draft = m->draft_size != 0U;
-    size_t size = draft ? MAN_DRAFT_SIZE : logged ? MAN_LOG_SIZE : MAN_SIZE;
-    unsigned char p[MAN_DRAFT_SIZE] = {0};
-    (void)memcpy(p, draft ? "COGMAN4\0" : logged ? "COGMAN3\0" : "COGMAN2\0", 8U);
-    put64(p + 8U, draft ? 4U : logged ? 3U : 2U);
+    bool paged = m->page_generation != 0U;
+    size_t size = paged ? MAN_PAGE_SIZE : draft ? MAN_DRAFT_SIZE : logged ? MAN_LOG_SIZE : MAN_SIZE;
+    unsigned char p[MAN_PAGE_SIZE] = {0};
+    (void)memcpy(p, paged ? "COGMAN5\0" : draft ? "COGMAN4\0" : logged ? "COGMAN3\0" : "COGMAN2\0", 8U);
+    put64(p + 8U, paged ? 5U : draft ? 4U : logged ? 3U : 2U);
     put64(p + 16U, m->generation); put64(p + 24U, m->size); put64(p + 32U, m->checksum);
     put64(p + 40U, m->owner.epoch); put64(p + 48U, m->owner.instance_id);
     if (logged) {
@@ -266,6 +277,10 @@ static cog_result_t manifest_publish(int dir, const manifest_t *m, bool *publish
     if (draft) {
         put64(p + 80U, m->draft_parent); put64(p + 88U, m->draft_size);
         put64(p + 96U, m->draft_checksum);
+    }
+    if (paged) {
+        put64(p + 104U, m->page_generation); put64(p + 112U, m->page_offset);
+        put64(p + 120U, m->page_previous);
     }
     put64(p + size - 8U, checksum(p, size - 8U));
     /* Detach a stale temporary name before exclusive creation. */
@@ -319,6 +334,7 @@ static cog_result_t legacy_generation_read(cog_store_t *s, int dir, uint64_t g,
 typedef struct log_frame {
     size_t size;
     uint64_t payload_checksum, previous_checksum, snapshot_size;
+    bool page_start;
 } log_frame_t;
 
 static cog_result_t log_read_bytes(void *context, uint64_t offset, unsigned char *output, size_t size)
@@ -340,11 +356,12 @@ static cog_result_t log_read_header(int *fd, uint64_t start, uint64_t end, uint6
     cog_result_t rc = log_read_bytes(fd, start, p, LOG_HEADER_SIZE);
     if (rc != COG_OK) return rc;
     uint64_t size = get64(p + 16U), snapshot_size = get64(p + 32U);
-    if (memcmp(p, "COGTXN1\0", 8U) != 0 || get64(p + 8U) != generation ||
+    bool page = memcmp(p, "COGPAG1\0", 8U) == 0;
+    if ((!page && memcmp(p, "COGTXN1\0", 8U) != 0) || get64(p + 8U) != generation ||
         size == 0U || size > SIZE_MAX - LOG_HEADER_SIZE || size > end - start - LOG_HEADER_SIZE ||
         snapshot_size <= GEN_SIZE || get64(p + 48U) != checksum(p, 48U)) return COG_ERROR_IO;
     *frame = (log_frame_t){(size_t)size + LOG_HEADER_SIZE, get64(p + 24U),
-        get64(p + 40U), snapshot_size};
+        get64(p + 40U), snapshot_size, page};
     return COG_OK;
 }
 
@@ -379,6 +396,35 @@ static cog_result_t log_locate(int *fd, const manifest_t *m, uint64_t generation
     return COG_OK;
 }
 
+/* Locate a self-contained page without materializing any older page. Each
+ * reset is one full transaction. The preceding generation remains immutable. */
+static cog_result_t log_page_base(int *fd, const manifest_t *m, uint64_t target,
+    uint64_t *first, uint64_t *offset, uint64_t *previous)
+{
+    unsigned char header[LOG_HEADER_SIZE];
+    uint64_t at = 0U;
+    *first = m->first_transaction;
+    *offset = 0U;
+    *previous = 0U;
+    if (!m->page_generation) return COG_OK;
+    if (target >= m->page_generation) {
+        *first = m->page_generation; *offset = m->page_offset; *previous = m->page_previous;
+        return COG_OK;
+    }
+    for (uint64_t g = m->first_transaction; ; ++g) {
+        log_frame_t frame;
+        cog_result_t rc = log_read_header(fd, at, m->size, g, header, &frame);
+        if (rc != COG_OK) return rc;
+        if (frame.page_start) {
+            *first = g;
+            *offset = at;
+            *previous = frame.previous_checksum;
+        }
+        if (g == target) return COG_OK;
+        at += frame.size;
+    }
+}
+
 static cog_result_t log_replay(cog_store_t *s, int *fd, const manifest_t *m, uint64_t generation,
     cog_session_snapshot_t *out)
 {
@@ -395,12 +441,15 @@ static cog_result_t log_replay(cog_store_t *s, int *fd, const manifest_t *m, uin
     const unsigned char *payload = s->write_buffer + LOG_HEADER_SIZE;
     cog_store_codec_workspace_t ranges = {s->compare_buffer, s->capacity, 0U};
     cog_store_log_index_t index;
-    rc = cog_store_log_index_init(&index, payload, frame.size - LOG_HEADER_SIZE, start == 0U, &ranges);
+    uint64_t first, at, previous;
+    rc = log_page_base(fd, m, generation, &first, &at, &previous);
     if (rc != COG_OK) return rc;
-    uint64_t at = 0U, previous = 0U;
-    for (uint64_t g = m->first_transaction; ; ++g) {
+    const uint64_t base = at;
+    rc = cog_store_log_index_init(&index, payload, frame.size - LOG_HEADER_SIZE, start == base, &ranges);
+    if (rc != COG_OK) return rc;
+    for (uint64_t g = first; ; ++g) {
         /* A first-generation target is already in the transaction buffer. */
-        if (start != 0U) {
+        if (start != base) {
             rc = log_read_frame(s, fd, at, end, g, &frame);
             if (rc != COG_OK) return rc;
         }
@@ -459,12 +508,12 @@ static cog_result_t append_synced(int dir, const char *name, uint64_t start,
 }
 
 static cog_result_t log_append(int dir, manifest_t *m, uint64_t generation,
-    unsigned char *p, size_t payload_size, size_t snapshot_size)
+    unsigned char *p, size_t payload_size, size_t snapshot_size, bool page_start)
 {
     const bool starting = m->first_transaction == 0U;
     const uint64_t start = starting ? 0U : m->size;
     const size_t size = payload_size + LOG_HEADER_SIZE;
-    (void)memcpy(p, "COGTXN1\0", 8U);
+    (void)memcpy(p, page_start ? "COGPAG1\0" : "COGTXN1\0", 8U);
     put64(p + 8U, generation); put64(p + 16U, payload_size);
     put64(p + 24U, checksum(p + LOG_HEADER_SIZE, payload_size));
     put64(p + 32U, snapshot_size); put64(p + 40U, starting ? 0U : m->checksum);
@@ -476,6 +525,9 @@ static cog_result_t log_append(int dir, manifest_t *m, uint64_t generation,
     if (starting) {
         m->legacy_generation = m->generation;
         m->first_transaction = generation;
+    }
+    if (page_start) {
+        m->page_generation = generation; m->page_offset = start; m->page_previous = m->checksum;
     }
     m->generation = generation;
     m->last_start = start;
@@ -1053,7 +1105,7 @@ static cog_result_t file_commit(cog_store_t *s, const cog_session_t *session,
         v.selected_context_binding_id != old.selected_context_binding_id)) {
         m.draft_parent = 0U; m.draft_size = 0U; m.draft_checksum = 0U;
     }
-    rc = log_append(dir, &m, generation, s->write_buffer, delta_size, n + GEN_SIZE);
+    rc = log_append(dir, &m, generation, s->write_buffer, delta_size, n + GEN_SIZE, false);
     if (rc != COG_OK) goto done;
     bool published;
     rc = manifest_publish(dir, &m, &published);
@@ -1760,4 +1812,219 @@ cog_result_t cog_store_stream_read(cog_store_owner_guard_t *g, uint64_t parent,
     }
     (void)close(dir);
     return rc;
+}
+
+/* Every page is an ordinary, independently decodable snapshot transaction.
+ * Only this owner-checked transition may start a new page. Normal save never
+ * accepts deletion of nodes or receipts relative to the resident checkpoint. */
+static bool paging_idle(const cog_session_t *session)
+{
+    if (session->inspection_only || session->turn_request_node_id ||
+        session->turn_fork_node_id || session->child_reservation_count) return false;
+    for (size_t i = 0U; i < session->turn_event_count; ++i)
+        if (!session->turn_events[i].node_id) return false;
+    return true;
+}
+
+static cog_result_t page_guard(cog_store_t *s, cog_store_owner_guard_t *g, cog_session_t *live)
+{
+    if (!s || !g || !live) return COG_ERROR_NULL_PTR;
+    if (s->backend != &cog_store_file_backend || !s->require_owner) return COG_ERROR_UNSUPPORTED;
+    if (find_guard(s, live->id) != g || g->blocked || g->recovery || g->borrowers ||
+        !paging_idle(live)) return COG_ERROR_INVALID_STATE;
+    return COG_OK;
+}
+
+static cog_session_config_t page_capacity(const cog_session_t *s)
+{
+    return (cog_session_config_t){.id = s->id, .max_nodes = s->max_nodes,
+        .max_payload_bytes = s->arena_capacity, .max_tool_calls_per_message = s->max_calls,
+        .max_contexts = s->max_contexts, .max_context_bytes = s->max_context_bytes,
+        .max_context_bindings = s->max_context_bindings, .max_tool_jobs = s->max_tool_jobs,
+        .max_tool_job_output_bytes = s->max_tool_job_output_bytes,
+        .working_directory = s->working_directory, .max_turn_events = s->max_turn_events};
+}
+
+static cog_result_t publish_page(cog_store_t *s, cog_store_owner_guard_t *g,
+                                 cog_session_t *live, cog_session_snapshot_t *next)
+{
+    cog_session_config_t cap = page_capacity(live);
+    cog_session_t *replacement = NULL;
+    cog_result_t rc = cog_session_restore(&replacement, &cap, next);
+    if (rc != COG_OK) return rc;
+    int dir = session_dir(s, live->id);
+    manifest_t m;
+    if (dir < 0) rc = COG_ERROR_IO;
+    else rc = manifest_read(dir, &m);
+    if (rc == COG_OK && (!same_owner(m.owner, g->owner) || m.draft_size ||
+        !m.first_transaction || m.generation == UINT64_MAX)) rc = COG_ERROR_INVALID_STATE;
+    cog_session_snapshot_t old, current;
+    if (rc == COG_OK) rc = generation_read(s, dir, m.generation, &m, &old);
+    if (rc == COG_OK && (unresolved(&old) || pending_jobs(&old) || !complete_path(&old)))
+        rc = COG_ERROR_INDETERMINATE;
+    if (rc == COG_OK) rc = cog_session_snapshot_view(live, &current);
+    size_t a = 0U, b = 0U;
+    if (rc == COG_OK) rc = cog_store_codec_encode(&current, s->write_buffer, s->capacity, &a);
+    if (rc == COG_OK) rc = cog_store_codec_encode(&old, s->compare_buffer, s->capacity, &b);
+    if (rc == COG_OK && (a != b || memcmp(s->write_buffer, s->compare_buffer, a)))
+        rc = COG_ERROR_INVALID_STATE;
+    if (rc == COG_OK) rc = cog_session_snapshot_view(replacement, &current);
+    if (rc == COG_OK) rc = cog_store_codec_measure(&current, s->capacity - GEN_SIZE, &a);
+    if (rc == COG_OK) rc = cog_store_log_encode(&current, NULL, s->write_buffer + LOG_HEADER_SIZE,
+                                                s->wire_capacity - LOG_HEADER_SIZE, &b);
+    if (rc == COG_OK) rc = log_append(dir, &m, m.generation + 1U, s->write_buffer, b, a + GEN_SIZE, true);
+    bool published = false;
+    if (rc == COG_OK) rc = manifest_publish(dir, &m, &published);
+    if (published) {
+        bool attached = live->attached;
+        cog_session_t old_session = *live;
+        *live = *replacement;
+        *replacement = old_session;
+        live->attached = attached;
+        for (size_t i = 0U; i < live->max_nodes; ++i)
+            if (live->nodes[i].used) live->nodes[i].session = live;
+        cog_session_mark_committed(live);
+        g->stream_parent = stream_parent(&current);
+        if (rc != COG_OK) { g->blocked = true; rc = COG_ERROR_INDETERMINATE; }
+    }
+    if (dir >= 0) (void)close(dir);
+    cog_session_free(replacement);
+    return rc;
+}
+
+static bool page_contains(const uint64_t *ids, size_t count, uint64_t id)
+{
+    size_t lo = 0U, hi = count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2U;
+        if (ids[mid] < id) lo = mid + 1U;
+        else hi = mid;
+    }
+    return lo < count && ids[lo] == id;
+}
+
+cog_result_t cog_store_page_history(cog_store_t *s, cog_store_owner_guard_t *g,
+    cog_session_t *live, const uint64_t *ids, size_t count)
+{
+    cog_result_t rc = page_guard(s, g, live);
+    if (rc != COG_OK) return rc;
+    if (!ids || !count || count >= live->node_count) return COG_ERROR_INVALID_ARG;
+    for (size_t i = 0U; i < count; ++i)
+        if (!ids[i] || (i && ids[i] <= ids[i-1U])) return COG_ERROR_INVALID_ARG;
+    cog_session_snapshot_t original;
+    rc = cog_session_snapshot_view(live, &original);
+    if (rc != COG_OK) return rc;
+    if (page_contains(ids, count, original.active_node_id)) return COG_ERROR_INVALID_STATE;
+    for (size_t i = 0; i < original.context_binding_count; ++i)
+        if (page_contains(ids, count, original.context_bindings[i].anchor_node_id)) return COG_ERROR_INVALID_STATE;
+    for (size_t i = 0; i < original.tool_job_count; ++i)
+        if (page_contains(ids, count, original.tool_jobs[i].assistant_node_id) ||
+            page_contains(ids, count, original.tool_jobs[i].receipt_node_id)) return COG_ERROR_INVALID_STATE;
+    cog_node_data_t *nodes = calloc(original.node_count, sizeof(*nodes));
+    cog_tool_ledger_record_t *ledger = original.ledger_count ? calloc(original.ledger_count, sizeof(*ledger)) : NULL;
+    cog_turn_admission_t *events = original.turn_event_count ? calloc(original.turn_event_count, sizeof(*events)) : NULL;
+    if (!nodes || (original.ledger_count && !ledger) || (original.turn_event_count && !events)) rc = COG_ERROR_NOMEM;
+    cog_session_snapshot_t next = original;
+    next.nodes = nodes; next.node_count = 0U;
+    next.ledger = ledger; next.ledger_count = 0U;
+    next.turn_events = events; next.turn_event_count = 0U;
+    for (size_t i = 0; rc == COG_OK && i < original.node_count; ++i) {
+        cog_node_data_t n = original.nodes[i];
+        if (page_contains(ids, count, n.node_id)) continue;
+        while (page_contains(ids, count, n.parent_id)) {
+            const cog_node_data_t *parent = node_find(&original, n.parent_id);
+            if (!parent) { rc = COG_ERROR_PROTOCOL; break; }
+            n.parent_id = parent->parent_id;
+        }
+        nodes[next.node_count++] = n;
+    }
+    if (rc == COG_OK && next.node_count != original.node_count - count) rc = COG_ERROR_INVALID_ARG;
+    for (size_t i = 0; rc == COG_OK && i < original.ledger_count; ++i)
+        if (!page_contains(ids, count, original.ledger[i].assistant_node_id))
+            ledger[next.ledger_count++] = original.ledger[i];
+    for (size_t i = 0; rc == COG_OK && i < original.turn_event_count; ++i) {
+        cog_turn_admission_t row = original.turn_events[i];
+        if (!page_contains(ids, count, row.node_id)) events[next.turn_event_count++] = row;
+        else if (row.event.kind != COG_TURN_USER) rc = COG_ERROR_INVALID_STATE;
+    }
+    if (rc == COG_OK) rc = publish_page(s, g, live, &next);
+    free(events); free(ledger); free(nodes);
+    return rc;
+}
+
+cog_result_t cog_store_previous_page(cog_store_t *s, const char *id, cog_store_checkpoint_t before,
+                                     cog_session_t **out, cog_store_checkpoint_t *page)
+{
+    if (!out || !s || !id || !page) return COG_ERROR_NULL_PTR;
+    *out = NULL;
+    if (s->backend != &cog_store_file_backend) return COG_ERROR_UNSUPPORTED;
+    cog_result_t rc = valid_id(id);
+    if (rc != COG_OK) return rc;
+    int dir = session_dir(s, id);
+    if (dir < 0) return errno == ENOENT ? COG_ERROR_NOT_FOUND : COG_ERROR_IO;
+    manifest_t m;
+    rc = manifest_read(dir, &m);
+    uint64_t first = 0U, start, checksum_before;
+    if (rc == COG_OK && (!m.page_generation || before.generation > m.generation ||
+        (before.generation && before.generation < m.first_transaction))) rc = COG_ERROR_NOT_FOUND;
+    if (rc == COG_OK) {
+        int fd = openat(dir, TRANSACTIONS, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) rc = COG_ERROR_IO;
+        else {
+            rc = log_page_base(&fd, &m, before.generation ? before.generation : m.generation,
+                               &first, &start, &checksum_before);
+            (void)close(fd);
+        }
+        if (rc == COG_OK && first == m.first_transaction) rc = COG_ERROR_NOT_FOUND;
+    }
+    (void)close(dir);
+    if (rc != COG_OK) return rc;
+    cog_store_load_report_t report;
+    rc = file_load_common(s, id, first - 1U, true, COG_STORE_LOAD_INSPECT, out, &report);
+    if (rc == COG_OK) page->generation = first - 1U;
+    return rc;
+}
+
+cog_result_t cog_store_restore_fork_page(cog_store_t *s, cog_store_owner_guard_t *g,
+                                         cog_session_t *live, uint64_t node_id)
+{
+    cog_result_t rc = page_guard(s, g, live);
+    if (rc != COG_OK) return rc;
+    if (!node_id) return COG_ERROR_INVALID_ARG;
+    cog_session_snapshot_t head;
+    rc = cog_session_snapshot_view(live, &head);
+    if (rc != COG_OK) return rc;
+    if (node_find(&head, node_id)) return COG_OK;
+    if (node_id > head.node_id_high_water) return COG_ERROR_NOT_FOUND;
+    uint64_t high_branch = head.turn_branch_id;
+    for (size_t i = 0; i < head.turn_event_count; ++i)
+        if (head.turn_events[i].branch_id > high_branch) high_branch = head.turn_events[i].branch_id;
+    if (high_branch == UINT64_MAX) return COG_ERROR_LIMIT;
+    cog_store_checkpoint_t cursor = {0};
+    for (;;) {
+        cog_session_t *archived = NULL;
+        rc = cog_store_previous_page(s, live->id, cursor, &archived, &cursor);
+        if (rc != COG_OK) return rc;
+        cog_session_snapshot_t old;
+        rc = cog_session_snapshot_view(archived, &old);
+        const cog_node_data_t *target = rc == COG_OK ? node_find(&old, node_id) : NULL;
+        if (target) {
+            /* An explicit fork selects a new branch. Never activate a saved
+             * pending input or reuse a node, audit, context or branch ID. */
+            if (!paging_idle(archived) || unresolved(&old) || pending_jobs(&old))
+                rc = COG_ERROR_INDETERMINATE;
+            else {
+                old.node_id_high_water = head.node_id_high_water;
+                old.audit_high_water = head.audit_high_water;
+                old.context_high_water = head.context_high_water;
+                old.context_binding_high_water = head.context_binding_high_water;
+                old.turn_branch_id = high_branch + 1U;
+                old.turn_fork_node_id = node_id;
+                old.selected_context_binding_id = target->context_binding_id;
+                rc = publish_page(s, g, live, &old);
+            }
+        }
+        cog_session_free(archived);
+        if (target || rc != COG_OK) return rc;
+    }
 }
