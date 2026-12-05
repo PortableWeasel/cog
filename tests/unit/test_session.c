@@ -2,6 +2,7 @@
  * @brief Bounded structured sessions, identities, recovery and branch contracts.
  */
 #include "cog/session.h"
+#include "cog/turn_diagnostic.h"
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -536,8 +537,40 @@ static void test_turn_event_batch(void)
     cog_session_free(s);
 }
 
+static void test_turn_evidence(void)
+{
+    const cog_message_t message = text(COG_MESSAGE_ROLE_ASSISTANT, "");
+    const cog_turn_diagnostic_t evidence = {.outcome=COG_TURN_COMPLETED, .budget_known=true,
+        .input_tokens=UINT64_MAX, .context_window=UINT32_MAX, .body_bytes=UINT64_MAX,
+        .compaction_event={COG_COMPACTION_COMPLETED, COG_OK, UINT64_MAX, UINT64_MAX,
+                           UINT64_MAX, UINT64_MAX, 1}};
+    cog_session_t *source = session(1, 512);
+    CHECK(cog_session_append_diagnostic(source, &message, &evidence, NULL) == COG_OK);
+    cog_turn_diagnostic_t read;
+    cog_session_snapshot_t snap = snapshot(source);
+    CHECK(cog_snapshot_turn_diagnostic(&snap, 1, &read) == COG_OK);
+    CHECK(read.input_tokens == UINT64_MAX && read.compaction_event.last_node_id == UINT64_MAX);
+    size_t size;
+    CHECK(cog_turn_diagnostic_json(&read, NULL, 0, &size) == COG_ERROR_OVERFLOW && size > 1);
+    char *json = malloc(size);
+    CHECK(json && cog_turn_diagnostic_json(&read, json, size, &size) == COG_OK);
+    CHECK(strstr(json, "18446744073709551615") != NULL);
+    free(json);
+    cog_node_data_t row = snap.nodes[0];
+    row.raw_response = "{\"old\":true}";
+    CHECK(cog_node_turn_diagnostic(&row, &read) == COG_ERROR_NOT_FOUND);
+    row.raw_response = "COG-DIAG2:18446744073709551616";
+    CHECK(cog_node_turn_diagnostic(&row, &read) == COG_ERROR_PROTOCOL);
+    snap.turn_request_started = true;
+    snap.turn_request_node_id = 1;
+    CHECK(cog_snapshot_turn_diagnostic(&snap, 1, &read) == COG_OK &&
+          read.outcome == COG_TURN_UNCERTAIN && read.code == COG_ERROR_INDETERMINATE);
+    cog_session_free(source);
+}
+
 int main(void)
 {
+    test_turn_evidence();
     test_turn_event_batch();
     test_background_job();
     test_capacity_identity(); test_deep_copy(); test_crash_reconciliation();
