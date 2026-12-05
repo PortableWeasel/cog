@@ -2011,8 +2011,9 @@ static bool same_page_path(const cog_session_snapshot_t *a, const cog_session_sn
 cog_result_t cog_store_restore_fork_page(cog_store_t *s, cog_store_owner_guard_t *g,
                                          cog_session_t *live, uint64_t node_id)
 {
-    cog_result_t rc = page_guard(s, g, live);
-    if (rc != COG_OK) return rc;
+    if (!s || !g || !live) return COG_ERROR_NULL_PTR;
+    if (s->backend != &cog_store_file_backend) return COG_ERROR_UNSUPPORTED;
+    cog_result_t rc;
     if (!node_id) return COG_ERROR_INVALID_ARG;
     cog_session_snapshot_t head;
     rc = cog_session_snapshot_view(live, &head);
@@ -2046,7 +2047,8 @@ cog_result_t cog_store_restore_fork_page(cog_store_t *s, cog_store_owner_guard_t
         return resident ? COG_OK : COG_ERROR_NOT_FOUND;
     }
     cog_session_snapshot_t old;
-    rc = cog_session_snapshot_view(best, &old);
+    rc = page_guard(s, g, live);
+    if (rc == COG_OK) rc = cog_session_snapshot_view(best, &old);
     const cog_node_data_t *target = rc == COG_OK ? node_find(&old, node_id) : NULL;
     if (rc == COG_OK && (!target || !paging_idle(best) || unresolved(&old) || pending_jobs(&old) ||
                         old.tool_job_count != head.tool_job_count)) rc = COG_ERROR_INDETERMINATE;
