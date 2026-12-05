@@ -26,6 +26,7 @@ typedef struct or_provider
     cog_chat_token_counter_t token_counter;
     void *counter_context;
     cog_chat_request_budget_t budget;
+    cog_chat_request_budget_t *forecast; /* Only on a stack-local preflight snapshot. */
     char *request, *line, *frame, *item_bytes, *opaque_bytes, *url, *headers;
     void *parser_pool, *writer_pool;
     void *preflight_parser_pool, *preflight_writer_pool;
