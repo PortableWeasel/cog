@@ -223,6 +223,9 @@ static void resume_inbox_dispatch(bool started)
     cog_runtime_t *r = NULL;
     assert(cog_runtime_new(&r, &c) == COG_OK);
     assert(cog_runtime_begin(r) == COG_OK);
+    /* Terminal input arriving alongside a recovered child message is admitted
+     * after it, even before the owner dispatches the sealed request. */
+    if (!started) assert(cog_cli_app_submit(r->app, "typed line", 10U) == COG_OK);
     bool sent = false, recovered = false, resumed = false;
     cog_runtime_step_t step = {0};
     for (unsigned i = 0; i < 1000 && !step.done; ++i) {
@@ -245,7 +248,8 @@ static void resume_inbox_dispatch(bool started)
             if (started) assert(!strcmp(req->messages[1].content, "recover"));
             sent = true;
         } else if (sent && !started && provider.send_count == 2) {
-            assert(req->message_count == 3 && !strcmp(req->messages[2].content, "later"));
+            assert(req->message_count == 4 && !strcmp(req->messages[2].content, "later"));
+            assert(!strcmp(req->messages[3].content, "typed line"));
             assert(!strcmp(req->messages[2].name, "child-2-message"));
             recovered = true;
         }

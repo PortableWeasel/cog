@@ -507,6 +507,8 @@ static cog_result_t input_add(cog_cli_app_t *app, const char *text, size_t lengt
     if (!cog_cli_text_valid(text, length)) return COG_ERROR_INVALID_ARG;
     if (app->assistant_pending) return app->assistant_error;
     if (app->recovery) return COG_ERROR_INDETERMINATE;
+    if (app->runtime_owner && app->runtime_owner->config.session.max_turn_events)
+        return cog_runtime_submit(app->runtime_owner, text, length, queue);
     if (app->input_order == UINT64_MAX) return COG_ERROR_LIMIT;
     for (size_t i = 0U; i < CLI_INPUTS; i++) if (!app->inputs[i].used) {
         cli_input_t *slot = &app->inputs[i];

@@ -346,7 +346,8 @@ cog_result_t cog_cli_session_command(cog_cli_app_t *app, const char *text, bool 
     if (strncmp(text, "/fork ", 6U) == 0) {
         uint64_t id;
         if (!decimal(text + 6, &id)) return COG_ERROR_INVALID_ARG;
-        return cog_cli_app_fork(app, id);
+        return app->runtime_owner && app->runtime_config.session.max_turn_events ?
+            cog_runtime_fork(app->runtime_owner, id) : cog_cli_app_fork(app, id);
     }
     if (strcmp(text, "/usage") == 0) {
         bool found = false;
