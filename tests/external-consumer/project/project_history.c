@@ -102,7 +102,7 @@ static void rows(fixture_t *f, cog_project_history_entry_t out[2])
 static cog_result_t visit_child(void *context, const cog_session_t *child, const cog_store_load_report_t *report)
 {
     size_t *count = context;
-    assert(!strcmp(cog_session_id(child), "linked-child"));
+    assert(!strcmp(cog_session_id(child), "linked.child"));
     assert(!strcmp(cog_session_parent_id(child), "one") && report->checkpoint_generation == 1U);
     ++*count;
     return COG_OK;
@@ -111,7 +111,7 @@ static cog_result_t visit_child(void *context, const cog_session_t *child, const
 static void check_children(fixture_t *f)
 {
     cog_store_t *s = store(f->first.store, false);
-    cog_session_t *child = conversation("linked-child");
+    cog_session_t *child = conversation("linked.child");
     assert(cog_session_set_parent(child, "one") == COG_OK);
     append(child, "work");
     assert(cog_store_save(s, child) == COG_OK);
@@ -121,12 +121,13 @@ static void check_children(fixture_t *f)
     assert(cog_project_children_visit(f->project, "one", 3U, visit_child, &count) == COG_OK && count == 1U);
     assert(cog_project_children_visit(f->project, "one", 1U, visit_child, &count) == COG_ERROR_LIMIT && count == 1U);
     cog_store_load_report_t report;
-    assert(cog_project_child_load(f->project, "one", "linked-child", &child, &report) == COG_OK);
+    assert(cog_project_child_load(f->project, "one", "linked.child", &child, &report) == COG_OK);
     assert(!strcmp(cog_session_parent_id(child), "one"));
     cog_session_free(child);
-    assert(cog_project_child_load(f->project, "two", "linked-child", &child, &report) == COG_ERROR_NOT_FOUND);
+    assert(cog_project_child_load(f->project, "two", "linked.child", &child, &report) == COG_ERROR_NOT_FOUND);
     assert(cog_project_child_load(f->project, "one", "delegated-child", &child, &report) == COG_ERROR_NOT_FOUND);
     assert(cog_project_child_load(f->project, "one", "one", &child, &report) == COG_ERROR_NOT_FOUND);
+    assert(cog_project_child_load(f->project, "one", "../two", &child, &report) == COG_ERROR_INVALID_ARG);
 }
 
 static void check_projection(fixture_t *f)

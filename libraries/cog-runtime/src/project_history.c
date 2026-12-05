@@ -296,7 +296,6 @@ cog_result_t cog_project_child_load(cog_project_t *project, const char *parent, 
     if (!out) return COG_ERROR_NULL_PTR;
     *out = NULL;
     if (!project || !parent || !id || !report) return COG_ERROR_NULL_PTR;
-    if (!project_valid_id(id, COG_PROJECT_SESSION_ID_MAX + 1U)) return COG_ERROR_INVALID_ARG;
     cog_store_t *store = NULL;
     int base = -1;
     cog_result_t rc = bound_store(project, parent, &base, &store);
