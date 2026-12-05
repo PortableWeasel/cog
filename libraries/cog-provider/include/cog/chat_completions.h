@@ -61,6 +61,13 @@ cog_result_t cog_chat_completions_set_counter(cog_provider_t *provider,
  */
 cog_result_t cog_chat_completions_set_body_limit(cog_provider_t *provider, size_t bytes);
 
+/** @brief Pure COMPLETE preflight with a forecast of the final wire budget.
+ * Uses the identical encoder and local counter as send. No transport effects.
+ * An unavailable or invalid request leaves out unchanged.
+ */
+cog_result_t cog_chat_completions_request_budget(cog_provider_t *provider,
+    const cog_provider_request_t *request, cog_chat_request_budget_t *out);
+
 /** @brief Read the last transport-accepted request from either built-in adapter.
  * Later preflight and refused sends leave this record intact. Reported usage
  * is available once decoded, independently of prediction. NOT_FOUND before

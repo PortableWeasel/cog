@@ -16,6 +16,7 @@ add_library(cog-core
     src/turn_event.c
     src/turn_diagnostic.c
     src/session.c
+    src/session_summary.c
     src/event.c
     src/state.c
     src/core.c

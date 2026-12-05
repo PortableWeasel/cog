@@ -275,7 +275,8 @@ typedef enum cog_provider_error_kind {
     COG_PROVIDER_ERROR_PROTOCOL,
     COG_PROVIDER_ERROR_CAPACITY,
     COG_PROVIDER_ERROR_CANCELLED,
-    COG_PROVIDER_ERROR_DEPENDENCY
+    COG_PROVIDER_ERROR_DEPENDENCY,
+    COG_PROVIDER_ERROR_CONTEXT /**< Completed structured HTTP context_length_exceeded rejection. */
 } cog_provider_error_kind_t;
 
 /**

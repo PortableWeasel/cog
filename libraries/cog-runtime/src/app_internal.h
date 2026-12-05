@@ -12,6 +12,7 @@ typedef struct cog_config_tree cog_config_tree_t;
 typedef struct cli_execution_state cli_execution_state_t;
 #include <stdatomic.h>
 #include "cli_capacity.h"
+#include "compaction.h"
 #define CLI_CALLS 16U
 #define CLI_OPAQUE 16U
 #define CLI_INPUTS 8U
@@ -41,6 +42,7 @@ typedef struct cli_input {
     bool used, queued, continuation_authorized;
 } cli_input_t;
 struct cog_cli_app {
+    cli_compaction_t compaction;
     cog_runtime_config_t runtime_config;
     bool runtime_resolved;
     cog_runtime_t *runtime_owner;

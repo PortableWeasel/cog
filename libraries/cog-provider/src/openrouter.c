@@ -311,7 +311,9 @@ static cog_result_t preflight(cog_provider_t *base,
                              p->config.limits.writer_bytes))
         return COG_ERROR_LIMIT;
     cog_chat_request_budget_t budget;
-    return or_encode(&scratch, r, model, &budget);
+    rc = or_encode(&scratch, r, model, &budget);
+    if (rc == COG_OK && p->forecast) *p->forecast = budget;
+    return rc;
 }
 static cog_result_t send_request(cog_provider_t *base,
                                  const cog_provider_request_t *r)
@@ -556,8 +558,28 @@ static cog_result_t poll_provider(cog_provider_t *base, uint64_t now,
         if (response.http_status != 0 &&
             (response.http_status < 200 || response.http_status >= 300))
         {
-            or_fail(p, COG_ERROR_UNAVAILABLE, COG_PROVIDER_ERROR_HTTP,
-                    response.http_status, response.retry_after_ms);
+            cog_provider_error_kind_t kind = COG_PROVIDER_ERROR_HTTP;
+            /* Only the explicit machine-readable code of a complete rejection
+             * authorizes rebuilding. Headers, snippets and peer prose do not. */
+            if ((response.http_status == 400 || response.http_status == 422) &&
+                response.chunk_len <= p->config.limits.max_frame_bytes - p->frame_len) {
+                if (response.chunk_len) memcpy(p->frame + p->frame_len, response.chunk, response.chunk_len);
+                p->frame_len += response.chunk_len;
+                if (!response.is_complete) {
+                    rc = cog_net_ack(p->config.net, p->request_id, response.sequence);
+                    if (rc != COG_OK) return rc;
+                    continue;
+                }
+                yyjson_doc *error_doc = NULL;
+                if (response.outcome == COG_OK && or_json_read(p, p->frame, p->frame_len, &error_doc) == COG_OK) {
+                    yyjson_val *err = yyjson_obj_get(yyjson_doc_get_root(error_doc), "error");
+                    if (yyjson_equals_str(yyjson_obj_get(err, "code"), "context_length_exceeded"))
+                        kind = COG_PROVIDER_ERROR_CONTEXT;
+                    yyjson_doc_free(error_doc);
+                }
+            }
+            or_fail(p, kind == COG_PROVIDER_ERROR_CONTEXT ? COG_ERROR_LIMIT : COG_ERROR_UNAVAILABLE,
+                    kind, response.http_status, response.retry_after_ms);
             break;
         }
         size_t off = p->body_offset;
@@ -750,6 +772,16 @@ static bool is_chat_adapter(const cog_provider_t *base)
 {
     return base->vtable == &cog_openrouter_provider_vtable ||
            base->vtable == &cog_chat_completions_provider_vtable;
+}
+
+cog_result_t cog_chat_completions_request_budget(cog_provider_t *base,
+    const cog_provider_request_t *request, cog_chat_request_budget_t *out)
+{
+    if (!base || !request || !out) return COG_ERROR_NULL_PTR;
+    if (!is_chat_adapter(base)) return COG_ERROR_UNSUPPORTED;
+    or_provider local = *(const or_provider *)base;
+    local.forecast = out;
+    return cog_provider_preflight(&local.base, request, COG_PROVIDER_PREFLIGHT_COMPLETE);
 }
 
 cog_result_t cog_chat_completions_set_counter(cog_provider_t *base, cog_chat_token_counter_t counter,
