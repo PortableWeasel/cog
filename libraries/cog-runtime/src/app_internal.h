@@ -12,6 +12,7 @@ typedef struct cog_config_tree cog_config_tree_t;
 typedef struct cli_execution_state cli_execution_state_t;
 #include <stdatomic.h>
 #include "cli_capacity.h"
+#include "compaction.h"
 #define CLI_CALLS 16U
 #define CLI_OPAQUE 16U
 #define CLI_INPUTS 8U
@@ -41,6 +42,7 @@ typedef struct cli_input {
     bool used, queued, continuation_authorized;
 } cli_input_t;
 struct cog_cli_app {
+    cli_compaction_t compaction;
     cog_runtime_config_t runtime_config;
     bool runtime_resolved;
     cog_runtime_t *runtime_owner;
@@ -133,6 +135,7 @@ cog_result_t cog_cli_idle(void *arg, uint32_t max_wait_ms);
 cog_result_t cog_cli_save(cog_cli_app_t *app);
 cog_result_t cog_cli_begin_request(cog_cli_app_t *app, bool reset, cog_state_t *next);
 cog_result_t cli_preflight_idle_input(cog_cli_app_t *app, const char *text, size_t bytes);
+cog_result_t cli_history_bytes_check(const cog_message_t *messages, size_t count, size_t initial, size_t limit);
 cog_result_t cog_cli_context_check(cog_cli_app_t *app, size_t count);
 cog_result_t cog_cli_finish_partial(cog_cli_app_t *app, cog_result_t reason);
 /** Initial ASK prompt must write/flush successfully before policy_prompt is

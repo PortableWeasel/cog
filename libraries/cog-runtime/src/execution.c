@@ -62,10 +62,11 @@ static cog_result_t validate(const cog_cli_execution_admission_t *a)
         a->expected.epoch == 0U && a->expected.instance_id == 0U && a->next.epoch == 0U &&
         a->next.instance_id == 0U ? COG_OK : COG_ERROR_INVALID_ARG;
 }
-static cog_result_t staged_preflight(cog_cli_app_t *app)
+static cog_result_t staged_preflight(cog_cli_app_t *app, bool minimal)
 {
     size_t count = 0U;
     cog_result_t rc = cog_session_copy_history(app->session, NULL, app->history, CLI_NODES, &count);
+    if (rc == COG_OK) rc = cli_summary_for_check(app, NULL, &count, minimal);
     if (rc == COG_OK) rc = cog_cli_context_check(app, count);
     if (rc != COG_OK) return rc;
     cog_provider_request_t request = {.model_id = app->opts.model_id, .messages = app->history,
@@ -87,7 +88,8 @@ cog_result_t cog_cli_execution_new(cog_cli_app_t **out, cog_cli_execution_admiss
     }
     rc = cli_app_construct_resolved(out, admission);
     if (rc == COG_OK && admission->kind == COG_CLI_EXECUTION_STAGED) {
-        rc = staged_preflight(*out);
+        rc = staged_preflight(*out, false);
+        if (rc == COG_ERROR_LIMIT) rc = staged_preflight(*out, true);
         if (rc != COG_OK) (void)cli_app_dispose(out, rc);
     }
     return rc;

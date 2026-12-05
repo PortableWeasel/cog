@@ -117,8 +117,8 @@ static cog_result_t candidate_provider(cog_cli_app_t *app, cog_cli_configuration
     else rc = cli_connect_provider(configuration, cog_cli_configuration_endpoint(configuration), provider);
     return cog_cli_observation_check(app, rc);
 }
-static cog_result_t preflight(cog_cli_app_t *app, cog_cli_configuration_t *configuration,
-    cog_provider_t *provider, uint64_t generation)
+static cog_result_t preflight_mode(cog_cli_app_t *app, cog_cli_configuration_t *configuration,
+    cog_provider_t *provider, uint64_t generation, bool minimal)
 {
     cog_session_node_t *selected = app->fork_parent != NULL ? app->fork_parent : cog_session_active(app->session);
     size_t count = 0U;
@@ -127,7 +127,8 @@ static cog_result_t preflight(cog_cli_app_t *app, cog_cli_configuration_t *confi
     size_t at = count;
     for (cog_session_node_t *node = selected; node != NULL; node = cog_node_parent(node))
         app->history[--at] = *cog_node_data(node)->message;
-    cog_result_t rc = cog_cli_context_check(app, count);
+    cog_result_t rc = cli_summary_for_check(app, selected, &count, minimal);
+    if (rc == COG_OK) rc = cog_cli_context_check(app, count);
     if (rc != COG_OK) return rc;
     size_t missing = 0U;
     for (size_t i = 0U; i < count; i++) {
@@ -143,6 +144,12 @@ static cog_result_t preflight(cog_cli_app_t *app, cog_cli_configuration_t *confi
     rc = cog_provider_preflight(provider, &request, missing != 0U ?
         COG_PROVIDER_PREFLIGHT_PENDING_TOOLS : COG_PROVIDER_PREFLIGHT_COMPLETE);
     return cog_cli_observation_check(app, rc);
+}
+static cog_result_t preflight(cog_cli_app_t *app, cog_cli_configuration_t *configuration,
+    cog_provider_t *provider, uint64_t generation)
+{
+    cog_result_t rc = preflight_mode(app, configuration, provider, generation, false);
+    return rc == COG_ERROR_LIMIT ? preflight_mode(app, configuration, provider, generation, true) : rc;
 }
 cog_result_t cog_cli_app_reload(cog_cli_app_t *app,
     const cog_cli_reload_options_t *replacement, uint64_t *out_generation)
