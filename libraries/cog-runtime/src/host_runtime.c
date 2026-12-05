@@ -1628,6 +1628,7 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
     rc = jobs ? cli_runtime_job_primary_new(&root->app, &admission) :
         cog_cli_execution_new(&root->app, &admission);
     if (rc != COG_OK) goto fail;
+    root->app->headless->socket_conversation = !config->headless;
     root->app->headless->shared_job_projection = !config->headless;
     root->phase = CLI_SLOT_PREPARED; root->kind = COG_CLI_EXECUTION_ROOT;
     root->runtime = r->runtime_incarnation; root->configuration_generation = r->active_configuration;

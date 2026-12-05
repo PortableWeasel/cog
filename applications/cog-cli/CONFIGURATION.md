@@ -517,6 +517,10 @@ newline. Supported commands are:
 
 Text must be nonempty and cannot contain NUL. Node IDs are positive decimal
 strings. Unknown commands, extra fields and invalid text receive an error.
+If the provider reaches its output token limit, the socket session stays open.
+Use the committed incomplete assistant node ID with `continue` to start the
+next turn from its safe parent.
+
 Use `--watch SOCKET --attach-json` for an observer. It rejects commands.
 A typed attach requires the controller lease. When another controller holds
 it, the process exits with a denial before issuing a replacement. An explicit

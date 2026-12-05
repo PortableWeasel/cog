@@ -217,6 +217,7 @@ static cog_result_t construct(cog_cli_app_t **out, const cog_cli_options_t *inpu
         if (app->headless == NULL) { rc = COG_ERROR_NOMEM; goto fail; }
         cli_execution_state_t *h = app->headless;
         h->kind = admission->kind;
+        h->socket_conversation = admission->kind == COG_CLI_EXECUTION_STAGED;
         h->delegation_capabilities = admission->delegation_capabilities;
         h->session_borrowed = admission->kind == COG_CLI_EXECUTION_LOCAL_CHILD;
         h->authority = admission->kind == COG_CLI_EXECUTION_STAGED ? CLI_AUTH_STAGED : CLI_AUTH_NORMAL;

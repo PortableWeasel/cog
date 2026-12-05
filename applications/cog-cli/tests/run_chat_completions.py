@@ -121,6 +121,9 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
             if last.get("tool_call_id") == "explicit_profile":
                 assert "unsupported" in last["content"], last
                 delta["content"] = "Profile refused"
+            if last.get("content") == "Truncate this response":
+                delta = {"content": "First part"}
+                finish = "length"
             if last.get("content") in ("Delegate a long reply", "Headless long reply"):
                 headless = last["content"] == "Headless long reply"
                 names = {t["function"]["name"] for t in req["tools"]}
@@ -436,6 +439,14 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                             wait_for_host(lambda: replacements(views), [host, controller])
                             controller.stdin.write(prompt + "\n")
                             controller.stdin.flush()
+                            if prompt == "Truncate this response":
+                                def incomplete():
+                                    return next((item[0] for view in replacements(views)
+                                                 for item in view["items"] if item[0] != "0" and
+                                                 item[1:] == [2, 1, "First part"]), None)
+                                node = wait_for_host(incomplete, [host, controller])
+                                controller.stdin.write(f"/continue {node} Finish this response\n")
+                                controller.stdin.flush()
                             wait_for_host(lambda: any(v["items"] and v["items"][-1][1:] == [2, 0, expected]
                                                  and any(item[3] == prompt for item in v["items"])
                                                  for v in replacements(views)), [host, controller], 20)
@@ -458,6 +469,8 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
 
         headless_turn(["--headless", "--socket", ui, *retrieval, "--session", "headless-long"],
                       "Headless long reply", "Headless capture limit")
+        headless_turn(["--headless", "--socket", ui, *common, "--profile", "pinned", "--session", "truncated"],
+                      "Truncate this response", "complete")
         before = len(requests)
         coordinator = headless_turn([*native, "--session", "dispatch", "--profile", "pinned"],
                                     "Dispatch the pair", "Dispatch finished")

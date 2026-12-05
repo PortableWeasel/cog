@@ -137,8 +137,9 @@ static cog_result_t process_finish(cog_cli_app_t *app, cog_state_t *next)
     cog_result_t error_result = cog_provider_get_error(app->provider, &error);
     (void)cog_cli_observation_check(app, COG_OK);
     if ((outcome == COG_OK || outcome == COG_ERROR_ABORTED) && app->deferred_error != COG_OK) outcome = app->deferred_error;
-    if (outcome == COG_OK && (delta->finish_reason == COG_FINISH_REASON_LENGTH ||
-        delta->finish_reason == COG_FINISH_REASON_CONTENT_FILTER)) outcome = COG_ERROR_LIMIT;
+    const bool truncated = outcome == COG_OK && delta->finish_reason == COG_FINISH_REASON_LENGTH;
+    if (truncated || (outcome == COG_OK && delta->finish_reason == COG_FINISH_REASON_CONTENT_FILTER))
+        outcome = COG_ERROR_LIMIT;
     if (outcome == COG_OK && delta->finish_reason != COG_FINISH_REASON_STOP &&
         delta->finish_reason != COG_FINISH_REASON_TOOL_CALLS) outcome = COG_ERROR_PROTOCOL;
     if (outcome == COG_OK && delta->finish_reason == COG_FINISH_REASON_TOOL_CALLS) {
@@ -166,7 +167,9 @@ static cog_result_t process_finish(cog_cli_app_t *app, cog_state_t *next)
         if (outcome != COG_ERROR_ABORTED && app->frontend != NULL && app->frontend->error != NULL) app->frontend->error(app,"provider error",outcome);
         cog_result_t saved = cog_cli_finish_partial(app, outcome);
         *next = CLI_IDLE;
-        return saved != COG_OK ? saved : outcome == COG_ERROR_ABORTED ? COG_OK : outcome;
+        if (saved != COG_OK) return saved;
+        if (truncated && app->headless != NULL && app->headless->socket_conversation) return COG_OK;
+        return outcome == COG_ERROR_ABORTED ? COG_OK : outcome;
     }
     cog_result_t rc = append_turn(app, COG_MESSAGE_COMPLETE, app->call_count != 0U);
     if (rc != COG_OK) return rc;
