@@ -1,6 +1,7 @@
 /** @file compaction.c @brief Project older complete exchanges into a branch summary. */
 #include "app_internal.h"
 #include <cog/chat_completions.h>
+#include <cog/session_pages.h>
 #include <string.h>
 
 enum { SUMMARY_RECORDS = 128 };
@@ -17,6 +18,14 @@ void cli_summary_reserve(cog_session_config_t *c)
     c->max_contexts += SUMMARY_RECORDS;
     c->max_context_bytes += bytes;
     if (!c->max_context_bindings) c->max_context_bindings = 1U;
+    size_t header = sizeof(COG_PAGE_RECEIPT_NAMESPACE) + 16U;
+    if (c->max_turn_events && c->max_turn_events <= (SIZE_MAX-header)/8U) {
+        size_t map_bytes = header + 8U*c->max_turn_events;
+        if (c->max_contexts < SIZE_MAX && c->max_context_bytes <= SIZE_MAX-map_bytes) {
+            ++c->max_contexts;
+            c->max_context_bytes += map_bytes;
+        }
+    }
 }
 bool cli_chat_compactable(const cog_cli_app_t *app)
 {

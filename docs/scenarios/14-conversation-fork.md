@@ -66,3 +66,11 @@ containing its original launch and receipt. Job, audit and node identities
 are never reissued. If storage publication fails, check free disk space,
 quota and write permission for the configured store, then reopen it. The
 last published manifest determines the resumable checkpoint.
+
+Each page records the highest allocated inbox sequence and human ordinal, plus the
+original sequence of each retained event. The map uses eight bytes per retained
+row and a fixed header. New admissions advance the high-water mark. Retrying an
+archived producer key with identical bytes returns the original sequence. A
+different payload for that key returns a protocol error. The store-aware admission
+API reads sealed pages one at a time when the resident map cannot decide a key.
+The active runtime performs this lookup before acknowledging producer retries.

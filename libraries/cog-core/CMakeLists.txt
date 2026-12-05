@@ -14,6 +14,7 @@
 add_library(cog-core
     src/message.c
     src/turn_event.c
+    src/page_receipts.c
     src/session.c
     src/session_summary.c
     src/event.c

@@ -9,6 +9,7 @@
 #include "session_store_codec.h"
 #include "session_store_file.h"
 #include "session_internal.h"
+#include "page_receipts.h"
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -1847,11 +1848,29 @@ static cog_session_config_t page_capacity(const cog_session_t *s)
 }
 
 static cog_result_t publish_page(cog_store_t *s, cog_store_owner_guard_t *g,
-                                 cog_session_t *live, cog_session_snapshot_t *next)
+                                 cog_session_t *live, const cog_session_snapshot_t *source, cog_session_snapshot_t *next)
 {
     cog_session_config_t cap = page_capacity(live);
     cog_session_t *replacement = NULL;
-    cog_result_t rc = cog_session_restore(&replacement, &cap, next);
+    cog_session_snapshot_t retained = *next;
+    cog_session_context_t *records = NULL;
+    unsigned char *map = NULL;
+    cog_result_t rc = page_receipts_install(source, live, &retained, &records, &map);
+    if (rc == COG_OK && map) {
+        if (cap.max_contexts < retained.context_count) cap.max_contexts = retained.context_count;
+        if (!cap.max_context_bindings) cap.max_context_bindings = 1U;
+        size_t used = 0;
+        for (size_t i = 0; i < retained.context_count; ++i) {
+            size_t name = strlen(retained.contexts[i].namespace_id)+1U;
+            if (name > SIZE_MAX-used || retained.contexts[i].data_bytes > SIZE_MAX-used-name) {
+                rc = COG_ERROR_LIMIT; break;
+            }
+            used += name + retained.contexts[i].data_bytes;
+        }
+        if (cap.max_context_bytes < used) cap.max_context_bytes = used;
+    }
+    if (rc == COG_OK) rc = cog_session_restore(&replacement, &cap, &retained);
+    free(map); free(records);
     if (rc != COG_OK) return rc;
     int dir = session_dir(s, live->id);
     manifest_t m;
@@ -1987,7 +2006,7 @@ cog_result_t cog_store_page_history(cog_store_t *s, cog_store_owner_guard_t *g,
         if (decoded == COG_OK && page_contains(ids, count, summary.last_node_id)) continue;
         contexts[next.context_count++] = *c;
     }
-    if (rc == COG_OK) rc = publish_page(s, g, live, &next);
+    if (rc == COG_OK) rc = publish_page(s, g, live, &original, &next);
     free(contexts);
     free(events); free(ledger); free(nodes);
     return rc;
@@ -2099,7 +2118,7 @@ static cog_result_t publish_fork_page(cog_store_t *s, cog_store_owner_guard_t *g
     next.context_high_water = live->context_high_water; next.context_binding_high_water = live->context_binding_high_water;
     next.turn_branch_id = branch; next.turn_fork_node_id = target;
     next.selected_context_binding_id = tip->context_binding_id;
-    if (rc == COG_OK) rc = publish_page(s, g, live, &next);
+    if (rc == COG_OK) rc = publish_page(s, g, live, old, &next);
     free(contexts); free(bindings); free(jobs); free(ledger); free(events); free(nodes);
     return rc;
 }
@@ -2149,5 +2168,48 @@ cog_result_t cog_store_restore_fork_page(cog_store_t *s, cog_store_owner_guard_t
     if (rc == COG_OK && (!target || !paging_idle(best) || unresolved(&old) || pending_jobs(&old))) rc = COG_ERROR_INDETERMINATE;
     if (rc == COG_OK) rc = publish_fork_page(s, g, live, &old, node_id, high_branch + 1U);
     cog_session_free(best);
+    return rc;
+}
+
+
+cog_result_t cog_store_admit_page_event(cog_store_t *store, cog_session_t *s, uint64_t branch,
+    const cog_turn_event_t *e, uint64_t *sequence, bool *added)
+{
+    if (!s || !e || !sequence || !added) return COG_ERROR_NULL_PTR;
+    size_t before = s->turn_event_count;
+    cog_result_t rc = cog_session_admit_turn_event(s, branch, e, sequence);
+    if (rc != COG_ERROR_UNSUPPORTED || !store) {
+        if (rc == COG_OK) *added = s->turn_event_count > before;
+        return rc;
+    }
+    /* An archived key requires its original branch and payload comparison.
+     * Only the owner of this exact session/store may authorize an absent key. */
+    cog_store_owner_guard_t *g = find_guard(store,s->id);
+    if (!g || g->blocked || g->recovery || store->backend != &cog_store_file_backend) return COG_ERROR_DENIED;
+    cog_store_checkpoint_t cursor = {0};
+    bool saw_page = false;
+    for (;;) {
+        cog_session_t *archived = NULL;
+        rc = cog_store_previous_page(store, s->id, cursor, &archived, &cursor);
+        if (rc == COG_ERROR_NOT_FOUND) break;
+        if (rc != COG_OK) return rc;
+        saw_page = true;
+        for (size_t i = 0; i < archived->turn_event_count; ++i) {
+            const cog_turn_admission_t *row = &archived->turn_events[i];
+            if (row->branch_id != branch || row->event.kind != e->kind ||
+                row->event.source_id != e->source_id || row->event.ordinal != e->ordinal) continue;
+            page_receipts_t map;
+            rc = page_receipts_read(archived->contexts, archived->context_count, archived->turn_event_count, &map);
+            if (rc == COG_OK && (e->text_bytes != row->event.text_bytes ||
+                memcmp(e->text,row->event.text,e->text_bytes))) rc = COG_ERROR_PROTOCOL;
+            if (rc == COG_OK) { *sequence = page_receipt_at(&map,i); *added = false; }
+            cog_session_free(archived);
+            return rc;
+        }
+        cog_session_free(archived);
+    }
+    if (!saw_page) return COG_ERROR_INDETERMINATE;
+    rc = page_receipt_admit(s, branch, e, sequence, true, false);
+    if (rc == COG_OK) *added = s->turn_event_count > before;
     return rc;
 }

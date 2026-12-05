@@ -6,6 +6,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "cog/session.h"
 #include "session_internal.h"
+#include "page_receipts.h"
 #include <stdalign.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -761,8 +762,8 @@ void cog_session_release_child_result(cog_session_t *s, uint64_t branch, uint64_
     s->child_reservations[index] = s->child_reservations[--s->child_reservation_count];
 }
 
-cog_result_t cog_session_admit_turn_event(cog_session_t *s, uint64_t branch,
-    const cog_turn_event_t *e, uint64_t *sequence)
+cog_result_t page_receipt_admit(cog_session_t *s, uint64_t branch,
+    const cog_turn_event_t *e, uint64_t *sequence, bool history_checked, bool restoring)
 {
     if (!s || !e || !sequence) return COG_ERROR_NULL_PTR;
     if (s->inspection_only) return COG_ERROR_INVALID_STATE;
@@ -770,14 +771,22 @@ cog_result_t cog_session_admit_turn_event(cog_session_t *s, uint64_t branch,
     cog_message_t message;
     cog_result_t rc = cog_turn_event_message(e, name, &message);
     if (rc != COG_OK) return rc;
+    page_receipts_t map = {0};
+    if (!restoring) {
+        rc = page_receipts_read(s->contexts, s->context_count, s->turn_event_count, &map);
+        if (rc != COG_OK) return rc;
+    }
     for (size_t i = 0; i < s->turn_event_count; ++i) {
         const cog_turn_admission_t *row = &s->turn_events[i];
         if (!same_turn_key(row, branch, e)) continue;
         if (row->event.text_bytes != e->text_bytes || memcmp(row->event.text, e->text, e->text_bytes))
             return COG_ERROR_PROTOCOL;
-        *sequence = i + 1U;
+        *sequence = page_receipt_at(&map,i);
         return COG_OK;
     }
+    if (!history_checked && map.ids && (e->kind != COG_TURN_USER || e->ordinal <= map.user))
+        return COG_ERROR_UNSUPPORTED;
+    if (map.high + (s->turn_event_count - map.count) == UINT64_MAX) return COG_ERROR_LIMIT;
     const cog_tool_job_record_t *pending = pending_job(s);
     if (pending && e->kind == COG_TURN_JOB_RESULT && e->source_id == pending->id)
         return COG_ERROR_INVALID_STATE;
@@ -800,10 +809,15 @@ cog_result_t cog_session_admit_turn_event(cog_session_t *s, uint64_t branch,
     cog_turn_admission_t *row = &s->turn_events[s->turn_event_count++];
     *row = (cog_turn_admission_t){.branch_id = branch, .event = *e};
     row->event.text = owned;
-    *sequence = s->turn_event_count;
+    *sequence = page_receipt_at(&map,s->turn_event_count-1U);
     return COG_OK;
 }
 
+cog_result_t cog_session_admit_turn_event(cog_session_t *s, uint64_t branch,
+    const cog_turn_event_t *e, uint64_t *sequence)
+{
+    return page_receipt_admit(s, branch, e, sequence, false, false);
+}
 cog_result_t cog_session_commit_ready_turn_events(cog_session_t *s, uint64_t branch,
     cog_session_node_t *parent, size_t *committed)
 {
@@ -1642,11 +1656,14 @@ cog_result_t cog_session_restore(cog_session_t **out, const cog_session_config_t
                 rc = COG_ERROR_LIMIT; goto fail;
             }
     }
+    page_receipts_t receipts;
+    rc = page_receipts_read(snapshot->contexts, snapshot->context_count, snapshot->turn_event_count, &receipts);
+    if (rc != COG_OK) goto fail;
     if (snapshot->turn_event_count > s->max_turn_events) { rc = COG_ERROR_LIMIT; goto fail; }
     for (size_t i = 0U; i < snapshot->turn_event_count; ++i) {
         const cog_turn_admission_t *row = &snapshot->turn_events[i];
         uint64_t sequence;
-        rc = cog_session_admit_turn_event(s, row->branch_id, &row->event, &sequence);
+        rc = page_receipt_admit(s, row->branch_id, &row->event, &sequence, true, true);
         if (rc == COG_OK) s->turn_events[i].node_id = row->node_id;
         if (rc == COG_ERROR_AGAIN) rc = COG_ERROR_LIMIT;
         if (rc != COG_OK) goto fail;
