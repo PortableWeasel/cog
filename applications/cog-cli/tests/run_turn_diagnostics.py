@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 
-from run_headless_local import replacements, wait_for
+from run_headless_local import receipt, replacements, wait_for
 
 cli, build = map(Path, sys.argv[1:3])
 posts = []
@@ -234,3 +234,19 @@ with tempfile.TemporaryDirectory(prefix="turn-diag-") as tmp, ExitStack() as cle
     assert wire[-1]["model"] == "small-model" and wire[-1]["max_completion_tokens"] == 64
     assert "Preserve these original rules" in wire[-1]["messages"][0]["content"]
     assert posts.count("smaller continuation") == 1
+
+    # Reopen after the new selection has been saved. A fork to the old route
+    # has a higher pinned output ceiling. Its rejection cannot authorize a
+    # later prompt on that branch under the smaller profile.
+    h2.terminate()
+    h2.wait(timeout=8)
+    h3,_=start("profile-host3","--headless","--socket",path,"--resume","profile-test","--profile","small")
+    wait_for(path.exists,[h3])
+    c3,log3=start("profile-control3","--attach",path)
+    view_with(log3,c3,"completed")
+    c3.stdin.write(b"/fork 1\n"); c3.stdin.flush()
+    forked=wait_for(lambda:receipt(log3,1),[h3,c3])
+    assert forked["result"] == -17, forked
+    c3.stdin.write(b"blocked branch submission\n"); c3.stdin.flush()
+    blocked=wait_for(lambda:receipt(log3,2),[h3,c3])
+    assert blocked["result"] == -14 and "blocked branch submission" not in posts, blocked

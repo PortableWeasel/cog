@@ -161,11 +161,11 @@ static cog_result_t select_snapshot(cog_runtime_t *r, cog_instruction_snapshot_t
   cog_instruction_manifest_t m;
   cog_result_t rc = cog_instruction_snapshot_view(snapshot, &m);
   if (rc != COG_OK) return rc;
+  r->instructions = snapshot;
   if (m.max_context_bytes > r->config.limits.max_context_bytes ||
       m.max_output_tokens > r->config.limits.max_output_tokens ||
       m.max_tool_rounds > r->config.limits.max_tool_rounds)
     return COG_ERROR_LIMIT;
-  r->instructions = snapshot;
   r->app->opts.max_context_bytes = m.max_context_bytes;
   r->app->opts.max_output_tokens = m.max_output_tokens;
   r->app->opts.max_tool_rounds = m.max_tool_rounds;
@@ -175,7 +175,8 @@ static cog_result_t select_snapshot(cog_runtime_t *r, cog_instruction_snapshot_t
  * A failed leaf has no writable branch until explicit continuation. */
 static cog_result_t select_restored_snapshot(cog_runtime_t *r, cog_instruction_snapshot_t *saved)
 {
-  if (!r->resume_profile) return select_snapshot(r, saved);
+  if (!r->resume_profile)
+    return select_snapshot(r, r->resume_snapshot && r->resume_source == saved ? r->resume_snapshot : saved);
   cog_instruction_manifest_t m;
   cog_result_t rc = cog_instruction_snapshot_view(saved, &m);
   if (rc != COG_OK) return rc;
@@ -726,6 +727,7 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
   }
   if (config->instruction_mode != COG_RUNTIME_INSTRUCTIONS_DISABLED) {
     rc = current_snapshot(r);
+    r->resume_profile = false; /* Subsequent forks select their own pinned route. */
     if (rc == COG_OK && config->mode == COG_RUNTIME_RESUME && r->instructions) {
       cog_instruction_manifest_t saved;
       rc = cog_instruction_snapshot_view(r->instructions, &saved);
@@ -926,6 +928,7 @@ cog_result_t cog_runtime_submit(cog_runtime_t *r, const char *text,
       if (!safe) return COG_ERROR_INVALID_STATE;
       cog_result_t rc = cog_runtime_fork(r, cog_node_data(safe)->node_id);
       if (rc != COG_OK) return rc;
+      if (r->app->fork_route_pending && !r->future_selection) return COG_ERROR_UNSUPPORTED;
     }
     uint64_t high, ordinal;
     cog_result_t rc = cog_session_turn_receipt_limits(r->app->session, &high, &ordinal);
@@ -1130,13 +1133,19 @@ static cog_result_t select_branch(cog_runtime_t *r, uint64_t node_id, bool resum
     r->app->continuation_required = false;
   }
   if (rc == COG_OK && r->instructions != NULL) {
+    /* The new branch may already be durable. Only its validated route can
+       authorize input, even if loading its snapshot exceeds a runtime cap. */
+    r->app->fork_route_pending = true;
     rc = current_snapshot(r);
     cog_instruction_manifest_t manifest;
     if (rc == COG_OK) rc = cog_instruction_snapshot_view(r->instructions, &manifest);
     if (rc == COG_OK) {
       r->app->fork_route_pending = (manifest.provider_connection &&
           strcmp(manifest.provider_connection, r->config.provider.endpoint->name)) ||
-          strcmp(manifest.model_id, r->config.provider.model_id);
+          strcmp(manifest.model_id, r->config.provider.model_id) ||
+          !r->config.provider.prompt_template ||
+          strcmp(manifest.template_id, r->config.provider.prompt_template->id) ||
+          manifest.template_revision != r->config.provider.prompt_template->revision;
     }
   }
   return rc;
