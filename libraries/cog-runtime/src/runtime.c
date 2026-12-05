@@ -863,6 +863,8 @@ cog_result_t cog_runtime_submit(cog_runtime_t *r, const char *text,
     return COG_ERROR_AGAIN;
   if(r->background_id!=0U && r->app->continuation_required && !queue)return COG_ERROR_AGAIN;
   if (r->app->fork_route_pending && !r->future_selection) return COG_ERROR_UNSUPPORTED;
+  cog_result_t paged = cli_page_idle_history(r->app);
+  if (paged != COG_OK) return paged;
   if (r->config.session.max_turn_events) {
     if (r->app->ready_turn_events >= r->config.limits.max_queued_inputs &&
         !(r->app->continuation_required && !queue)) return COG_ERROR_OVERFLOW;
@@ -879,7 +881,13 @@ cog_result_t cog_runtime_submit(cog_runtime_t *r, const char *text,
     cog_session_snapshot_t state;
     cog_result_t rc = cog_session_snapshot_view(r->app->session, &state);
     if (rc != COG_OK) return rc;
-    cog_turn_event_t event = {COG_TURN_USER, 0, state.turn_event_count + 1U, text, bytes};
+    uint64_t ordinal = state.turn_event_count;
+    for (size_t i = 0; i < state.turn_event_count; ++i) {
+      const cog_turn_event_t *prior = &state.turn_events[i].event;
+      if (prior->kind == COG_TURN_USER && prior->ordinal > ordinal) ordinal = prior->ordinal;
+    }
+    if (ordinal == UINT64_MAX) return COG_ERROR_LIMIT;
+    cog_turn_event_t event = {COG_TURN_USER, 0, ordinal + 1U, text, bytes};
     uint64_t sequence;
     return cli_runtime_admit_event(r, r->app->turn_branch, &event, &sequence);
   }
@@ -1054,9 +1062,16 @@ static cog_result_t select_branch(cog_runtime_t *r, uint64_t node_id, bool resum
   }
   cog_result_t rc = cog_cli_app_fork(r->app, node_id);
   if (rc == COG_OK && r->config.session.max_turn_events) {
-    rc = resume ? cog_session_resume_turn_branch(r->app->session, r->app->fork_parent) :
-        cog_session_select_turn_fork(r->app->session, r->app->fork_parent);
-    if (rc == COG_OK) rc = cog_cli_save(r->app);
+    cog_session_snapshot_t branch;
+    rc = cog_session_snapshot_view(r->app->session, &branch);
+    /* An archived fork installs its new branch in the page transaction. */
+    const bool restored = rc == COG_OK && !resume && branch.turn_fork_node_id == node_id &&
+        branch.turn_branch_id != r->app->turn_branch;
+    if (rc == COG_OK && !restored) {
+      rc = resume ? cog_session_resume_turn_branch(r->app->session, r->app->fork_parent) :
+          cog_session_select_turn_fork(r->app->session, r->app->fork_parent);
+      if (rc == COG_OK) rc = cog_cli_save(r->app);
+    }
     if (rc != COG_OK) { r->app->recovery = true; return rc; }
     cog_session_snapshot_t state;
     rc = cog_session_snapshot_view(r->app->session, &state);

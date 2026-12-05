@@ -1,5 +1,6 @@
 /** @file app_sessions.c @brief Guarded durable session selection and offline UX. */
 #define _POSIX_C_SOURCE 200809L
+#include <cog/session_pages.h>
 #include "app_internal.h"
 #include "execution_internal.h"
 #include "runtime_internal.h"
@@ -384,6 +385,28 @@ cog_session_node_t *cog_cli_session_node(cog_cli_app_t *app, uint64_t id)
     }
     return NULL;
 }
+/* Page only between turns. Queued admissions and active children keep their
+ * original storage until they can finish. */
+cog_result_t cli_page_idle_history(cog_cli_app_t *app)
+{
+    if (!app->store || !app->guard || !cli_chat_compactable(app) || app->active ||
+        app->fork_parent || app->ready_turn_events || app->turn_prepared ||
+        app->continuation_required || app->assistant_pending || app->compaction.active) return COG_OK;
+    const size_t capacity = app->runtime_config.session.max_nodes ? app->runtime_config.session.max_nodes : CLI_NODES;
+    cog_session_snapshot_t view;
+    cog_result_t rc = cog_session_snapshot_view(app->session, &view);
+    if (rc != COG_OK || capacity < 8U || view.node_count < capacity - capacity / 4U) return rc;
+    uint64_t ids[CLI_NODES];
+    size_t count = 0U;
+    rc = cli_summary_page_nodes(app, ids, CLI_NODES, &count);
+    if (rc == COG_ERROR_NOT_FOUND || (rc == COG_OK && count < capacity / 8U)) return COG_OK;
+    if (rc != COG_OK) return rc;
+    rc = cog_store_page_history(app->store, app->guard, app->session, ids, count);
+    if (rc == COG_ERROR_INDETERMINATE) app->recovery = true;
+    if (rc == COG_OK) memset(&app->compaction, 0, sizeof(app->compaction));
+    return rc == COG_ERROR_INVALID_STATE || rc == COG_ERROR_UNSUPPORTED ? COG_OK : rc;
+}
+
 cog_result_t cog_cli_app_fork(cog_cli_app_t *app, uint64_t node_id)
 {
     if (app == NULL) return COG_ERROR_NULL_PTR;
@@ -402,6 +425,17 @@ cog_result_t cog_cli_app_fork(cog_cli_app_t *app, uint64_t node_id)
     if (count != 0U) return COG_ERROR_AGAIN;
     cog_session_node_t *node = node_id == 0U ? cog_session_active(app->session) :
         cog_cli_session_node(app, node_id);
+    cog_session_summary_t summary;
+    if (node_id && app->store && app->guard && (!node ||
+        cog_session_summary_view(app->session, node, &summary) == COG_ERROR_NOT_FOUND)) {
+        rc = cog_store_restore_fork_page(app->store, app->guard, app->session, node_id);
+        if (rc == COG_ERROR_INDETERMINATE) app->recovery = true;
+        if (rc != COG_OK && !(node && rc == COG_ERROR_UNSUPPORTED)) return rc;
+        if (rc == COG_OK) {
+            memset(&app->compaction, 0, sizeof(app->compaction));
+            node = cog_cli_session_node(app, node_id);
+        }
+    }
     if (node == NULL) return COG_ERROR_NOT_FOUND;
     return cog_session_fork(app->session, node, &app->fork_parent);
 }

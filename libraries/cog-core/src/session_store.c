@@ -5,6 +5,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "cog/session_store.h"
 #include "cog/session_pages.h"
+#include "cog/session_summary.h"
 #include "session_store_codec.h"
 #include "session_store_file.h"
 #include "session_internal.h"
@@ -1947,7 +1948,19 @@ cog_result_t cog_store_page_history(cog_store_t *s, cog_store_owner_guard_t *g,
         if (!page_contains(ids, count, row.node_id)) events[next.turn_event_count++] = row;
         else if (row.event.kind != COG_TURN_USER) rc = COG_ERROR_INVALID_STATE;
     }
+    cog_session_context_t *contexts = original.context_count ? calloc(original.context_count, sizeof(*contexts)) : NULL;
+    if (original.context_count && !contexts) rc = COG_ERROR_NOMEM;
+    next.contexts = contexts; next.context_count = 0U;
+    for (size_t i = 0; rc == COG_OK && i < original.context_count; ++i) {
+        const cog_session_context_t *c = &original.contexts[i];
+        cog_session_summary_t summary;
+        cog_result_t decoded = cog_session_summary_decode(c, &summary);
+        if (decoded != COG_OK && decoded != COG_ERROR_NOT_FOUND) { rc = decoded; break; }
+        if (decoded == COG_OK && page_contains(ids, count, summary.last_node_id)) continue;
+        contexts[next.context_count++] = *c;
+    }
     if (rc == COG_OK) rc = publish_page(s, g, live, &next);
+    free(contexts);
     free(events); free(ledger); free(nodes);
     return rc;
 }
@@ -1985,6 +1998,16 @@ cog_result_t cog_store_previous_page(cog_store_t *s, const char *id, cog_store_c
     return rc;
 }
 
+static bool same_page_path(const cog_session_snapshot_t *a, const cog_session_snapshot_t *b, uint64_t id)
+{
+    while (id) {
+        const cog_node_data_t *left = node_find(a, id), *right = node_find(b, id);
+        if (!left || !right || left->parent_id != right->parent_id) return false;
+        id = left->parent_id;
+    }
+    return true;
+}
+
 cog_result_t cog_store_restore_fork_page(cog_store_t *s, cog_store_owner_guard_t *g,
                                          cog_session_t *live, uint64_t node_id)
 {
@@ -1994,37 +2017,49 @@ cog_result_t cog_store_restore_fork_page(cog_store_t *s, cog_store_owner_guard_t
     cog_session_snapshot_t head;
     rc = cog_session_snapshot_view(live, &head);
     if (rc != COG_OK) return rc;
-    if (node_find(&head, node_id)) return COG_OK;
+    const bool resident = node_find(&head, node_id) != NULL;
     if (node_id > head.node_id_high_water) return COG_ERROR_NOT_FOUND;
     uint64_t high_branch = head.turn_branch_id;
     for (size_t i = 0; i < head.turn_event_count; ++i)
         if (head.turn_events[i].branch_id > high_branch) high_branch = head.turn_events[i].branch_id;
     if (high_branch == UINT64_MAX) return COG_ERROR_LIMIT;
     cog_store_checkpoint_t cursor = {0};
+    cog_session_t *best = NULL;
+    bool changed = !resident;
     for (;;) {
         cog_session_t *archived = NULL;
         rc = cog_store_previous_page(s, live->id, cursor, &archived, &cursor);
-        if (rc != COG_OK) return rc;
-        cog_session_snapshot_t old;
-        rc = cog_session_snapshot_view(archived, &old);
-        const cog_node_data_t *target = rc == COG_OK ? node_find(&old, node_id) : NULL;
-        if (target) {
-            /* An explicit fork selects a new branch. Never activate a saved
-             * pending input or reuse a node, audit, context or branch ID. */
-            if (!paging_idle(archived) || unresolved(&old) || pending_jobs(&old))
-                rc = COG_ERROR_INDETERMINATE;
-            else {
-                old.node_id_high_water = head.node_id_high_water;
-                old.audit_high_water = head.audit_high_water;
-                old.context_high_water = head.context_high_water;
-                old.context_binding_high_water = head.context_binding_high_water;
-                old.turn_branch_id = high_branch + 1U;
-                old.turn_fork_node_id = node_id;
-                old.selected_context_binding_id = target->context_binding_id;
-                rc = publish_page(s, g, live, &old);
-            }
-        }
-        cog_session_free(archived);
-        if (target || rc != COG_OK) return rc;
+        if (rc == COG_ERROR_NOT_FOUND) break;
+        if (rc != COG_OK) { cog_session_free(best); return rc; }
+        cog_session_snapshot_t page;
+        rc = cog_session_snapshot_view(archived, &page);
+        if (rc != COG_OK) { cog_session_free(archived); cog_session_free(best); return rc; }
+        if (page.node_id_high_water < node_id) { cog_session_free(archived); break; }
+        if (node_find(&page, node_id)) {
+            if (resident && !same_page_path(&head, &page, node_id)) changed = true;
+            cog_session_free(best);
+            best = archived;
+        } else cog_session_free(archived);
     }
+    if (!changed || !best) {
+        cog_session_free(best);
+        return resident ? COG_OK : COG_ERROR_NOT_FOUND;
+    }
+    cog_session_snapshot_t old;
+    rc = cog_session_snapshot_view(best, &old);
+    const cog_node_data_t *target = rc == COG_OK ? node_find(&old, node_id) : NULL;
+    if (rc == COG_OK && (!target || !paging_idle(best) || unresolved(&old) || pending_jobs(&old) ||
+                        old.tool_job_count != head.tool_job_count)) rc = COG_ERROR_INDETERMINATE;
+    if (rc == COG_OK) {
+        old.node_id_high_water = head.node_id_high_water;
+        old.audit_high_water = head.audit_high_water;
+        old.context_high_water = head.context_high_water;
+        old.context_binding_high_water = head.context_binding_high_water;
+        old.turn_branch_id = high_branch + 1U;
+        old.turn_fork_node_id = node_id;
+        old.selected_context_binding_id = target->context_binding_id;
+        rc = publish_page(s, g, live, &old);
+    }
+    cog_session_free(best);
+    return rc;
 }
