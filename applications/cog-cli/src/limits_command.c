@@ -131,6 +131,7 @@ cog_result_t cog_cli_limits_command(const char *directory, int argc, char **argv
     cog_result_t lookup = offline ? COG_ERROR_UNAVAILABLE :
         cog_cli_fetch_catalog(directory, &profile, profile.model, &served);
     if (lookup == COG_ERROR_NOMEM) return lookup;
+    if (lookup != COG_OK) served = (cog_model_catalog_limits_t){0};
     cog_limit_report_t report;
     rc = cog_limit_report_build(&profile, &layers, &invocation, config,
         lookup == COG_OK ? &served : NULL, &relay, &report);
