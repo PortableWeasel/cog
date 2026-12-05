@@ -1,6 +1,9 @@
 /** @file compaction.c @brief Project older complete exchanges into a branch summary. */
 #include "app_internal.h"
+#include "delegation.h"
 #include <cog/chat_completions.h>
+#include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 
 enum { SUMMARY_RECORDS = 128 };
@@ -11,7 +14,7 @@ static const char finish_prompt[] = "Write the updated conversation summary now.
 
 void cli_summary_reserve(cog_session_config_t *c)
 {
-    size_t bytes = SUMMARY_RECORDS * (COG_SUMMARY_TEXT_BYTES + 64U);
+    size_t bytes = SUMMARY_RECORDS * (COG_SUMMARY_TEXT_BYTES + COG_SUMMARY_REFERENCE_BYTES + 64U);
     if (c->max_contexts > SIZE_MAX - SUMMARY_RECORDS || c->max_context_bytes > SIZE_MAX - bytes)
         return; /* Original constructor validates oversized caller reservations. */
     c->max_contexts += SUMMARY_RECORDS;
@@ -25,14 +28,36 @@ bool cli_chat_compactable(const cog_cli_app_t *app)
 }
 static bool protected_message(const cog_message_t *m)
 {
-    if (m->status != COG_MESSAGE_COMPLETE || m->role == COG_MESSAGE_ROLE_SYSTEM ||
-        (m->role == COG_MESSAGE_ROLE_USER && m->name)) return true;
-    /* Artifact handles and correlated agent control traffic must survive literally. */
-    if (m->role == COG_MESSAGE_ROLE_TOOL && m->content && strstr(m->content, "artifact=tool-")) return true;
-    for (size_t i = 0; i < m->tool_call_count; ++i) {
-        const char *name = m->tool_calls[i].name;
-        if (!strcmp(name, "delegate") || !strcmp(name, "send_message") || !strcmp(name, "reply_to_child") ||
-            !strcmp(name, "read_child_result")) return true;
+    if (m->status != COG_MESSAGE_COMPLETE || m->role == COG_MESSAGE_ROLE_SYSTEM) return true;
+    if (m->role != COG_MESSAGE_ROLE_USER || !m->name) return false;
+    /* Terminal notifications and jobs have a durable result. A child message
+     * may carry an unanswered request. Keep it until this exchange settles it. */
+    size_t n = strlen(m->name);
+    if (!strncmp(m->name, "job-", 4)) return false;
+    return n <= 7U || strcmp(m->name + n - 7U, "-result");
+}
+static bool answered_here(cog_cli_app_t *app, size_t first, size_t end)
+{
+    const cog_message_t *m = &app->history[first];
+    static const char marker[] = " is waiting for a reply. Call reply_to_child with request_id ";
+    if (!m->name || strncmp(m->name, "child-", 6) || !m->content) return false;
+    const char *id = strstr(m->content, marker);
+    if (!id) return false;
+    id += sizeof(marker) - 1U;
+    const char *stop = strstr(id, ".\n");
+    if (!stop || stop == id || (size_t)(stop-id) >= CLI_ID_BYTES) return false;
+    /* The host generates request IDs from a session and a decimal ordinal.
+     * The exact result/ledger check below excludes refused or ambiguous replies. */
+    for (size_t i = first + 1U; i < end; ++i) {
+        const cog_message_t *a = &app->history[i];
+        for (size_t j = 0; j < a->tool_call_count; ++j) {
+            const cog_message_tool_call_t *call = &a->tool_calls[j];
+            cog_tool_execution_state_t state;
+            if (!strcmp(call->name, "reply_to_child") &&
+                cli_reply_matches(call->arguments, call->arguments_len, id, (size_t)(stop-id)) &&
+                cog_session_tool_state(app->session, app->compaction.nodes[i], call->id, &state) == COG_OK &&
+                state == COG_TOOL_EXECUTION_SUCCEEDED) return true;
+        }
     }
     return false;
 }
@@ -57,11 +82,12 @@ static cog_result_t mark_exchanges(cog_cli_app_t *app, const cog_session_node_t 
     for (size_t i = 0; i < depth;) {
         size_t begin = i++;
         const cog_message_t *first = &app->history[begin];
-        bool keep = first->role != COG_MESSAGE_ROLE_USER || protected_message(first);
+        bool keep = first->role != COG_MESSAGE_ROLE_USER;
         while (i < depth && app->history[i].role != COG_MESSAGE_ROLE_USER &&
                app->history[i].role != COG_MESSAGE_ROLE_SYSTEM) {
             keep |= protected_message(&app->history[i]); ++i;
         }
+        if (protected_message(first) && !answered_here(app, begin, i)) keep = true;
         const cog_message_t *last = &app->history[i-1U];
         bool older = i < count || cog_node_data(c->nodes[i-1U])->node_id <= covered_through;
         if (!keep && older && last->role == COG_MESSAGE_ROLE_ASSISTANT && !last->tool_call_count)
@@ -147,6 +173,46 @@ bool cli_summary_storage_pressure(cog_cli_app_t *app)
     return (rc == COG_OK || rc == COG_ERROR_OVERFLOW || rc == COG_ERROR_NOT_FOUND) &&
         available < capacity / 8U;
 }
+/* The immutable sidecar is the authority. Raw tool output may imitate any
+ * text prefix. The exact call and verified file give a bounded zero-I/O-on-
+ * normal-polling reference. Only a prospective summary needs this lookup. */
+static void artifact_reference(cog_cli_app_t *app, const cog_session_node_t *result,
+                               cog_message_t *message, char *references)
+{
+    if (!app->store || message->role != COG_MESSAGE_ROLE_TOOL || !message->content ||
+        !message->tool_call_id || strncmp(message->content, "status=", 7)) return;
+    const char *first = strchr(message->content, '\n');
+    if (!first || strncmp(first + 1, "artifact=tool-", 14)) return;
+    const char *second = strchr(first + 1, '\n');
+    if (!second) return;
+    const cog_session_node_t *a = cog_node_parent(result);
+    while (a && cog_node_data(a)->message->role == COG_MESSAGE_ROLE_TOOL) a = cog_node_parent(a);
+    if (!a) return;
+    const cog_node_data_t *d = cog_node_data(a);
+    for (size_t j = 0; j < d->message->tool_call_count; ++j) {
+        if (strcmp(d->message->tool_calls[j].id, message->tool_call_id)) continue;
+        char ref[64];
+        int n = snprintf(ref, sizeof(ref), "artifact=tool-%" PRIu64 "-%zu;", d->node_id, j);
+        if (n < 0 || (size_t)n >= sizeof(ref) || strncmp(first + 1, ref, (size_t)n)) return;
+        size_t written, retained;
+        if (cog_store_tool_output_read(app->store, cog_session_id(app->session), d->node_id, j,
+                0, NULL, 0, &written, &retained) != COG_OK || !retained) return;
+        /* Keep the status/locator in the summary call and leave source bytes on disk. */
+        message->content_len = (size_t)(second + 1 - message->content);
+        char line[112];
+        n = snprintf(line, sizeof(line), "\n%s result-node=%" PRIu64, ref, cog_node_data(result)->node_id);
+        if (n < 0 || (size_t)n >= sizeof(line)) return;
+        size_t used = strlen(references);
+        while (used + (size_t)n > COG_SUMMARY_REFERENCE_BYTES) {
+            char *next = strchr(references + 1, '\n');
+            if (!next) { references[0] = 0; break; }
+            used -= (size_t)(next - references);
+            memmove(references, next, used + 1U);
+        }
+        strcat(references, line);
+        return;
+    }
+}
 /* At most four complete exchanges per independent summary request. If the largest
  * candidate fails preflight, try fewer whole exchanges, always retaining the latest input. */
 cog_result_t cli_summary_send(cog_cli_app_t *app, bool reset)
@@ -175,12 +241,17 @@ cog_result_t cli_summary_send(cog_cli_app_t *app, bool reset)
     while (groups) {
         size_t out = 0, folded = 0;
         size_t end = ends[--groups];
+        if (old.reference_bytes)
+            memcpy(c->references, old.text + old.text_bytes - old.reference_bytes, old.reference_bytes);
+        c->references[old.reference_bytes] = 0;
         if (end - begin > CLI_NODES - 3U) continue;
         app->history[out++] = (cog_message_t){.role=COG_MESSAGE_ROLE_SYSTEM,
             .content=instructions,.content_len=sizeof(instructions)-1U};
         if (old.summary_id) app->history[out++] = summary_message(&old);
         for (size_t i = begin; i < end; ++i) if (c->eligible[i]) {
-            app->history[out++] = *cog_node_data(c->nodes[i])->message;
+            app->history[out] = *cog_node_data(c->nodes[i])->message;
+            artifact_reference(app, c->nodes[i], &app->history[out], c->references);
+            ++out;
             ++folded;
         }
         app->history[out++] = (cog_message_t){.role=COG_MESSAGE_ROLE_USER,

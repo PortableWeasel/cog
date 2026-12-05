@@ -83,6 +83,20 @@ provider-reported input count are available through
 - Every byte split of UTF-8, CRLF, comment and multiline data is legal transport fragmentation. A frame above max_frame_bytes or a single delta above retention capacity fails LIMIT; queue fullness alone pauses without dropping.
 - Opaque fixture in fixtures/real-client-contracts.json specifies text/summary reconstruction and discrete encrypted entries. It is synthetic protocol metadata, not requested/rendered model reasoning.
 
+### Long conversations
+
+`cli-context-compaction` submits ten prompts to a local Chat Completions peer,
+reopening the same store for each turn. It checks successive independently
+budgeted, tools-disabled summaries, the preserved original transcript and
+forks before and after coverage. The exact-counter fixture uses a 100-token context
+with 20 reserved for output, 55 for fixed instructions, tools, a child
+question and the current input, 24 per older exchange and 8 for a summary.
+Three folds yield 63 input tokens, one user completion and the original
+child request ID. Each old exchange contains a closed tool call with its
+immutable artifact. The exact handles survive three provider summaries.
+The store fixture reopens at three checkpoints: before the summary save,
+after it but before dispatch, and after the dispatch marker. Other cases cover a smaller selected model, summary failure,
+a definitive provider refusal, an unclassified HTTP error and a lost response.
 
 ### Oversized workspace output
 

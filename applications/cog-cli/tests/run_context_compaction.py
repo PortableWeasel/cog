@@ -90,6 +90,9 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as tmp:
         launch("--fork","root","--from-node","2","--prompt","Early fork")
         assert all(row.get("name") != "conversation_summary" for row in requests[-1]["messages"])
         assert draft(0) in [row.get("content") for row in requests[-1]["messages"]]
+        launch("--fork","root","--from-node","20","--prompt","Late fork")
+        assert any(row.get("name") == "conversation_summary" for row in requests[-1]["messages"])
+        assert all(row.get("content") != "Early fork" for row in requests[-1]["messages"])
         # Relax the local window and exercise definitive remote rejections independently.
         schema["models"]["m"]["context-window-tokens"] = 20000
         settings.write_text(json.dumps(schema))
@@ -125,6 +128,11 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as tmp:
         settings.write_text(json.dumps(schema))
         launch("--resume", "smaller", "--prompt", draft(5))
         assert len(summaries) > before and requests[-1]["model"] == "smaller-model"
+        before, before_folds = len(requests), len(summaries)
+        tested = subprocess.run([sys.argv[3],f"http://127.0.0.1:{peer.server_port}/v1",tmp],
+                                env=env,capture_output=True,text=True,timeout=12)
+        assert tested.returncode == 0, (tested.stdout,tested.stderr)
+        assert len(requests) == before + 1 and len(summaries) == before_folds + 3
     finally:
         peer.shutdown()
         peer.server_close()

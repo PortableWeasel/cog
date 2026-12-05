@@ -201,6 +201,15 @@ static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *reque
     json_space(&p);h->arguments.length=p.used;
     return p.valid && p.at==p.length?COG_OK:COG_ERROR_INVALID_ARG;
 }
+bool cli_reply_matches(const char *arguments, size_t bytes, const char *id, size_t id_bytes)
+{
+    unsigned char decoded[4608]; /* Two keys, a 159-byte ID and a 4095-byte message. */
+    cli_delegation_handle_t h = {.operation=CLI_REPLY_TO_CHILD};
+    h.arguments.data = decoded;
+    h.arguments.capacity = sizeof(decoded);
+    return arguments_parse(&h, arguments, bytes) == COG_OK && h.reply_id &&
+           strlen(h.reply_id) == id_bytes && !memcmp(h.reply_id,id,id_bytes);
+}
 cog_result_t cli_delegation_arguments(const char *arguments,size_t bytes,size_t *count,bool *background) {
     if(arguments==NULL || count==NULL)return COG_ERROR_NULL_PTR;
     if(bytes==0U || bytes>CLI_ARGUMENT_BYTES)return COG_ERROR_LIMIT;

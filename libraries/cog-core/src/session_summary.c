@@ -3,7 +3,7 @@
 #include <cog/session_summary.h>
 #include <string.h>
 
-enum { HEADER = 32 };
+enum { HEADER_V1 = 32, HEADER_V2 = 40 };
 static uint64_t unpack(const unsigned char *p)
 {
     uint64_t n = 0;
@@ -23,18 +23,23 @@ cog_result_t cog_session_summary_decode(const cog_session_context_t *c, cog_sess
 {
     if (!c || !out || !c->namespace_id) return COG_ERROR_NULL_PTR;
     if (strcmp(c->namespace_id, COG_SUMMARY_NAMESPACE)) return COG_ERROR_NOT_FOUND;
-    if (c->format != 1U) return COG_ERROR_UNSUPPORTED;
-    if (!c->data || c->data_bytes <= HEADER + 1U || c->data_bytes > HEADER + COG_SUMMARY_TEXT_BYTES + 1U)
+    if (c->format != 1U && c->format != 2U) return COG_ERROR_UNSUPPORTED;
+    size_t header = c->format == 1U ? HEADER_V1 : HEADER_V2;
+    if (!c->data || c->data_bytes <= header + 1U ||
+        c->data_bytes > header + COG_SUMMARY_TEXT_BYTES + COG_SUMMARY_REFERENCE_BYTES + 1U)
         return COG_ERROR_PROTOCOL;
     const unsigned char *p = c->data;
-    size_t bytes = c->data_bytes - HEADER - 1U;
-    const char *text = (const char *)p + HEADER;
+    size_t bytes = c->data_bytes - header - 1U;
+    uint64_t refs = c->format == 1U ? 0 : unpack(p + 32U);
+    if (refs >= bytes || refs > COG_SUMMARY_REFERENCE_BYTES || bytes - refs > COG_SUMMARY_TEXT_BYTES)
+        return COG_ERROR_PROTOCOL;
+    const char *text = (const char *)p + header;
     uint64_t prev = unpack(p), first = unpack(p + 8U), last = unpack(p + 16U), count = unpack(p + 24U);
     cog_message_t msg = {.role = COG_MESSAGE_ROLE_ASSISTANT, .content = text, .content_len = bytes};
     if (!first || last < first || !count || count > last - first + 1U || prev >= c->context_id ||
         text[bytes] || memchr(text, 0, bytes) || cog_message_validate(&msg) != COG_OK)
         return COG_ERROR_PROTOCOL;
-    *out = (cog_session_summary_t){c->context_id, prev, first, last, count, text, bytes};
+    *out = (cog_session_summary_t){c->context_id, prev, first, last, count, text, bytes, (size_t)refs};
     return COG_OK;
 }
 cog_result_t cog_session_summary_view(const cog_session_t *s, const cog_session_node_t *tip,
@@ -59,7 +64,8 @@ cog_result_t cog_session_summary_view(const cog_session_t *s, const cog_session_
 cog_result_t cog_session_summary_add(cog_session_t *s, const cog_session_summary_t *summary)
 {
     if (!s || !summary || !summary->text) return COG_ERROR_NULL_PTR;
-    if (!summary->text_bytes || summary->text_bytes > COG_SUMMARY_TEXT_BYTES || !summary->message_count)
+    if (summary->reference_bytes >= summary->text_bytes || summary->reference_bytes > COG_SUMMARY_REFERENCE_BYTES ||
+        summary->text_bytes - summary->reference_bytes > COG_SUMMARY_TEXT_BYTES || !summary->message_count)
         return COG_ERROR_LIMIT;
     const cog_session_node_t *end = ancestor(s->active, summary->last_node_id);
     if (!end || !ancestor(end, summary->first_node_id) || s->context_high_water == UINT64_MAX ||
@@ -76,12 +82,13 @@ cog_result_t cog_session_summary_add(cog_session_t *s, const cog_session_summary
                          .content_len = summary->text_bytes};
     rc = cog_message_validate(&msg);
     if (rc != COG_OK || memchr(summary->text, 0, summary->text_bytes)) return COG_ERROR_INVALID_ARG;
-    unsigned char buf[HEADER + COG_SUMMARY_TEXT_BYTES + 1U];
+    unsigned char buf[HEADER_V2 + COG_SUMMARY_TEXT_BYTES + COG_SUMMARY_REFERENCE_BYTES + 1U];
     pack(buf, summary->previous_id); pack(buf + 8U, summary->first_node_id);
     pack(buf + 16U, summary->last_node_id); pack(buf + 24U, summary->message_count);
-    memcpy(buf + HEADER, summary->text, summary->text_bytes);
-    buf[HEADER + summary->text_bytes] = 0;
-    cog_session_context_t record = {s->context_high_water + 1U, COG_SUMMARY_NAMESPACE, 1U,
-                                    buf, HEADER + summary->text_bytes + 1U};
+    pack(buf + 32U, summary->reference_bytes);
+    memcpy(buf + HEADER_V2, summary->text, summary->text_bytes);
+    buf[HEADER_V2 + summary->text_bytes] = 0;
+    cog_session_context_t record = {s->context_high_water + 1U, COG_SUMMARY_NAMESPACE, 2U,
+                                    buf, HEADER_V2 + summary->text_bytes + 1U};
     return cog_session_context_add(s, &record);
 }

@@ -372,7 +372,9 @@ static cog_result_t accept_delta(cog_cli_app_t *app, cog_state_t *next)
             if (rc == COG_OK && (!c->length || d->finish_reason != COG_FINISH_REASON_STOP)) rc = COG_ERROR_LIMIT;
             cog_cli_observation_provider_end(app, rc, 0);
             if (rc == COG_OK) {
-                c->text[c->length] = 0;
+                c->pending.reference_bytes = strlen(c->references);
+                memcpy(c->text + c->length, c->references, c->pending.reference_bytes + 1U);
+                c->length += c->pending.reference_bytes;
                 c->pending.text = c->text; c->pending.text_bytes = c->length;
                 rc = cog_session_summary_add(app->session, &c->pending);
                 if (rc == COG_OK) rc = cog_session_summary_view(app->session, NULL, &c->pending);

@@ -98,6 +98,7 @@ const cog_tool_t *cli_delegation_declaration(cli_delegation_capabilities_t capab
 /** Explicit parsing constructor helper; validates complete immutable delegate
  * arguments and returns task count. Temporary bounded allocation is released
  * before return; no registry/effect/policy mutation. */
+bool cli_reply_matches(const char *args, size_t bytes, const char *id, size_t id_bytes);
 cog_result_t cli_delegation_arguments(const char *arguments,size_t bytes,size_t *count,bool *background);
 
 /** Execution invariants for the static tool table:
