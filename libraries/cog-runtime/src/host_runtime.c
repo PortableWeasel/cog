@@ -982,6 +982,8 @@ static cog_result_t host_ui_hello(cog_cli_host_runtime_t *r, const cog_event_ipc
         client->controller = role == 1U && !controller;
         client->job_control = job_control;
         client->strict_controller = strict_controller;
+        client->turn_diagnostics = initial && !job_control && !sequence &&
+                                  generation == COG_CLI_UI_DIAGNOSTIC_DISCOVERY;
         client->job_lease_retired = false;
         client->acknowledged_job_detail = (cli_job_proposal_t){0};
         h->initial_nonce = message->sender_incarnation;
@@ -2617,15 +2619,62 @@ static cog_result_t host_group_slice(cog_cli_host_runtime_t *r, cli_group_record
     return COG_OK;
 }
 
+/* Attach evidence only to the exact current projection. Older queued replay
+ * entries retain their original cursor. The independent store reader supplies
+ * historical evidence even when a narrow wire reservation fits only the tail. */
+static cog_result_t host_ui_diagnostics(cog_cli_host_runtime_t *r, cli_client_record_t *client,
+    uint64_t sequence, cog_cli_control_message_t *m)
+{
+    if (!client->turn_diagnostics || !sequence || !r->executors[0].app) return COG_OK;
+    cog_cli_projection_view_t view;
+    cog_result_t rc = cog_cli_projection_snapshot(r->projection, &view);
+    if (rc != COG_OK || view.display.through_sequence != sequence) return rc == COG_ERROR_AGAIN ? COG_OK : rc;
+    size_t original;
+    rc = cog_cli_control_encode(m, NULL, 0, &original);
+    if (rc != COG_ERROR_OVERFLOW) return rc;
+    if (original > client->send.capacity || client->send.capacity - original < 9U ||
+        m->payload_len > UINT32_MAX || m->payload_len > r->projection_scratch.capacity ||
+        r->projection_scratch.capacity - m->payload_len < 9U) return COG_OK;
+    size_t limit = m->payload_len + (client->send.capacity - original);
+    if (limit > r->projection_scratch.capacity) limit = r->projection_scratch.capacity;
+    cli_wire_writer_t w = {r->projection_scratch.data, 0, true};
+    cli_wire_bytes(&w, "CGU1", 4); cli_wire_put(&w, m->payload_len, 4); cli_wire_put(&w, 1, 1);
+    cli_wire_bytes(&w, m->payload, m->payload_len);
+    cog_cli_app_t *app = r->executors[0].app;
+    cog_session_node_t *node = cog_session_active(app->session);
+    for (size_t i = view.display.item_count; i && node; --i) {
+        uint64_t id = view.display.items[i-1U].node_id;
+        if (!id) continue;
+        while (node && cog_node_data(node)->node_id > id) node = cog_node_parent(node);
+        if (!node || cog_node_data(node)->node_id != id) { w.bytes[8] = 0; continue; }
+        const cog_node_data_t *data = cog_node_data(node);
+        bool uncertain = app->turn_uncertain && node == cog_session_active(app->session);
+        node = cog_node_parent(node);
+        cog_turn_diagnostic_t d;
+        const char *record = data->raw_response;
+        rc = cog_node_turn_diagnostic(data, &d);
+        if (uncertain && rc == COG_ERROR_NOT_FOUND) record = "";
+        else if (rc == COG_ERROR_NOT_FOUND) continue;
+        else if (rc != COG_OK) return rc;
+        size_t n = strlen(record) + 1U;
+        if (n > UINT16_MAX || n + 10U > limit - w.used) { w.bytes[8] = 0; break; }
+        cli_wire_put(&w, id, 8); cli_wire_put(&w, n, 2); cli_wire_bytes(&w, record, n);
+    }
+    m->payload = w.bytes; m->payload_len = w.used;
+    return COG_OK;
+}
+
 static cog_result_t host_ui_frame(cog_cli_host_runtime_t *r, cli_client_record_t *client,
-    cog_cli_control_kind_t kind, const void *body, size_t length)
+    cog_cli_control_kind_t kind, const void *body, size_t length, uint64_t sequence)
 {
     if (r->next_nonce == 0U || r->next_nonce == UINT64_MAX) return COG_ERROR_LIMIT;
     cog_cli_control_message_t m = {.kind = kind, .lane = COG_CLI_LANE_REPLAY,
         .runtime_incarnation = r->runtime_incarnation, .sender_incarnation = r->runtime_incarnation,
         .wire_id = r->next_nonce, .session_id = r->primary_session, .payload = body, .payload_len = length};
     size_t required;
-    cog_result_t rc = cog_cli_control_encode(&m, client->send.data, client->send.capacity, &required);
+    cog_result_t rc = host_ui_diagnostics(r, client, sequence, &m);
+    if (rc != COG_OK) return rc;
+    rc = cog_cli_control_encode(&m, client->send.data, client->send.capacity, &required);
     if (rc == COG_OK) { client->send.length = required; ++r->next_nonce; }
     return rc;
 }
@@ -2749,7 +2798,7 @@ static cog_result_t host_client_slice(cog_cli_host_runtime_t *r, cli_client_reco
     }
     if (client->resync.length != 0U) {
         cog_result_t rc = host_ui_frame(r, client, COG_CLI_CONTROL_RESYNC_VIEW,
-            client->resync.data, client->resync.length);
+            client->resync.data, client->resync.length, client->queued_sequence);
         if (rc == COG_OK) client->resync.length = 0U;
         return rc;
     }
@@ -2764,7 +2813,8 @@ static cog_result_t host_client_slice(cog_cli_host_runtime_t *r, cli_client_reco
     if (record.kind == COG_IPC_REPLAY_CURSOR) return COG_ERROR_AGAIN;
     rc = cog_ipc_replay_encode(&record, r->ingress.data, r->ingress.capacity, &required);
     if (rc != COG_OK) return rc;
-    rc = host_ui_frame(r, client, COG_CLI_CONTROL_REPLAY, r->ingress.data, required);
+    rc = host_ui_frame(r, client, COG_CLI_CONTROL_REPLAY, r->ingress.data, required,
+                       record.kind == COG_IPC_REPLAY_DATA ? record.sequence : 0U);
     if (rc != COG_OK) return rc;
     if (record.kind == COG_IPC_REPLAY_GAP) {
         cog_cli_projection_view_t view;

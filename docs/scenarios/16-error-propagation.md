@@ -53,3 +53,9 @@ CTest: `scenario-test_16_error_propagation`.
 
 - Fuzz split boundaries and all zero/size_t-overflow constructor capacities. Constructor OOM returns NULL/no wire effects; dependency runtime OOM becomes terminal error unless the whole driver fails.
 - next caller OVERFLOW is recoverable and changes only required capacity; cannot be confused with internal LIMIT or protocol error.
+
+The installed-command fixture `cli-turn-diagnostics` checks an empty partial
+assistant after an HTTP rejection, graceful shutdown/restart, and an explicitly
+continued request with one rate-limit backoff. The restored view has the same
+typed failure and node identity. The next completed node has the separate
+estimate and actual usage. The fixture checks the number of provider calls.

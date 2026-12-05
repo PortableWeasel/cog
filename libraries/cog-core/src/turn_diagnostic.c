@@ -89,6 +89,20 @@ cog_result_t cog_node_turn_diagnostic(const cog_node_data_t *node, cog_turn_diag
     return COG_OK;
 }
 
+cog_result_t cog_snapshot_turn_diagnostic(const cog_session_snapshot_t *s, uint64_t node_id,
+    cog_turn_diagnostic_t *out)
+{
+    if (!s || !out) return COG_ERROR_NULL_PTR;
+    if (!node_id) return COG_ERROR_INVALID_ARG;
+    if (s->turn_request_started && node_id == s->turn_request_node_id) {
+        *out = (cog_turn_diagnostic_t){.outcome=COG_TURN_UNCERTAIN,.code=COG_ERROR_INDETERMINATE};
+        return COG_OK;
+    }
+    for (size_t i=0; i<s->node_count; ++i)
+        if (s->nodes[i].node_id == node_id) return cog_node_turn_diagnostic(&s->nodes[i], out);
+    return COG_ERROR_NOT_FOUND;
+}
+
 static const char *boolean(bool known, bool value)
 {
     return known ? (value ? "true" : "false") : "null";

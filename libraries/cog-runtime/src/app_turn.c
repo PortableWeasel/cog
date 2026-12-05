@@ -92,11 +92,53 @@ cog_result_t cli_preflight_idle_input(cog_cli_app_t *app, const char *text, size
     return rc == COG_OK ? cog_provider_preflight(app->provider, &request, COG_PROVIDER_PREFLIGHT_COMPLETE) : rc;
 }
 
+static cog_turn_failure_t failure_evidence(const cog_provider_error_t *e)
+{
+    _Static_assert((int)COG_PROVIDER_ERROR_CONTEXT == (int)COG_TURN_CAUSE_CONTEXT,
+                   "provider category mapping");
+    cog_turn_failure_t f = {.known=true,.retryable=e->retryable,.replay_safe=e->replay_safe,
+        .output_accepted=e->output_accepted,.retry_after_ms=e->retry_after_ms};
+    if ((unsigned)e->kind <= (unsigned)COG_PROVIDER_ERROR_CONTEXT)
+        f.category=(cog_turn_failure_category_t)e->kind;
+    if (e->http_status >= 100 && e->http_status <= 599) f.http_status=(uint32_t)e->http_status;
+    return f;
+}
+
+static void accepted_budget(cog_cli_app_t *app)
+{
+    cog_chat_request_budget_t b;
+    cog_turn_diagnostic_t *d = &app->diagnostic;
+    if (cog_chat_completions_last_budget(app->provider, &b) == COG_OK) {
+        d->budget_known = true;
+        d->tokenizer = b.method == COG_CHAT_COUNT_MODEL_TOKENIZER;
+        d->input_tokens = b.input_tokens;
+        d->context_window = b.context_window;
+        d->requested_output = b.requested_output;
+        d->allowed_output = b.allowed_output;
+        d->body_bytes = b.body_bytes;
+    }
+    const cog_session_summary_t *summary = &app->compaction.used;
+    d->summary_id = summary->summary_id;
+    d->first_node_id = summary->first_node_id;
+    d->last_node_id = summary->last_node_id;
+    d->message_count = summary->message_count;
+}
+
+static cog_turn_outcome_t failure_outcome(cog_result_t reason, cog_turn_failure_category_t category)
+{
+    if (reason == COG_ERROR_INDETERMINATE) return COG_TURN_UNCERTAIN;
+    if (reason == COG_ERROR_TIMEOUT || category == COG_TURN_CAUSE_TIMEOUT) return COG_TURN_TIMEOUT;
+    if (reason == COG_ERROR_ABORTED) return COG_TURN_CANCELLED;
+    if (category == COG_TURN_CAUSE_CONTEXT) return COG_TURN_CONTEXT_OVERFLOW;
+    return COG_TURN_ERROR;
+}
+
 cog_result_t cog_cli_begin_request(cog_cli_app_t *app, bool reset, cog_state_t *next)
 {
     if (app->recovery || app->shutdown || app->cancelling) return COG_ERROR_INDETERMINATE;
     if (app->now - app->started_at >= app->opts.max_turn_ms) return COG_ERROR_TIMEOUT;
     if (app->request_serial == UINT64_MAX) return COG_ERROR_LIMIT;
+    if (!app->observation_retry) app->diagnostic = (cog_turn_diagnostic_t){0};
     cog_result_t rc = cog_cli_observation_provider_begin(app);
     if (rc != COG_OK) return rc;
     cog_provider_request_t request;
@@ -113,6 +155,7 @@ cog_result_t cog_cli_begin_request(cog_cli_app_t *app, bool reset, cog_state_t *
     if(rc==COG_OK)rc = cog_provider_send(app->provider, &request);
     if (rc == COG_OK) {
         if (reset) reset_turn(app);
+        accepted_budget(app);
         app->request_serial++; app->provider_active = true;
         *next = CLI_MODEL;
     }
@@ -121,6 +164,7 @@ cog_result_t cog_cli_begin_request(cog_cli_app_t *app, bool reset, cog_state_t *
     app->observation_retry = false;
     if (local_limit && app->headless && app->headless->socket_conversation) {
         reset_turn(app);
+        app->diagnostic.failure.category = COG_TURN_CAUSE_CAPACITY;
         *next = CLI_IDLE;
         rc = cog_cli_finish_partial(app, rc);
     }
@@ -136,7 +180,10 @@ static cog_result_t append_turn(cog_cli_app_t *app, cog_message_status_t status,
         for (size_t i = 0U; i < app->call_count; i++) app->call_views[i] = app->calls[i].view;
         message.tool_calls = app->call_views; message.tool_call_count = app->call_count;
     }
-    cog_result_t rc = cog_session_append(app->session, &message, &app->assistant);
+    app->diagnostic.usage_known = app->usage.tokens_known;
+    app->diagnostic.reported_input = app->usage.input_tokens;
+    app->diagnostic.reported_output = app->usage.output_tokens;
+    cog_result_t rc = cog_session_append_diagnostic(app->session, &message, &app->diagnostic, &app->assistant);
     if (rc != COG_OK) {
         app->assistant_pending = true;
         app->assistant_error = rc;
@@ -155,6 +202,9 @@ static cog_result_t append_turn(cog_cli_app_t *app, cog_message_status_t status,
 cog_result_t cog_cli_finish_partial(cog_cli_app_t *app, cog_result_t reason)
 {
     if (!app->active) return COG_OK;
+    if (!app->diagnostic.outcome)
+        app->diagnostic.outcome = failure_outcome(reason, app->diagnostic.failure.category);
+    app->diagnostic.code = reason;
     cog_result_t rc = append_turn(app, reason == COG_ERROR_ABORTED ? COG_MESSAGE_CANCELLED :
         COG_MESSAGE_INCOMPLETE, false);
     app->active = false; app->provider_active = false; app->continuation_required = true;
@@ -199,6 +249,8 @@ static cog_result_t process_finish(cog_cli_app_t *app, cog_state_t *next)
             elapsed < app->opts.max_retry_elapsed_ms &&
             delay < app->opts.max_retry_elapsed_ms - elapsed &&
             elapsed < app->opts.max_turn_ms && delay < app->opts.max_turn_ms - elapsed) {
+            app->diagnostic.last_retry = failure_evidence(&error);
+            ++app->diagnostic.retries;
             app->retries++; app->observation_retry = true;
             app->retry_at = app->now + delay; *next = CLI_BACKOFF;
             return COG_OK;
@@ -206,12 +258,21 @@ static cog_result_t process_finish(cog_cli_app_t *app, cog_state_t *next)
     }
     if (outcome != COG_OK) {
         if (outcome != COG_ERROR_ABORTED && app->frontend != NULL && app->frontend->error != NULL) app->frontend->error(app,"provider error",outcome);
+        if (error_result == COG_OK && error.code != COG_OK)
+            app->diagnostic.failure = failure_evidence(&error);
+        if (truncated) app->diagnostic.outcome = COG_TURN_TRUNCATED;
+        else if (delta->finish_reason == COG_FINISH_REASON_CONTENT_FILTER)
+            app->diagnostic.outcome = COG_TURN_FILTERED;
+        else app->diagnostic.outcome = failure_outcome(outcome, app->diagnostic.failure.category);
         cog_result_t saved = cog_cli_finish_partial(app, outcome);
         *next = CLI_IDLE;
         if (saved != COG_OK) return saved;
-        if (truncated && app->headless != NULL && app->headless->socket_conversation) return COG_OK;
+        /* The terminal outcome is durable. A socket coordinator remains available
+           for explicit continuation; persistence failures returned above remain fatal. */
+        if (app->headless && app->headless->socket_conversation) return COG_OK;
         return outcome == COG_ERROR_ABORTED ? COG_OK : outcome;
     }
+    app->diagnostic.outcome = app->call_count ? COG_TURN_TOOL_CALLS : COG_TURN_COMPLETED;
     cog_result_t rc = append_turn(app, COG_MESSAGE_COMPLETE, app->call_count != 0U);
     if (rc != COG_OK) return rc;
     if (app->call_count != 0U) {

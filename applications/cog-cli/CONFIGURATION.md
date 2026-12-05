@@ -626,3 +626,21 @@ serial (starting at 1 for the first nonempty line) and a numeric Cog result.
 Zero acknowledges admission. A subsequent replacement shows execution.
 If a process disappears before its receipt arrives, treat that result as
 unknown. Reattach for a fresh view before accepting new explicit input.
+
+A live `replacement` includes a `diagnostics` object keyed by decimal node
+ID. Entries contain a bounded, typed outcome, Cog result code, known provider
+category and HTTP status, retry-after milliseconds and retry evidence. The
+pre-send `budget` distinguishes the wire estimate from a matching model
+tokenizer. `usage` contains separately reported provider counts. Null denotes
+unavailable data. `compaction` identifies the exact summary used on a request;
+node and summary IDs are decimal strings. Raw HTTP data and error messages
+never enter this record. A restored dispatch marker may identify an uncertain
+input node that needs explicit continuation. The receiver never resends it.
+Older nodes can have no diagnostic. A false `diagnostics_complete` means this
+view could not carry all available evidence. The public store accessor
+`cog_snapshot_turn_diagnostic` remains available on the saved branch.
+
+The enhanced client requests these fields using an initial discovery cursor
+that older coordinators treat as stale. A coordinator sends enhanced replay
+frames only to clients that advertised this capability. Original display
+tuples and immutable replay cursors retain their previous shape.

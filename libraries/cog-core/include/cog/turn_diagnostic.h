@@ -40,6 +40,10 @@ cog_result_t cog_session_append_diagnostic(cog_session_t *session,
 /** @brief Read evidence from a live or restored node. NOT_FOUND for older nodes
  * and raw response data. PROTOCOL for malformed tagged data. Out is unchanged on failure. */
 cog_result_t cog_node_turn_diagnostic(const cog_node_data_t *node, cog_turn_diagnostic_t *out);
+/** @brief Read saved evidence by node ID. A persisted dispatch marker without a
+ * matching assistant returns UNCERTAIN on its input node. It grants no replay. */
+cog_result_t cog_snapshot_turn_diagnostic(const cog_session_snapshot_t *snapshot, uint64_t node_id,
+    cog_turn_diagnostic_t *out);
 /** @brief Write the JSON object shared by the browser bridge and stored history.
  * required includes NUL. An undersized buffer returns OVERFLOW. */
 cog_result_t cog_turn_diagnostic_json(const cog_turn_diagnostic_t *diagnostic,

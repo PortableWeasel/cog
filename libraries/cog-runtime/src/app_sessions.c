@@ -114,7 +114,8 @@ static cog_result_t recover_stream(cog_cli_app_t *app)
     if (rc != COG_OK) return rc;
     const cog_message_t message = {.role = COG_MESSAGE_ROLE_ASSISTANT, .status = COG_MESSAGE_INCOMPLETE,
         .content = app->text, .content_len = length};
-    rc = cog_session_append(app->session, &message, NULL);
+    const cog_turn_diagnostic_t interrupted = {.outcome=COG_TURN_UNCERTAIN,.code=COG_ERROR_INDETERMINATE};
+    rc = cog_session_append_diagnostic(app->session, &message, &interrupted, NULL);
     app->text[0] = '\0';
     return rc == COG_OK ? cog_cli_save(app) : rc;
 }

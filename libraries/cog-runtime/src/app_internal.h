@@ -13,6 +13,7 @@ typedef struct cli_execution_state cli_execution_state_t;
 #include <stdatomic.h>
 #include "cli_capacity.h"
 #include "compaction.h"
+#include <cog/turn_diagnostic.h>
 #define CLI_CALLS 16U
 #define CLI_OPAQUE 16U
 #define CLI_INPUTS 8U
@@ -106,6 +107,7 @@ struct cog_cli_app {
     uint64_t now, started_at, retry_at, sequence, display_sequence, generation, request_serial;
     uint64_t stream_flush_at;
     uint32_t retries, rounds;
+    cog_turn_diagnostic_t diagnostic;
     char *text, *opaque_storage, *delta_storage, *result_storage, *tools_json;
     size_t text_len, opaque_used, opaque_count, call_count, tool_index;
     size_t stream_flushed;

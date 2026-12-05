@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "view_internal.h"
 #include "codec_internal.h"
+#include <cog/turn_diagnostic.h>
 #include "core_ipc.h"
 #include "cli_prefix.h"
 #include "yyjson.h"
@@ -92,6 +93,39 @@ static bool quoted(cog_cli_host_client_t *c, const char *s, size_t length)
     }
     return format(c, "\"");
 }
+static cog_result_t render_diagnostics(cog_cli_host_client_t *c,
+    const cog_cli_projection_view_t *view, bool tools)
+{
+    size_t bank = view == &c->banks[0].view ? 0U : 1U;
+    cli_wire_reader_t rd = {(const unsigned char *)c->banks[bank].text + c->evidence_offset[bank],
+        c->evidence_bytes[bank], 0, true};
+    if (!format(c, "],\"diagnostics_complete\":%s,\"diagnostics\":{",
+                c->evidence_complete[bank] ? "true" : "false")) return COG_ERROR_LIMIT;
+    bool first = true;
+    size_t index = view->display.item_count;
+    while (!tools && rd.used < rd.length) {
+        uint64_t id = cli_wire_get(&rd, 8);
+        size_t n = (size_t)cli_wire_get(&rd, 2);
+        if (!rd.valid || !id || !n || n > rd.length-rd.used) return COG_ERROR_PROTOCOL;
+        const char *record = (const char *)rd.bytes + rd.used;
+        if (record[n-1U] != '\0' || memchr(record, '\0', n-1U)) return COG_ERROR_PROTOCOL;
+        rd.used += n;
+        while (index && view->display.items[index-1U].node_id != id) --index;
+        if (!index) return COG_ERROR_PROTOCOL;
+        --index;
+        const cog_node_data_t node = {.role=COG_NODE_ASSISTANT,.raw_response=record};
+        cog_turn_diagnostic_t d = {.outcome=COG_TURN_UNCERTAIN,.code=COG_ERROR_INDETERMINATE};
+        if (*record && cog_node_turn_diagnostic(&node, &d) != COG_OK) return COG_ERROR_PROTOCOL;
+        char json[1536];
+        size_t required;
+        cog_result_t rc = cog_turn_diagnostic_json(&d, json, sizeof(json), &required);
+        if (rc != COG_OK) return rc;
+        if (!format(c, "%s\"%" PRIu64 "\":%s", first ? "" : ",", id, json)) return COG_ERROR_LIMIT;
+        first = false;
+    }
+    return format(c, "}}\n") ? COG_OK : COG_ERROR_LIMIT;
+}
+
 static cog_result_t render(cog_cli_host_client_t *c, const cog_cli_projection_view_t *v, bool tools)
 {
     c->render_length = 0U;
@@ -129,7 +163,8 @@ static cog_result_t render(cog_cli_host_client_t *c, const cog_cli_projection_vi
                 p->nonce, p->configuration_generation, p->deadline_ms) ||
             !quoted(c, p->tool_name, strlen(p->tool_name)) || !format(c, "]")) return COG_ERROR_LIMIT;
     }
-    if (!format(c, "]}\n")) return COG_ERROR_LIMIT;
+    cog_result_t rc = render_diagnostics(c, v, tools);
+    if (rc != COG_OK) return rc;
     return output(c, c->render, c->render_length);
 }
 static cog_result_t metadata(cog_cli_host_client_t *c, cog_result_t result, uint64_t serial)
@@ -180,7 +215,9 @@ static cog_result_t hello(cog_cli_host_client_t *c)
     else if (c->fixed.json_input && !c->fixed.watch) version = COG_CLI_UI_HELLO_CONTROLLER;
     cli_wire_put(&w, version, 1U);
     cli_wire_put(&w, c->fixed.watch ? 2U : 1U, 1U);
-    cli_wire_put(&w, c->replay_generation, 8U); cli_wire_put(&w, c->rendered_sequence, 8U);
+    uint64_t generation = !c->discovered && !c->fixed.job_control ?
+        COG_CLI_UI_DIAGNOSTIC_DISCOVERY : c->replay_generation;
+    cli_wire_put(&w, generation, 8U); cli_wire_put(&w, c->rendered_sequence, 8U);
     return request(c, &c->hello, COG_CLI_CONTROL_UI_HELLO, COG_CLI_LANE_COMMAND, body, sizeof(body));
 }
 static cog_result_t send_request(cog_cli_host_client_t *c, cli_client_request_t *r)
@@ -383,6 +420,12 @@ static cog_result_t install(cog_cli_host_client_t *c, const void *bytes, size_t 
         (resync && d->through_sequence < c->gap_last) ||
         (c->have_view && d->generation == c->replay_generation && d->through_sequence < c->rendered_sequence))
         return COG_ERROR_PROTOCOL;
+    size_t bank = 1U - c->current;
+    bool fits = nt <= c->fixed.projection_bytes && c->frame_evidence_bytes <= c->fixed.projection_bytes - nt;
+    c->evidence_offset[bank] = nt;
+    c->evidence_bytes[bank] = fits ? c->frame_evidence_bytes : 0;
+    c->evidence_complete[bank] = fits && c->frame_evidence_complete;
+    if (c->evidence_bytes[bank]) memcpy(b->text + nt, c->frame_evidence, c->evidence_bytes[bank]);
     rc = render(c, &b->view, false);
     if (rc != COG_OK) return rc;
     c->current = 1U - c->current; c->have_view = true;
@@ -414,6 +457,17 @@ static cog_result_t receive_frame(cog_cli_host_client_t *c, size_t length)
     if (!c->discovered && (m.kind != COG_CLI_CONTROL_COMMAND_RESULT ||
         m.reply_to != c->hello.wire || m.lane != COG_CLI_LANE_COMMAND)) return COG_ERROR_PROTOCOL;
     if (m.kind == COG_CLI_CONTROL_COMMAND_RESULT) return result(c, &m);
+    c->frame_evidence = NULL; c->frame_evidence_bytes = 0; c->frame_evidence_complete = false;
+    if (m.lane == COG_CLI_LANE_REPLAY && m.payload_len >= 9 && !memcmp(m.payload, "CGU1", 4)) {
+        cli_wire_reader_t rd = {m.payload, m.payload_len, 4, true};
+        size_t primary = (size_t)cli_wire_get(&rd, 4);
+        uint64_t complete = cli_wire_get(&rd, 1);
+        if (!rd.valid || primary > rd.length - rd.used || complete > 1) return COG_ERROR_PROTOCOL;
+        m.payload = rd.bytes + rd.used; m.payload_len = primary;
+        c->frame_evidence = rd.bytes + rd.used + primary;
+        c->frame_evidence_bytes = rd.length - rd.used - primary;
+        c->frame_evidence_complete = complete != 0;
+    }
     if (m.kind == COG_CLI_CONTROL_RESYNC_VIEW && m.lane == COG_CLI_LANE_REPLAY) {
         if (!c->awaiting_resync) return COG_ERROR_PROTOCOL;
         return install(c, m.payload, m.payload_len, c->replay_generation, 0U, true);

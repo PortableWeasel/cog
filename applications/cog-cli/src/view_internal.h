@@ -59,6 +59,11 @@ struct cog_cli_host_client {
     void *json_pool; /**< Reserved only for structured input. */
     char *render;
     size_t render_capacity, render_length;
+    const unsigned char *frame_evidence;
+    size_t frame_evidence_bytes;
+    bool frame_evidence_complete;
+    size_t evidence_offset[2], evidence_bytes[2];
+    bool evidence_complete[2];
     char line[CLI_CLIENT_LINE_BYTES], input[CLI_CLIENT_READ_BYTES];
     size_t line_length, input_length, input_cursor;
     uint64_t input_generation, input_sequence, line_generation, line_sequence;
