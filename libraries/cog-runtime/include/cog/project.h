@@ -211,6 +211,14 @@ cog_result_t cog_project_children_visit(cog_project_t *project, const char *pare
 cog_result_t cog_project_child_load(cog_project_t *project, const char *parent_id, const char *child_id,
                                     cog_session_t **out, cog_store_load_report_t *report);
 
+/** Read raw retained tool output from a bound root or its verified direct child.
+ * Pass NULL for child_id to read the root. Follows the page and error contract
+ * of cog_store_tool_output_read; no workspace or store path is accepted. */
+cog_result_t cog_project_tool_output_read(cog_project_t *project, const char *root_id,
+    const char *child_id, uint64_t assistant_node, size_t call_index, size_t offset,
+    void *buffer, size_t capacity, size_t *written, size_t *total);
+
+
 #ifdef __cplusplus
 }
 #endif

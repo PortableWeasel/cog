@@ -366,11 +366,52 @@ static void turn_inbox_roundtrip(const char *base)
     cog_store_free(store);
 }
 
+static void retained_tool_output(const char *base)
+{
+    const char raw[] = {'a', 0, 'b'};
+    cog_store_t *store = NULL;
+    CHECK(cog_store_new(&store, &(cog_store_config_t){.base_dir=base}) == COG_OK);
+    cog_session_t *session = new_session("artifacts");
+    CHECK(cog_store_save(store, session) == COG_OK);
+    CHECK(cog_store_tool_output_save(store, "artifacts", 1U, 0U, raw, sizeof(raw)) == COG_OK);
+    CHECK(cog_store_tool_output_save(store, "artifacts", 1U, 0U, raw, sizeof(raw)) == COG_OK);
+    CHECK(cog_store_tool_output_save(store, "artifacts", 1U, 0U, "abc", 3U) == COG_ERROR_INVALID_STATE);
+    char page[3];
+    size_t written, total;
+    CHECK(cog_store_tool_output_read(store, "artifacts", 1U, 0U, 1U, page, 2U, &written, &total) == COG_OK);
+    CHECK(written == 2U && total == 3U && !memcmp(page, raw+1, 2U));
+    CHECK(cog_store_tool_output_read(store, "artifacts", 1U, 0U, 4U, page, 2U, &written, &total) == COG_ERROR_INVALID_ARG);
+    CHECK(cog_store_tool_output_read(store, "artifacts", 1U, 0U, 3U, NULL, 0U, &written, &total) == COG_OK);
+    CHECK(!written && total == 3U);
+    /* Three full sparse fixtures plus one almost-full fill the session's byte
+       quota exactly, counting the existing three-byte result. */
+    char path[1024];
+    for (unsigned i = 0; i < 4U; ++i) {
+        CHECK(snprintf(path, sizeof(path), "%s/artifacts/tool-output.2.%u", base, i) > 0);
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        CHECK(fd >= 0 && ftruncate(fd, (off_t)(COG_STORE_TOOL_OUTPUT_BYTES - (i == 0 ? 3U : 0U))) == 0);
+        CHECK(close(fd) == 0);
+    }
+    CHECK(cog_store_tool_output_save(store, "artifacts", 3U, 0U, raw, 3U) == COG_ERROR_LIMIT);
+    CHECK(cog_store_tool_output_read(store, "artifacts", 3U, 0U, 0U, page, 2U, &written, &total) == COG_ERROR_NOT_FOUND);
+    CHECK(cog_store_tool_output_read(store, "artifacts", 1U, 0U, 0U, page, 3U, &written, &total) == COG_OK);
+    CHECK(written == 3U && !memcmp(page, raw, 3U));
+    CHECK(snprintf(path, sizeof(path), "%s/artifacts/tool-output.1.0", base) > 0);
+    CHECK(unlink(path) == 0);
+    CHECK(cog_store_tool_output_read(store, "artifacts", 1U, 0U, 0U, page, 3U, &written, &total) == COG_ERROR_NOT_FOUND);
+    CHECK(symlink("/etc/passwd", path) == 0);
+    CHECK(cog_store_tool_output_read(store, "artifacts", 1U, 0U, 0U, page, 3U, &written, &total) != COG_OK);
+    CHECK(unlink(path) == 0);
+    cog_session_free(session);
+    cog_store_free(store);
+}
+
 int main(void)
 {
     char a[]="/tmp/cog-store-v2-XXXXXX",b[]="/tmp/cog-store-limit-XXXXXX",c[]="/tmp/cog-store-structured-XXXXXX";
     CHECK(mkdtemp(a)!=NULL && mkdtemp(b)!=NULL && mkdtemp(c)!=NULL);
     basics(a);limits(b);structured(c);legacy(a);journal_growth(c);
     working_directory_roundtrip(a);turn_inbox_roundtrip(a);custom_backend();sparse_committed(a,false);sparse_committed(a,true);
+    retained_tool_output(b);
     remove_tree(a);remove_tree(b);remove_tree(c);(void)puts("test_session_store: ok");return 0;
 }

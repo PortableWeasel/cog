@@ -4,6 +4,7 @@
 #include <cog/session.h>
 #include <cog/session_store.h>
 #include "toolkit_json.h"
+#include "workspace_internal.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -22,6 +23,22 @@ struct cog_toolkit_execution {
     bool done;
     cog_tool_output_t output;
 };
+
+cog_result_t cog_toolkit_execution_observe_workspace_output(cog_toolkit_execution_t *execution,
+    void (*observe)(void *, const void *, size_t), void *user)
+{
+    if (!execution || !observe) return COG_ERROR_NULL_PTR;
+    if (execution->admitted) return COG_ERROR_INVALID_STATE;
+    for (size_t i = 0; i < cog_workspace_tools.count; ++i) {
+        if (execution->ops == cog_workspace_tools.tools[i].async) {
+            workspace_execution_t *workspace = execution->handle;
+            workspace->observe_output = observe;
+            workspace->observe_user = user;
+            return COG_OK;
+        }
+    }
+    return COG_ERROR_UNSUPPORTED;
+}
 
 static cog_result_t safe_session(cog_core_t *core)
 {

@@ -342,3 +342,23 @@ known transport bounds and optional read-only catalog data for the exact service
 model. Callers can identify an absent serving ceiling separately from an explicit
 request budget. Externally supplied route bounds have provenance distinct from
 the local runtime. See [CLI configuration](../applications/cog-cli/CONFIGURATION.md).
+
+
+### Retained foreground tool output
+
+The bounded tool-result message is the canonical input to the next model turn.
+It preserves the call ID, execution status, side-effect flag and exit code.
+Oversized results include a head/tail preview and an immutable artifact reference
+scoped by store, session, assistant node and call ordinal. A folded conversation
+can carry the reference while the original result stays inspectable. Built-in
+workspace tools deliver raw output to a per-execution observer before the
+normal text capture sanitizes or truncates it. Arbitrary asynchronous tools
+retain the bytes their implementation actually supplies.
+
+The file store serializes quota admission and publication across sessions. It
+syncs the bytes before publishing the result reference in the next checkpoint.
+A crash can therefore leave a bounded unreferenced artifact. Identical
+publication is idempotent. The reference resides in ordinary tool-result text, so previous releases can
+read the checkpoint. A store keeps at most
+64 MiB/1,024 artifacts, a session 16 MiB/256 artifacts and a result 4 MiB.
+See [CLI configuration](../applications/cog-cli/CONFIGURATION.md) for retrieval.

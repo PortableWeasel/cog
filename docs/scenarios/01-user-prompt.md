@@ -94,3 +94,15 @@ question and the current input, 24 per older exchange and 8 for a summary.
 Three folds yield 63 input tokens, one user completion and the original
 child request ID. Other cases cover a smaller selected model, summary failure,
 a definitive provider refusal, an unclassified HTTP error and a lost response.
+
+### Oversized workspace output
+
+A coordinator delegates two concurrent tasks to a local and native child.
+Each tool uses the same provider call ID and exits 7 with multi-MiB output.
+The terminal state and exact call ID survive in each TOOL message. The next
+provider request includes the beginning, final diagnostic and scoped reference.
+An operator pages the correct child's raw artifact by its assistant node and
+call ordinal after shutdown. The parent continues on the same socket. A result
+over the retention cap discloses its shorter durable prefix. Quota failure
+does not remove an earlier artifact. See `cli-retained-tool-output` and
+`unit-session-store`.

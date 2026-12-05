@@ -322,6 +322,27 @@ typedef struct cog_store_vtable {
 /* Store configuration                                                 */
 /* ------------------------------------------------------------------ */
 
+/** Maximum retained bytes per foreground tool result. The file backend additionally
+ * limits all tool artifacts to 16 MiB/256 files per session and 64 MiB/1024 files
+ * per store. Existing artifacts are immutable and never evicted automatically. */
+#define COG_STORE_TOOL_OUTPUT_BYTES (4U * 1024U * 1024U)
+
+/** Publish bounded result bytes atomically under a session and its assistant
+ * node/zero-based call ordinal. The caller must hold its normal guard on an owned
+ * session. The file backend requires an existing session checkpoint. LIMIT means
+ * the retention quota is full, AGAIN means concurrent publication. Custom/null
+ * backends return UNSUPPORTED. Callers publish the reference only after success. */
+cog_result_t cog_store_tool_output_save(cog_store_t *store, const char *session_id,
+    uint64_t assistant_node, size_t call_index, const void *data, size_t size);
+
+/** Read a page of immutable bytes scoped to this store, session, node and ordinal.
+ * The caller authorizes the session independently. Offset==size succeeds with zero
+ * bytes. A zero capacity request reports total size. NOT_FOUND covers absent
+ * or expired output. The data may contain NUL or invalid UTF-8. */
+cog_result_t cog_store_tool_output_read(cog_store_t *store, const char *session_id,
+    uint64_t assistant_node, size_t call_index, size_t offset, void *buffer,
+    size_t capacity, size_t *written, size_t *total);
+
 /**
  * @brief Configuration for a session store.
  */

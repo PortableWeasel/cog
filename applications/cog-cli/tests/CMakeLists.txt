@@ -645,6 +645,9 @@ target_enable_warnings(test_compaction_budget)
 add_test(NAME cli-context-compaction COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/run_context_compaction.py $<TARGET_FILE:cog-cli> ${CMAKE_BINARY_DIR} $<TARGET_FILE:test_compaction_budget>)
 set_tests_properties(cli-context-compaction PROPERTIES TIMEOUT 45 LABELS "scenario")
+add_test(NAME cli-retained-tool-output COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/run_tool_output.py $<TARGET_FILE:cog-cli> ${PROJECT_BINARY_DIR})
+set_tests_properties(cli-retained-tool-output PROPERTIES TIMEOUT 60 LABELS "scenario")
 
 add_test(NAME cli-chat-completions-history COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/run_chat_completions.py ${PROJECT_BINARY_DIR})
