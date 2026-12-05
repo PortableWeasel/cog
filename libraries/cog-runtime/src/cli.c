@@ -509,6 +509,8 @@ static cog_result_t input_add(cog_cli_app_t *app, const char *text, size_t lengt
     if (app->recovery) return COG_ERROR_INDETERMINATE;
     if (app->runtime_owner && app->runtime_owner->config.session.max_turn_events)
         return cog_runtime_submit(app->runtime_owner, text, length, queue);
+    cog_result_t paged = cli_page_idle_history(app);
+    if (paged != COG_OK) return paged;
     cog_result_t preflight = cli_preflight_idle_input(app, text, length);
     if (preflight != COG_OK) return preflight;
     if (app->input_order == UINT64_MAX) return COG_ERROR_LIMIT;

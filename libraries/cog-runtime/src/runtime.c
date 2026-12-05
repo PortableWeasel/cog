@@ -863,9 +863,9 @@ cog_result_t cog_runtime_submit(cog_runtime_t *r, const char *text,
     return COG_ERROR_AGAIN;
   if(r->background_id!=0U && r->app->continuation_required && !queue)return COG_ERROR_AGAIN;
   if (r->app->fork_route_pending && !r->future_selection) return COG_ERROR_UNSUPPORTED;
-  cog_result_t paged = cli_page_idle_history(r->app);
-  if (paged != COG_OK) return paged;
   if (r->config.session.max_turn_events) {
+    cog_result_t paged = cli_page_idle_history(r->app);
+    if (paged != COG_OK) return paged;
     if (r->app->ready_turn_events >= r->config.limits.max_queued_inputs &&
         !(r->app->continuation_required && !queue)) return COG_ERROR_OVERFLOW;
     if (!cog_cli_text_valid(text, bytes)) return COG_ERROR_INVALID_ARG;
