@@ -1122,10 +1122,10 @@ static void request_budget(void)
     chosen.context_window = 1024U;
     char large[8192];
     const char *description = strstr(tools, "schema marker");
-    size_t offset = (size_t)(description - tools);
-    memcpy(large, tools, offset);
-    memset(large + offset, 'x', 6000U);
-    strcpy(large + offset + 6000U, description);
+    size_t description_offset = (size_t)(description - tools);
+    memcpy(large, tools, description_offset);
+    memset(large + description_offset, 'x', 6000U);
+    strcpy(large + description_offset + 6000U, description);
     r.tools_json = large; r.tools_json_len = strlen(large);
     assert(cog_provider_connect(&target, &p) == COG_OK);
     size_t before = net_calls;
