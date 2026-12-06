@@ -94,6 +94,7 @@ struct cog_cli_app {
     cog_mock_step_t *steps;
     size_t step_count;
     char *chunks_copy;
+    void *frontend_media; /* Terminal-owned draft, released by frontend close. */
     void *out, *log_file; /* Opaque compatibility frontend state, never used by engine IO. */
     const cli_frontend_t *frontend;
     cog_obs_sink_t log_sink;

@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(prefix='cog-provider-tls-') as d:
                 assert r['messages'][1]['tool_calls'][0]['id']==r['messages'][2]['tool_call_id']=='call_1'
                 assert r['messages'][2]['content']=='WIRE_OK'
                 delta={'content':'WIRE_OK'};finish='stop'
-            else:
+            elif self.calls == 3:
                 assert self.calls == 3 and r['modalities'] == ['image']
                 parts = r['messages'][0]['content']
                 assert parts == [
@@ -29,6 +29,12 @@ with tempfile.TemporaryDirectory(prefix='cog-provider-tls-') as d:
                     {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQVDIGAACuAGcVHqFfAAAAAElFTkSuQmCC'}},
                 ]
                 delta = {'images': [parts[1]]}
+                finish = 'stop'
+            else:
+                assert self.calls == 4 and r['modalities'] == ['text', 'audio']
+                assert r['audio'] == {'format': 'pcm16', 'voice': 'alloy'}
+                assert r['messages'] == [{'role': 'user', 'content': 'Speak'}]
+                delta = {'audio': {'transcript': 'Hello', 'data': 'AAEC/w=='}}
                 finish = 'stop'
             frame={'choices':[{'index':0,'delta':delta,'finish_reason':finish}], 'usage':{'prompt_tokens':2,'completion_tokens':3}}
             body=('data: '+json.dumps(frame)+'\r\n\r\ndata: [DONE]\r\n\r\n').encode()
@@ -41,5 +47,5 @@ with tempfile.TemporaryDirectory(prefix='cog-provider-tls-') as d:
     try:
         env=os.environ.copy();env['COG_NET_TEST_CA']=cert;env['COG_PROVIDER_TEST_URL']=f'https://localhost:{server.server_port}/v1'
         subprocess.run([sys.argv[1]],env=env,input='synthetic\n',text=True,check=True,timeout=30)
-        assert Handler.calls==3
+        assert Handler.calls==4
     finally:server.shutdown();server.server_close();thread.join()

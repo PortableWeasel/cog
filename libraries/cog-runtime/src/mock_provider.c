@@ -3,6 +3,7 @@
 #include <stdalign.h>
 #include <stdlib.h>
 #include <string.h>
+#include "mock_media.inc"
 #define MOCK_REQUEST_BYTES 131072U
 static const cog_mock_step_t default_steps[] = {
     {COG_MOCK_STEP_CHUNK, "mock response", COG_OK, 0, false, 0U, NULL}};
@@ -16,6 +17,7 @@ typedef struct
     bool sent, terminal_pending, cancel_requested, used_next, used_receive,
         clock_seen, retained, cancel_after, start_on_poll;
     uint64_t sequence, now, ready_at;
+    uint32_t pending_media;
     cog_provider_request_t request;
     cog_provider_error_t error;
     char *request_arena, *preflight_arena;
@@ -151,6 +153,8 @@ static cog_result_t copy_request(mock *p, const cog_provider_request_t *r)
                 return COG_ERROR_LIMIT;
         }
     }
+    /* The observed request owns metadata. Resolver lifetime ends with send. */
+    out.media_read = NULL; out.media_context = NULL;
     p->request = out;
     return COG_OK;
 }
@@ -231,6 +235,8 @@ static cog_result_t send_mock(cog_provider_t *base,
     p->preflight_arena = p->request_arena;
     p->request_arena = scratch.request_arena;
     p->request = scratch.request;
+    p->pending_media = p->deltas ? 0 : r->requested_outputs &
+        (uint32_t)(COG_OUTPUT_IMAGE | COG_OUTPUT_AUDIO | COG_OUTPUT_VIDEO);
     ++p->send_count;
     p->sent = true;
     p->terminal_pending = false;
@@ -307,6 +313,23 @@ static cog_provider_delta_t pending(mock *p)
                                   : COG_FINISH_REASON_ERROR;
         }
         return d;
+    }
+    if (p->pending_media) {
+        static const struct {
+            uint32_t flag;
+            const char *mime;
+            const unsigned char *data;
+            size_t bytes;
+        } fixtures[] = {
+            {COG_OUTPUT_IMAGE, "image/png", mock_image, sizeof(mock_image)},
+            {COG_OUTPUT_AUDIO, "audio/wav", mock_audio, sizeof(mock_audio)},
+            {COG_OUTPUT_VIDEO, "video/webm", mock_video, sizeof(mock_video)}
+        };
+        for (size_t i = 0; i < sizeof(fixtures)/sizeof(fixtures[0]); ++i)
+            if (p->pending_media & fixtures[i].flag)
+                return (cog_provider_delta_t){.kind=COG_PROVIDER_DELTA_MEDIA,
+                    .media_type=fixtures[i].mime, .data=(const char *)fixtures[i].data,
+                    .data_len=fixtures[i].bytes};
     }
     if (p->deltas != NULL)
         return p->step_index < p->delta_count ? p->deltas[p->step_index] : d;
@@ -409,9 +432,13 @@ static void consume(mock *p, const cog_provider_delta_t *d)
         }
         if (d->kind == COG_PROVIDER_DELTA_TEXT)
             ++p->chunk_count;
-        ++p->step_index;
+        if (d->kind == COG_PROVIDER_DELTA_MEDIA && p->pending_media) {
+            p->pending_media &= p->pending_media - 1U;
+            if (!p->pending_media && !(p->request.requested_outputs & COG_OUTPUT_TEXT))
+                p->terminal_pending = true;
+        } else ++p->step_index;
         if (p->cancel_after ||
-            (p->deltas == NULL && p->step_index >= p->script.step_count))
+            (!p->pending_media && p->deltas == NULL && p->step_index >= p->script.step_count))
             p->terminal_pending = true;
         p->ready_at = ready_after(p);
     }

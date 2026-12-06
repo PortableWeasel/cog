@@ -757,6 +757,10 @@ void cog_cli_app_stop(cog_cli_app_t *app);
 /* Event injection (scenario harness)                                  */
 /* ------------------------------------------------------------------ */
 
+/** @brief Active model and adapter intersection. Unknown capability admits
+ * legacy text only. The deterministic mock implements all six media directions. */
+uint32_t cog_cli_app_media_capabilities(const cog_cli_app_t *app);
+
 /** @brief Submit ordered content. Up to 32 parts; metadata is copied before
  * return. Asset IDs must refer to finalized assets in this session. Zero
  * requested_outputs uses the default. The queue flag follows text submission. */

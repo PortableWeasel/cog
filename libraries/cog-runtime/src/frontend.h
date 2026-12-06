@@ -12,6 +12,7 @@ typedef struct cli_frontend {
  void (*error)(cog_cli_app_t *app,const char *label,cog_result_t error);
  cog_result_t (*idle)(void *app,uint32_t wait_ms);
  cog_result_t (*metadata)(cog_cli_app_t *app);
+ cog_result_t (*media)(cog_cli_app_t *app, const cog_session_node_t *node, bool include_text);
 } cli_frontend_t;
 cog_result_t cli_app_new_frontend(cog_cli_app_t **out,const cog_cli_options_t *options,const cli_frontend_t *frontend);
 #endif
