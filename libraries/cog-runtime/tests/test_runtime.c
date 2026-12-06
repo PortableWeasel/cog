@@ -6,7 +6,9 @@
 #include <cog/runtime.h>
 #include <cog/runtime_instructions.h>
 #include <cog/openrouter.h>
+#include <curl/curl.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <fcntl.h>
 #include <string.h>
 #include <unistd.h>
@@ -269,6 +271,203 @@ static void resume_inbox_dispatch(bool started)
     }
     assert(sent && recovered && step.done);
     assert(cog_runtime_close(&r, COG_OK) == COG_OK);
+}
+
+/* Exercise the production encoder against persisted parts without starting
+ * any transfer. The replay route accepts all stored inputs and emits only images. */
+static void media_route_replay(cog_runtime_config_t c)
+{
+    assert(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK);
+    cog_net_ctx_t *net = NULL;
+    cog_net_config_t transport = {.host_runtime_initialized=true,
+        .dependency_memory=COG_NET_DEPENDENCY_MEMORY_DYNAMIC,.max_request_bytes=1048576,.max_connections=1};
+    assert(cog_net_new(&net,&transport) == COG_OK);
+    cog_openrouter_config_t adapter = {.net=net, .limits={.request_bytes=1048576,.parser_bytes=1048576,
+        .writer_bytes=1048576,.max_json_depth=64,.max_frame_bytes=262144,.retained_delta_bytes=262144,
+        .retained_delta_count=32,.max_text_bytes=65536,.max_tool_calls=16,.max_tool_id_bytes=256,
+        .max_tool_name_bytes=256,.max_tool_arguments_bytes=65536,.max_opaque_bytes=65536}};
+    const cog_model_t model = {.id="fixture", .capabilities=COG_MODEL_CAPABILITY_STREAMING |
+        COG_MODEL_INPUT_KNOWN | COG_MODEL_CAPABILITY_TEXT_INPUT | COG_MODEL_CAPABILITY_IMAGE_INPUT |
+        COG_MODEL_CAPABILITY_VIDEO_INPUT | COG_MODEL_CAPABILITY_AUDIO_INPUT |
+        COG_MODEL_OUTPUT_KNOWN | COG_MODEL_CAPABILITY_IMAGE_OUTPUT};
+    const cog_model_table_t models = {&model,1};
+    cog_endpoint_t endpoint = {.name="fixture",.base_url="https://example.invalid/api",.api_key="fixture",
+        .vtable=&cog_openrouter_provider_vtable,.models=&models,.implementation_config=&adapter,.generation=1};
+    c.mode = COG_RUNTIME_RESUME;
+    c.previous_processes_fenced = true;
+    c.provider.endpoint = &endpoint;
+    cog_runtime_t *r = NULL;
+    assert(cog_runtime_new(&r,&c) == COG_OK);
+    assert(cog_runtime_begin(r) == COG_OK);
+    cog_runtime_view_t view;
+    assert(cog_runtime_view(r,&view) == COG_OK && view.item_count == 2);
+    assert(view.items[1].part_count == 4);
+    assert(cog_runtime_ack(r,view.serial) == COG_OK);
+    assert(cog_runtime_submit(r,"tell me",7,false) == COG_ERROR_UNSUPPORTED);
+    cog_model_t incompatible = model;
+    incompatible.capabilities &= ~(uint32_t)COG_MODEL_CAPABILITY_VIDEO_INPUT;
+    const cog_model_table_t other_models = {&incompatible,1};
+    cog_endpoint_t replacement = endpoint;
+    replacement.generation = 2;
+    replacement.models = &other_models;
+    cog_runtime_provider_config_t next = c.provider;
+    next.endpoint = &replacement;
+    assert(cog_runtime_select_provider(r,&next) == COG_ERROR_UNSUPPORTED);
+    assert(!r->future_provider && r->app->configuration_generation == 1);
+    replacement.models = &models;
+    assert(cog_runtime_select_provider(r,&next) == COG_OK);
+    assert(cog_runtime_shutdown(r) == COG_OK);
+    cog_runtime_step_t step = {0};
+    for (unsigned i=0; i<1000 && !step.done; ++i) {
+        if (cog_runtime_view(r,&view) == COG_OK) assert(cog_runtime_ack(r,view.serial) == COG_OK);
+        cog_result_t rc = cog_runtime_step(r,&step);
+        assert(rc == COG_OK || rc == COG_ERROR_AGAIN);
+    }
+    assert(step.done && cog_runtime_close(&r,COG_OK) == COG_OK);
+    cog_net_free(net);
+    curl_global_cleanup();
+}
+
+static void restricted_mock_admission(void)
+{
+    const cog_model_t model = {.id="fixture", .capabilities=COG_MODEL_INPUT_KNOWN |
+        COG_MODEL_CAPABILITY_TEXT_INPUT | COG_MODEL_OUTPUT_KNOWN | COG_MODEL_CAPABILITY_IMAGE_OUTPUT};
+    const cog_model_table_t models = {&model,1};
+    const cog_endpoint_t endpoint = {.name="fixture",.models=&models,.generation=1,
+        .vtable=&cog_mock_provider_vtable};
+    cog_runtime_config_t c = config(&endpoint);
+    cog_runtime_t *r = NULL;
+    assert(cog_runtime_new(&r,&c) == COG_OK && cog_runtime_begin(r) == COG_OK);
+    cog_runtime_view_t view;
+    assert(cog_runtime_view(r,&view) == COG_OK && cog_runtime_ack(r,view.serial) == COG_OK);
+    cog_message_part_t text = {.kind=COG_PART_TEXT,.text="paint",.text_len=5};
+    assert(cog_runtime_submit_parts(r,&text,1,COG_OUTPUT_AUDIO,false) == COG_ERROR_UNSUPPORTED);
+    assert(cog_runtime_submit(r,"paint",5,false) == COG_ERROR_UNSUPPORTED);
+    const cog_provider_delta_t unsolicited = {.kind=COG_PROVIDER_DELTA_MEDIA,
+        .media_type="audio/wav",.data="RIFF",.data_len=4};
+    assert(cli_media_delta(r->app,&unsolicited) == COG_ERROR_PROTOCOL);
+    assert(!r->app->output_count && !r->app->transient_media);
+    assert(cog_runtime_submit_parts(r,&text,1,COG_OUTPUT_IMAGE,false) == COG_OK);
+    /* Queue admission uses the exact offering even when history is still mutable. */
+    assert(cog_runtime_submit_parts(r,&text,1,COG_OUTPUT_VIDEO,true) == COG_ERROR_UNSUPPORTED);
+    assert(cog_runtime_shutdown(r) == COG_OK);
+    cog_runtime_step_t step = {0};
+    for (unsigned i=0; i<1000 && !step.done; ++i) {
+        if (cog_runtime_view(r,&view) == COG_OK) assert(cog_runtime_ack(r,view.serial) == COG_OK);
+        cog_result_t rc = cog_runtime_step(r,&step);
+        assert(rc == COG_OK || rc == COG_ERROR_AGAIN);
+    }
+    assert(step.done && cog_runtime_close(&r,COG_OK) == COG_OK);
+}
+
+static void media_views_and_replay(void)
+{
+    const cog_mock_step_t steps[] = {{.kind=COG_MOCK_STEP_CHUNK, .chunk="done"},
+                                      {.kind=COG_MOCK_STEP_COMPLETE}};
+    cog_mock_script_t script = {.steps=steps, .step_count=2, .repeat=1};
+    const cog_model_t model = {.id="fixture", .capabilities=COG_MODEL_CAPABILITY_STREAMING};
+    const cog_model_table_t models = {&model, 1};
+    cog_endpoint_t endpoint = {.name="fixture", .vtable=&cog_mock_provider_vtable,
+        .models=&models, .implementation_config=&script, .generation=1};
+    cog_endpoint_t replacement = endpoint;
+    replacement.generation = 2;
+    cog_runtime_config_t c = config(&endpoint);
+    char directory[] = "runtime-media-XXXXXX";
+    assert(mkdtemp(directory));
+    c.store = (cog_store_config_t){.base_dir=directory, .backend=&cog_store_file_backend, .require_owner=true};
+    c.session.max_turn_events = 8;
+    cog_runtime_t *r = NULL;
+    assert(cog_runtime_new(&r, &c) == COG_OK);
+    assert(cog_runtime_begin(r) == COG_OK);
+    cog_media_writer_t *writer = NULL;
+    const unsigned char wav[] = {'R','I','F','F',4,0,0,0,'W','A','V','E'};
+    assert(cog_runtime_media_begin(r, "audio/wav", sizeof(wav), &writer) == COG_OK);
+    assert(cog_store_media_write(writer, wav, sizeof(wav)) == COG_OK);
+    char id[COG_STORE_MEDIA_ID_BYTES];
+    size_t bytes;
+    assert(cog_store_media_finish(writer, id, &bytes) == COG_OK && bytes == sizeof(wav));
+    cog_store_media_abort(writer);
+    char text[] = "describe";
+    cog_message_part_t parts[] = {{.kind=COG_PART_TEXT, .text=text, .text_len=8},
+        {.kind=COG_PART_AUDIO, .asset_id=id, .mime_type="audio/wav", .byte_size=sizeof(wav)}};
+    uint32_t outputs = COG_OUTPUT_IMAGE | COG_OUTPUT_AUDIO | COG_OUTPUT_VIDEO | COG_OUTPUT_TEXT;
+    cog_runtime_view_t view;
+    assert(cog_runtime_view(r, &view) == COG_OK);
+    assert(cog_runtime_ack(r, view.serial) == COG_OK);
+    size_t limit = r->config.limits.max_input_bytes;
+    r->config.limits.max_input_bytes = sizeof(parts) + sizeof(text);
+    assert(cog_runtime_submit_parts(r, parts, 2, outputs, false) == COG_ERROR_LIMIT);
+    r->config.limits.max_input_bytes = limit;
+    assert(cog_runtime_submit_parts(r, parts, 2, outputs, false) == COG_OK);
+    /* Queued default-text and explicit-media inputs are batched as a single reply. */
+    cog_message_t batch[] = {{.role=COG_MESSAGE_ROLE_USER,.parts=parts,.part_count=2,.requested_outputs=COG_OUTPUT_AUDIO},
+                             {.role=COG_MESSAGE_ROLE_USER,.content="caption",.content_len=7}};
+    cog_provider_request_t request = {.model_id="fixture",.messages=batch,.message_count=2};
+    assert(cli_media_request_for(r->app,&endpoint,&request) == COG_OK);
+    assert(request.requested_outputs == (COG_OUTPUT_AUDIO | COG_OUTPUT_TEXT));
+    memset(text, 'x', 8);
+    bool saw_live = false, saw_committed = false;
+    cog_runtime_step_t step = {0};
+    for (unsigned i=0; i<1000 && !step.done; ++i) {
+        cog_result_t rc = cog_runtime_step(r, &step);
+        assert(rc == COG_OK || rc == COG_ERROR_AGAIN);
+        if (cog_runtime_view(r, &view) == COG_OK) {
+            if (view.item_count) {
+                const cog_runtime_view_item_t *user = &view.items[0];
+                assert(user->part_count == 2 && user->requested_outputs == outputs);
+                assert(!strcmp(user->parts[0].text, "describe") && !strcmp(user->parts[1].asset_id, id));
+                const cog_message_t *message = cog_node_data(cog_session_root(r->app->session))->message;
+                assert(user->parts != message->parts && user->parts[0].text != message->parts[0].text);
+                assert(user->parts[1].asset_id != message->parts[1].asset_id);
+                assert(user->parts[1].mime_type != message->parts[1].mime_type);
+                if (view.item_count == 2) {
+                    const cog_runtime_view_item_t *reply = &view.items[1];
+                    if (reply->part_count) {
+                        assert(reply->parts[0].kind == COG_PART_IMAGE);
+                        if (!reply->node_id) saw_live = true;
+                        else {
+                            assert(reply->part_count == 4 && reply->parts[1].kind == COG_PART_AUDIO);
+                            assert(reply->parts[2].kind == COG_PART_VIDEO && !strcmp(reply->parts[3].text,"done"));
+                            saw_committed = true;
+                        }
+                    }
+                }
+                cog_runtime_step_t tick;
+                rc = cog_runtime_step(r,&tick);
+                assert(rc == COG_OK || rc == COG_ERROR_AGAIN);
+                cog_runtime_view_t held;
+                assert(cog_runtime_view(r, &held) == COG_OK && held.items == view.items);
+                assert(!strcmp(held.items[0].parts[1].asset_id,id));
+            }
+            assert(cog_runtime_ack(r, view.serial) == COG_OK);
+        }
+        if (saw_committed && !r->app->active && !r->shutdown) {
+            cog_runtime_provider_config_t next = c.provider;
+            next.endpoint = &replacement;
+            char path[256], saved[256];
+            assert(snprintf(path,sizeof(path),"%s/%s/media.%s",directory,c.session_id,id) > 0);
+            assert(snprintf(saved,sizeof(saved),"%s/saved",directory) > 0);
+            assert(rename(path,saved) == 0);
+            assert(cog_runtime_select_provider(r,&next) == COG_ERROR_NOT_FOUND);
+            assert(!r->future_provider && r->app->configuration_generation == 1);
+            assert(rename(saved,path) == 0);
+            assert(cog_runtime_select_provider(r,&next) == COG_OK);
+            assert(cog_runtime_shutdown(r) == COG_OK);
+        }
+    }
+    assert(saw_live && saw_committed && step.done);
+    assert(cog_runtime_close(&r,COG_OK) == COG_OK);
+    c.mode = COG_RUNTIME_INSPECT;
+    assert(cog_runtime_new(&r,&c) == COG_OK);
+    assert(cog_runtime_view(r,&view) == COG_OK && view.item_count == 2);
+    assert(view.items[0].requested_outputs == outputs && !strcmp(view.items[0].parts[1].asset_id,id));
+    assert(view.items[1].part_count == 4 && view.items[1].parts[2].kind == COG_PART_VIDEO);
+    unsigned char readback[sizeof(wav)];
+    size_t read;
+    assert(cog_runtime_media_read(r,id,0,readback,sizeof(readback),&read,&bytes) == COG_OK);
+    assert(read == sizeof(wav) && bytes == sizeof(wav) && !memcmp(readback,wav,sizeof(wav)));
+    assert(cog_runtime_close(&r,COG_OK) == COG_OK);
+    media_route_replay(c);
 }
 
 static void close_before_begin(void) {
@@ -797,6 +996,8 @@ int main(int argc, char **argv) {
     background_job_round(true);
     return 0;
   }
+  restricted_mock_admission();
+  media_views_and_replay();
   stream_without_terminal();
   queued_turn_batch(false, false);
   queued_turn_batch(true, false);

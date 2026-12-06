@@ -579,14 +579,31 @@ static void history_page_rollover(const char *base)
     CHECK(cog_store_owner_acquire(db,"paged",owner,&guard)==COG_OK);
     cog_session_t *live = NULL;
     cog_session_config_t cfg = {.id="paged", .max_nodes=12U, .max_payload_bytes=32768U, .max_turn_events=12U,
-                                .max_contexts=4U, .max_context_bindings=1U, .max_context_bytes=2048U};
+                                .max_contexts=4U, .max_context_bindings=1U, .max_context_bytes=2048U,
+                                .working_directory="/workspace"};
     CHECK(cog_session_new(&live,&cfg)==COG_OK);
+    CHECK(cog_session_set_parent(live,"parent")==COG_OK);
+    CHECK(cog_store_save(db,live)==COG_OK);
+    const char *session_id = cog_session_id(live);
+    const char *directory = cog_session_working_directory(live);
+    const unsigned char jpeg[] = {0xff,0xd8,0xff,0xe0,0xff,0xd9};
+    cog_media_writer_t *writer = NULL;
+    char asset_id[COG_STORE_MEDIA_ID_BYTES];
+    size_t bytes;
+    CHECK(cog_store_media_begin(db,"paged","image/jpeg",sizeof(jpeg),&writer)==COG_OK);
+    CHECK(cog_store_media_write(writer,jpeg,sizeof(jpeg))==COG_OK);
+    CHECK(cog_store_media_finish(writer,asset_id,&bytes)==COG_OK);
+    cog_store_media_abort(writer);
+    const cog_message_part_t media[] = {{.kind=COG_PART_IMAGE,.asset_id=asset_id,.mime_type="image/jpeg",.byte_size=sizeof(jpeg)},
+                                        {.kind=COG_PART_TEXT,.text="caption",.text_len=7}};
+    cog_turn_event_t media_event = {.kind=COG_TURN_USER,.ordinal=999,.parts=media,.part_count=2,.requested_outputs=COG_OUTPUT_AUDIO};
     for (uint64_t n = 1U; n <= 22U; ++n) {
         cog_message_t message = {.role=n%2U ? COG_MESSAGE_ROLE_USER : COG_MESSAGE_ROLE_ASSISTANT,
                                  .content="turn", .content_len=4U};
         cog_session_node_t *node = NULL;
         if (n % 2U) {
             cog_turn_event_t e = {.kind=COG_TURN_USER,.ordinal=n==3U ? 999U : n,.text="turn",.text_bytes=4};
+            if (n == 3U) e = media_event;
             if (n == 15U) {
                 e.kind = COG_TURN_CHILD_MESSAGE; e.source_id = 7U; e.ordinal = 1U;
             }
@@ -615,6 +632,8 @@ static void history_page_rollover(const char *base)
                 CHECK(cog_node_data(cog_session_active(live))->node_id==10U);
             }
             CHECK(cog_store_page_history(db,guard,live,ids,6U)==COG_OK);
+            CHECK(cog_session_id(live)==session_id && !strcmp(cog_session_parent_id(live),"parent"));
+            CHECK(cog_session_working_directory(live)==directory);
         }
     }
     CHECK(cog_store_owner_release(guard)==COG_OK);
@@ -627,10 +646,10 @@ static void history_page_rollover(const char *base)
     uint64_t high, ordinal, sequence;
     bool added;
     CHECK(cog_session_turn_receipt_limits(live,&high,&ordinal)==COG_OK && high==11U && ordinal==999U);
-    cog_turn_event_t replay = {.kind=COG_TURN_USER,.ordinal=999U,.text="turn",.text_bytes=4U};
+    cog_turn_event_t replay = media_event;
     CHECK(cog_session_admit_turn_event(live,1U,&replay,&sequence)==COG_ERROR_UNSUPPORTED);
     CHECK(cog_store_admit_page_event(db,live,1U,&replay,&sequence,&added)==COG_OK && !added && sequence==2U);
-    replay.text = "conflict"; replay.text_bytes = 8U;
+    replay.requested_outputs = COG_OUTPUT_IMAGE;
     CHECK(cog_store_admit_page_event(db,live,1U,&replay,&sequence,&added)==COG_ERROR_PROTOCOL);
     replay = (cog_turn_event_t){.kind=COG_TURN_USER,.ordinal=21U,.text="turn",.text_bytes=4U};
     CHECK(cog_session_admit_turn_event(live,1U,&replay,&sequence)==COG_OK && sequence==11U);
@@ -649,6 +668,9 @@ static void history_page_rollover(const char *base)
     cog_session_snapshot_t view;
     CHECK(cog_session_snapshot_view(live,&view)==COG_OK);
     CHECK(view.node_id_high_water==22U && view.turn_fork_node_id==4U);
+    CHECK(view.turn_event_count >= 2U && view.turn_events[1].event.part_count==2U);
+    CHECK(view.turn_events[1].event.requested_outputs==COG_OUTPUT_AUDIO);
+    CHECK(!strcmp(view.turn_events[1].event.parts[0].asset_id,asset_id));
     CHECK(cog_session_turn_receipt_limits(live,&high,&ordinal)==COG_OK && high==11U && ordinal==999U);
     CHECK(cog_store_admit_page_event(db,live,1U,&child,&sequence,&added)==COG_OK && !added && sequence==8U);
     replay.ordinal = 1000U;

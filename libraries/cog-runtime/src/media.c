@@ -117,18 +117,93 @@ cog_result_t cli_media_check(cog_cli_app_t *app, const cog_message_t *m)
     return COG_OK;
 }
 
-cog_result_t cli_media_request(cog_cli_app_t *app, cog_provider_request_t *request)
+static cog_result_t declared_inputs(uint32_t flags, const cog_message_t *message)
 {
+    if (!(flags & COG_MODEL_INPUT_KNOWN)) return COG_OK;
+    if (message->role == COG_MESSAGE_ROLE_USER && message->content_len &&
+        !(flags & COG_MODEL_CAPABILITY_TEXT_INPUT)) return COG_ERROR_UNSUPPORTED;
+    static const uint32_t modes[] = {COG_MODEL_CAPABILITY_TEXT_INPUT, COG_MODEL_CAPABILITY_IMAGE_INPUT,
+        COG_MODEL_CAPABILITY_AUDIO_INPUT, COG_MODEL_CAPABILITY_VIDEO_INPUT};
+    for (size_t i = 0; i < message->part_count; ++i) {
+        cog_part_kind_t kind = message->parts[i].kind;
+        if (kind == COG_PART_TEXT && message->role != COG_MESSAGE_ROLE_USER) continue;
+        if (!(flags & modes[kind])) return COG_ERROR_UNSUPPORTED;
+    }
+    return COG_OK;
+}
+
+static cog_result_t declared_outputs(uint32_t flags, uint32_t outputs)
+{
+    if (!outputs) outputs = COG_OUTPUT_TEXT;
+    return !(flags & COG_MODEL_OUTPUT_KNOWN) || (flags & outputs) == outputs ? COG_OK : COG_ERROR_UNSUPPORTED;
+}
+
+cog_result_t cli_media_admit_model(cog_cli_app_t *app, const cog_message_t *input)
+{
+    const cog_cli_configuration_t *configuration = app->future_configuration ?
+        app->future_configuration : app->configuration;
+    if (app->runtime_owner && app->runtime_owner->future_selection)
+        configuration = app->runtime_owner->future_configuration;
+    const cog_endpoint_t *endpoint = cog_cli_configuration_endpoint(configuration);
+    const cog_cli_options_t *options = cog_cli_configuration_options(configuration);
+    const cog_model_t *model;
+    if (!endpoint || !options ||
+        cog_endpoint_model_lookup(endpoint, options->model_id, &model) != COG_OK) return COG_OK;
+    cog_result_t rc = declared_inputs(model->capabilities,input);
+    return rc == COG_OK ? declared_outputs(model->capabilities,input->requested_outputs) : rc;
+}
+
+void cli_media_idle_output(const cog_endpoint_t *endpoint, cog_provider_request_t *request)
+{
+    /* Idle preflight still exercises the real encoder. Pick a declared output
+     * for image/audio-only offerings, without changing a submitted turn's default. */
+    const cog_model_t *model = NULL;
+    if (endpoint &&
+        cog_endpoint_model_lookup(endpoint, request->model_id, &model) == COG_OK &&
+        (model->capabilities & COG_MODEL_OUTPUT_KNOWN) &&
+        !(model->capabilities & COG_MODEL_CAPABILITY_TEXT_OUTPUT)) {
+        uint32_t outputs = model->capabilities & (COG_OUTPUT_IMAGE | COG_OUTPUT_AUDIO | COG_OUTPUT_VIDEO);
+        request->requested_outputs = outputs & (0U - outputs);
+    }
+}
+
+cog_result_t cli_media_request_for(cog_cli_app_t *app, const cog_endpoint_t *endpoint,
+    cog_provider_request_t *request)
+{
+    const cog_model_t *model = NULL;
+    if (endpoint) (void)cog_endpoint_model_lookup(endpoint, request->model_id, &model);
+    uint32_t flags = model ? model->capabilities : 0;
+    bool open_turn = false;
+    bool default_text = false;
     for (size_t i = 0; i < request->message_count; ++i) {
         const cog_message_t *m = &request->messages[i];
-        if (m->role == COG_MESSAGE_ROLE_USER) request->requested_outputs = m->requested_outputs;
+        if (m->role == COG_MESSAGE_ROLE_USER) {
+            open_turn = true;
+            if (m->requested_outputs) request->requested_outputs |= m->requested_outputs;
+            else default_text = true;
+        } else if (m->role == COG_MESSAGE_ROLE_ASSISTANT && !m->tool_call_count) {
+            open_turn = false;
+            default_text = false;
+            request->requested_outputs = 0;
+        }
+        cog_result_t rc = declared_inputs(flags,m);
+        if (rc != COG_OK) return rc;
         if (!m->part_count) continue;
-        cog_result_t rc = cli_media_check(app, m);
+        rc = cli_media_check(app, m);
         if (rc != COG_OK) return rc;
         request->media_read = provider_read;
         request->media_context = app;
     }
-    return COG_OK;
+    /* An inbox batch produces one reply. Keep zero on pure legacy text
+     * requests, but retain every explicitly requested mode across the batch. */
+    if (request->requested_outputs && default_text) request->requested_outputs |= COG_OUTPUT_TEXT;
+    if (!open_turn) cli_media_idle_output(endpoint, request);
+    return declared_outputs(flags,request->requested_outputs);
+}
+
+cog_result_t cli_media_request(cog_cli_app_t *app, cog_provider_request_t *request)
+{
+    return cli_media_request_for(app, cog_cli_configuration_endpoint(app->configuration), request);
 }
 
 cog_result_t cog_cli_app_submit_parts(cog_cli_app_t *app, const cog_message_part_t *parts,
@@ -161,6 +236,11 @@ cog_result_t cli_media_text_end(cog_cli_app_t *app)
 cog_result_t cli_media_delta(cog_cli_app_t *app, const cog_provider_delta_t *delta)
 {
     if (!delta->media_type || !delta->data || !delta->data_len) return COG_ERROR_PROTOCOL;
+    const char *separator = strchr(delta->media_type, '/');
+    if (!separator) return COG_ERROR_PROTOCOL;
+    uint32_t mode = cog_model_modality_capability(delta->media_type,
+        (size_t)(separator - delta->media_type), true);
+    if (!mode || !(app->active_requested_outputs & mode)) return COG_ERROR_PROTOCOL;
     /* Leave room for text on both sides of the new asset, even if more text
      * arrives only after the last media frame. Publish the descriptor last. */
     size_t before = app->text_len != app->media_text_end ? 1U : 0U;
@@ -184,4 +264,98 @@ cog_result_t cli_media_delta(cog_cli_app_t *app, const cog_provider_delta_t *del
         .kind=kind, .mime_type=mime, .asset_id=id, .byte_size=bytes};
     ++app->display_sequence;
     return COG_OK;
+}
+
+/* Each publication owns every string and descriptor it exposes. The pending
+ * bank can be filled by the execution barrier while an SDK view is retained. */
+typedef struct media_view_arena {
+    char *base;
+    size_t used, capacity;
+} media_view_arena_t;
+
+static void *view_reserve(media_view_arena_t *arena, size_t bytes, size_t alignment)
+{
+    size_t padding = (alignment - arena->used % alignment) % alignment;
+    if (padding > arena->capacity - arena->used) return NULL;
+    size_t start = arena->used + padding;
+    if (bytes > arena->capacity - start) return NULL;
+    arena->used = start + bytes;
+    return arena->base + start;
+}
+
+static const char *view_string(media_view_arena_t *arena, const char *src, size_t length)
+{
+    if (length == SIZE_MAX) return NULL;
+    char *copy = view_reserve(arena, length + 1U, 1U);
+    if (copy) {
+        if (length) memcpy(copy, src, length);
+        copy[length] = '\0';
+    }
+    return copy;
+}
+
+static cog_result_t view_parts(media_view_arena_t *arena, cog_runtime_view_item_t *item,
+    const cog_message_part_t *parts, size_t count)
+{
+    if (!count) return COG_OK;
+    if (count > SIZE_MAX / sizeof(*parts)) return COG_ERROR_LIMIT;
+    cog_message_part_t *copy = view_reserve(arena, count * sizeof(*parts), _Alignof(cog_message_part_t));
+    if (!copy) return COG_ERROR_LIMIT;
+    for (size_t i = 0; i < count; ++i) {
+        copy[i] = parts[i];
+        if (copy[i].kind == COG_PART_TEXT) {
+            copy[i].text = view_string(arena, parts[i].text, parts[i].text_len);
+            if (!copy[i].text) return COG_ERROR_LIMIT;
+        } else {
+            copy[i].asset_id = view_string(arena, parts[i].asset_id, strlen(parts[i].asset_id));
+            copy[i].mime_type = view_string(arena, parts[i].mime_type, strlen(parts[i].mime_type));
+            if (!copy[i].asset_id || !copy[i].mime_type) return COG_ERROR_LIMIT;
+        }
+    }
+    item->parts = copy;
+    item->part_count = count;
+    return COG_OK;
+}
+
+void cli_media_capture_view(cog_cli_app_t *app, const cog_cli_display_snapshot_t *source)
+{
+    cog_runtime_t *runtime = app->runtime_owner;
+    cli_media_view_t *frame = &runtime->pending_view;
+    size_t id_length = strlen(source->session_id);
+    frame->result = COG_ERROR_LIMIT;
+    if (id_length > 127U || source->item_count > CLI_NODES + 2U) return;
+    media_view_arena_t arena = {.base=frame->storage,
+        .capacity=runtime->config.limits.max_view_bytes + id_length + 1U + source->item_count};
+    frame->session_id = view_string(&arena, source->session_id, id_length);
+    if (!frame->session_id) return;
+    const cog_session_node_t *node = cog_session_active(app->session);
+    for (size_t i = source->item_count; i > 0; --i) {
+        const cog_cli_display_item_t *src = &source->items[i - 1U];
+        cog_runtime_view_item_t *item = &frame->items[i - 1U];
+        *item = (cog_runtime_view_item_t){.node_id=src->node_id, .role=src->role, .status=src->status,
+            .text_bytes=src->text_len, .text=view_string(&arena, src->text, src->text_len)};
+        if (!item->text) return;
+        if (src->node_id) {
+            if (!node || cog_node_data(node)->node_id != src->node_id) {
+                frame->result = COG_ERROR_INVALID_STATE;
+                return;
+            }
+            const cog_message_t *message = cog_node_data(node)->message;
+            item->requested_outputs = message->requested_outputs;
+            if (runtime->config.session.max_turn_events && src->role == COG_MESSAGE_ROLE_USER &&
+                message->name && strlen(message->name) < sizeof(item->source))
+                memcpy(item->source, message->name, strlen(message->name) + 1U);
+            if (view_parts(&arena, item, message->parts, message->part_count) != COG_OK) return;
+            node = cog_node_parent(node);
+        } else if (src->role == COG_MESSAGE_ROLE_ASSISTANT && app->output_count) {
+            cog_message_part_t parts[CLI_MEDIA_PARTS + 1U];
+            size_t count = app->output_count;
+            memcpy(parts, app->output_parts, count * sizeof(*parts));
+            if (app->text_len > app->media_text_end)
+                parts[count++] = (cog_message_part_t){.kind=COG_PART_TEXT,
+                    .text=app->text + app->media_text_end, .text_len=app->text_len - app->media_text_end};
+            if (view_parts(&arena, item, parts, count) != COG_OK) return;
+        }
+    }
+    frame->result = COG_OK;
 }

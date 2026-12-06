@@ -93,6 +93,8 @@ static cog_result_t prepare_request(cog_cli_app_t *app, const cog_session_node_t
  * only recover from by forking. Busy/queued turns are checked at dispatch. */
 cog_result_t cli_preflight_idle_message(cog_cli_app_t *app, const cog_message_t *input)
 {
+    cog_result_t compatible = cli_media_admit_model(app, input);
+    if (compatible != COG_OK) return compatible;
     if (!app->provider || (app->provider->vtable != &cog_openrouter_provider_vtable &&
         app->provider->vtable != &cog_chat_completions_provider_vtable) ||
         app->active || app->ready_turn_events || app->turn_prepared || app->continuation_required ||
@@ -203,6 +205,7 @@ cog_result_t cog_cli_begin_request(cog_cli_app_t *app, bool reset, cog_state_t *
     if(rc==COG_OK)rc = cog_provider_send(app->provider, &request);
     if (rc == COG_OK) {
         if (reset) reset_turn(app);
+        app->active_requested_outputs = request.requested_outputs;
         app->compaction.used = previous;
         app->request_can_fold = can_fold;
         app->diagnostic_followup = false;
@@ -483,7 +486,10 @@ static cog_result_t accept_delta(cog_cli_app_t *app, cog_state_t *next)
             app->frontend->text(app,d->data,d->data_len) != COG_OK) return COG_ERROR_IO;
         return cli_execution_barrier(app, CLI_AFTER_TEXT, CLI_MODEL, next);
     }
-    if (d->kind == COG_PROVIDER_DELTA_MEDIA) return cli_media_delta(app, d);
+    if (d->kind == COG_PROVIDER_DELTA_MEDIA) {
+        cog_result_t rc = cli_media_delta(app, d);
+        return rc == COG_OK ? cli_execution_barrier(app, CLI_AFTER_TEXT, CLI_MODEL, next) : rc;
+    }
     if (d->kind == COG_PROVIDER_DELTA_OPAQUE) return copy_opaque(app, &d->opaque);
     if (d->tool_index >= CLI_CALLS) return COG_ERROR_LIMIT;
     cli_call_t *call = &app->calls[d->tool_index];
