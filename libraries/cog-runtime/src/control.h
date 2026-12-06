@@ -101,7 +101,8 @@ typedef enum cog_cli_command_kind {
     COG_CLI_COMMAND_SUBMIT = 1, COG_CLI_COMMAND_CONTINUE,
     COG_CLI_COMMAND_POLICY, COG_CLI_COMMAND_CANCEL, COG_CLI_COMMAND_RELOAD,
     COG_CLI_COMMAND_HANDOFF, COG_CLI_COMMAND_SHUTDOWN, COG_CLI_COMMAND_RESYNC,
-    COG_CLI_COMMAND_FORK
+    COG_CLI_COMMAND_FORK,
+    COG_CLI_COMMAND_MEDIA = 13 /**< Lease-bound upload or ordered submission, JSON body. */
 } cog_cli_command_kind_t;
 typedef struct cog_cli_command {
     cog_cli_command_kind_t kind;

@@ -1197,7 +1197,8 @@ static cog_result_t executor_command(cog_cli_worker_host_t *worker,cli_executor_
     if(rc!=COG_OK) return rc;
     if((command.kind==COG_CLI_COMMAND_CANCEL)!=(message->lane==COG_CLI_LANE_CANCEL) ||
        (slot->agent!=0U && command.kind!=COG_CLI_COMMAND_CANCEL)) return COG_ERROR_PROTOCOL;
-    cog_result_t outcome=cog_cli_execution_apply_command(slot->app,&command,owner,serial);
+    cog_result_t outcome=cog_cli_execution_apply_command(slot->app,&command,owner,
+        command.kind == COG_CLI_COMMAND_MEDIA ? lease : serial);
     if(outcome==COG_ERROR_AGAIN || outcome==COG_ERROR_OVERFLOW) {
         memcpy(worker->receive_secret,in->pending.data,original_length);return COG_ERROR_AGAIN;
     }

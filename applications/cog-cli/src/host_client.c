@@ -157,7 +157,9 @@ static cog_result_t render(cog_cli_host_client_t *c, const cog_cli_projection_vi
             !quoted(c, a->status_text, strlen(a->status_text)) || !format(c, ",") ||
             !quoted(c, a->result_text, strlen(a->result_text)) || !format(c, "]")) return COG_ERROR_LIMIT;
     }
-    if (!format(c, "],\"policies\":[")) return COG_ERROR_LIMIT;
+    if (c->media_protocol && !format(c, "],\"mediaCapabilities\":%u,\"policies\":[", c->media_capabilities))
+        return COG_ERROR_LIMIT;
+    if (!c->media_protocol && !format(c, "],\"policies\":[")) return COG_ERROR_LIMIT;
     for (size_t i = 0U; i < v->policy_count; ++i) {
         const cog_cli_policy_view_t *p = &v->policies[i];
         if (!format(c, "%s[", i == 0U ? "" : ",") ||
@@ -220,7 +222,7 @@ static cog_result_t hello(cog_cli_host_client_t *c)
     cli_wire_put(&w, version, 1U);
     cli_wire_put(&w, c->fixed.watch ? 2U : 1U, 1U);
     uint64_t generation = !c->discovered && !c->fixed.job_control ?
-        COG_CLI_UI_DIAGNOSTIC_DISCOVERY : c->replay_generation;
+        (c->fixed.json_input ? COG_CLI_UI_MEDIA_DISCOVERY : COG_CLI_UI_DIAGNOSTIC_DISCOVERY) : c->replay_generation;
     cli_wire_put(&w, generation, 8U); cli_wire_put(&w, c->rendered_sequence, 8U);
     return request(c, &c->hello, COG_CLI_CONTROL_UI_HELLO, COG_CLI_LANE_COMMAND, body, sizeof(body));
 }
@@ -464,7 +466,8 @@ static cog_result_t receive_frame(cog_cli_host_client_t *c, size_t length)
     if (m.kind == COG_CLI_CONTROL_COMMAND_RESULT) return result(c, &m);
     c->frame_evidence = NULL; c->frame_evidence_bytes = 0; c->frame_evidence_complete = false;
     c->frame_compaction = (cog_turn_compaction_t){0};
-    bool lifecycle = m.payload_len >= 4 && !memcmp(m.payload, "CGU2", 4);
+    bool media = m.payload_len >= 4 && !memcmp(m.payload, "CGU3", 4);
+    bool lifecycle = media || (m.payload_len >= 4 && !memcmp(m.payload, "CGU2", 4));
     if (m.lane == COG_CLI_LANE_REPLAY && m.payload_len >= 9 && (lifecycle || !memcmp(m.payload, "CGU1", 4))) {
         cli_wire_reader_t rd = {m.payload, m.payload_len, 4, true};
         size_t primary = (size_t)cli_wire_get(&rd, 4);
@@ -481,6 +484,10 @@ static cog_result_t receive_frame(cog_cli_host_client_t *c, size_t length)
             event->first_node_id = cli_wire_get(&rd, 8);
             event->last_node_id = cli_wire_get(&rd, 8);
             event->message_count = cli_wire_get(&rd, 8);
+            if (media) {
+                c->media_capabilities = (uint32_t)cli_wire_get(&rd, 4U);
+                c->media_protocol = rd.valid;
+            }
         }
         if (!rd.valid || primary > rd.length - rd.used || complete > 1) return COG_ERROR_PROTOCOL;
         m.payload = rd.bytes + rd.used; m.payload_len = primary;
@@ -610,7 +617,13 @@ static cog_result_t json_command(cog_cli_host_client_t *c, cog_cli_command_t *cm
     yyjson_val *type = yyjson_obj_get(root, "type");
     size_t fields = yyjson_obj_size(root);
     cog_result_t rc = COG_ERROR_INVALID_ARG;
-    if (yyjson_equals_str(type, "cancel") && fields == 1U) {
+    const char *op = yyjson_get_str(type);
+    if (op && (!strncmp(op, "media-", 6U) || yyjson_equals_str(type, "submit-parts"))) {
+        if (!c->media_protocol) { rc = COG_ERROR_UNSUPPORTED; goto done; }
+        cmd->kind = COG_CLI_COMMAND_MEDIA;
+        cmd->text = c->line;
+        cmd->text_len = c->line_length;
+    } else if (yyjson_equals_str(type, "cancel") && fields == 1U) {
         cmd->kind = COG_CLI_COMMAND_CANCEL;
     } else {
         yyjson_val *text = yyjson_obj_get(root, "text");

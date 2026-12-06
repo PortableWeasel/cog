@@ -1162,8 +1162,9 @@ static cog_result_t host_ui_hello(cog_cli_host_runtime_t *r, const cog_event_ipc
         client->controller = role == 1U && !controller;
         client->job_control = job_control;
         client->strict_controller = strict_controller;
-        client->turn_diagnostics = initial && !job_control && !sequence &&
-                                  generation == COG_CLI_UI_DIAGNOSTIC_DISCOVERY;
+        client->media_protocol = initial && !job_control && !sequence && generation == COG_CLI_UI_MEDIA_DISCOVERY;
+        client->turn_diagnostics = client->media_protocol || (initial && !job_control && !sequence &&
+                                  generation == COG_CLI_UI_DIAGNOSTIC_DISCOVERY);
         client->job_lease_retired = false;
         client->acknowledged_job_detail = (cli_job_proposal_t){0};
         h->initial_nonce = message->sender_incarnation;
@@ -1315,6 +1316,7 @@ static cog_result_t host_ui_command(cog_cli_host_runtime_t *r, cli_client_record
     cog_result_t refusal = COG_OK;
     if (!client->hello.acknowledged) refusal = COG_ERROR_INVALID_STATE;
     else if (!resync && !client->controller) refusal = COG_ERROR_DENIED;
+    else if (command.kind == COG_CLI_COMMAND_MEDIA && !client->media_protocol) refusal = COG_ERROR_UNSUPPORTED;
     else if (job_command && !client->job_control) refusal = COG_ERROR_UNSUPPORTED;
     else if (!resync &&
         (client->awaiting_resync || client->rendered_generation != generation ||
@@ -2880,14 +2882,14 @@ static cog_result_t host_ui_diagnostics(cog_cli_host_runtime_t *r, cli_client_re
     size_t original;
     rc = cog_cli_control_encode(m, NULL, 0, &original);
     if (rc != COG_ERROR_OVERFLOW) return rc;
-    enum { header_size = 54 };
+    size_t header_size = client->media_protocol ? 58U : 54U;
     if (original > client->send.capacity || client->send.capacity - original < header_size ||
         m->payload_len > UINT32_MAX || m->payload_len > r->projection_scratch.capacity ||
         r->projection_scratch.capacity - m->payload_len < header_size) return COG_OK;
     size_t limit = m->payload_len + (client->send.capacity - original);
     if (limit > r->projection_scratch.capacity) limit = r->projection_scratch.capacity;
     cli_wire_writer_t w = {r->projection_scratch.data, 0, true};
-    cli_wire_bytes(&w, "CGU2", 4); cli_wire_put(&w, m->payload_len, 4); cli_wire_put(&w, 1, 1);
+    cli_wire_bytes(&w, client->media_protocol ? "CGU3" : "CGU2", 4); cli_wire_put(&w, m->payload_len, 4); cli_wire_put(&w, 1, 1);
     w.used = header_size; /* lifecycle fields are filled after traversal */
     cli_wire_bytes(&w, m->payload, m->payload_len);
     cog_cli_app_t *app = r->executors[0].app;
@@ -2920,6 +2922,8 @@ static cog_result_t host_ui_diagnostics(cog_cli_host_runtime_t *r, cli_client_re
     cli_wire_put(&phase, event.first_node_id, 8);
     cli_wire_put(&phase, event.last_node_id, 8);
     cli_wire_put(&phase, event.message_count, 8);
+    if (client->media_protocol)
+        cli_wire_put(&phase, cog_cli_app_media_capabilities(app), 4U);
     m->payload = w.bytes; m->payload_len = w.used;
     return COG_OK;
 }
@@ -3493,6 +3497,7 @@ static cog_result_t host_command_slice(cog_cli_host_runtime_t *r, cli_command_re
                 }
             } else if (command.kind == COG_CLI_COMMAND_CONTINUE || command.kind == COG_CLI_COMMAND_FORK)
                 executor_serial = root->app->headless->committed_serial;
+            if (command.kind == COG_CLI_COMMAND_MEDIA) executor_serial = record->lease;
             if (outcome == COG_OK) outcome = cog_cli_execution_apply_command(root->app, &command, record->owner, executor_serial);
             if (outcome == COG_OK && command.kind == COG_CLI_COMMAND_POLICY)
                 client->acknowledged_job_detail = (cli_job_proposal_t){0};

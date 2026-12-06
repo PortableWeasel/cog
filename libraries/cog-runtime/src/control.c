@@ -201,9 +201,9 @@ cog_result_t cog_cli_control_decode(const void *input, size_t input_len,
 static bool command_valid(const cog_cli_command_t *c, size_t *sid)
 {
     *sid = 0U;
-    if (c->kind < COG_CLI_COMMAND_SUBMIT || c->kind > COG_CLI_COMMAND_FORK ||
+    if (c->kind < COG_CLI_COMMAND_SUBMIT || (c->kind > COG_CLI_COMMAND_FORK && c->kind != COG_CLI_COMMAND_MEDIA) ||
         c->observed_generation == 0U || c->observed_sequence == 0U) return false;
-    bool text = c->kind == COG_CLI_COMMAND_SUBMIT || c->kind == COG_CLI_COMMAND_CONTINUE || c->kind == COG_CLI_COMMAND_RELOAD;
+    bool text = c->kind == COG_CLI_COMMAND_MEDIA || c->kind == COG_CLI_COMMAND_SUBMIT || c->kind == COG_CLI_COMMAND_CONTINUE || c->kind == COG_CLI_COMMAND_RELOAD;
     bool node = c->kind == COG_CLI_COMMAND_CONTINUE || c->kind == COG_CLI_COMMAND_POLICY || c->kind == COG_CLI_COMMAND_FORK;
     bool policy = c->kind == COG_CLI_COMMAND_POLICY;
     if ((!text && (c->text != NULL || c->text_len != 0U)) ||
@@ -225,6 +225,7 @@ static void command_write(cli_wire_writer_t *w, const cog_cli_command_t *c, size
     cli_wire_put(w, (uint64_t)c->kind, 1U); cli_wire_put(w, c->observed_generation, 8U);
     cli_wire_put(w, c->observed_sequence, 8U);
     switch (c->kind) {
+    case COG_CLI_COMMAND_MEDIA:
     case COG_CLI_COMMAND_SUBMIT: cli_wire_string(w, c->text, c->text_len); break;
     case COG_CLI_COMMAND_CONTINUE:
         cli_wire_put(w, c->node_id, 8U); cli_wire_string(w, c->text, c->text_len); break;
@@ -266,6 +267,7 @@ cog_result_t cog_cli_command_decode(const void *input, size_t input_len,
     c.observed_generation = cli_wire_get(&r, 8U); c.observed_sequence = cli_wire_get(&r, 8U);
     size_t sid = 0U, need = 0U;
     switch (c.kind) {
+    case COG_CLI_COMMAND_MEDIA:
     case COG_CLI_COMMAND_SUBMIT: c.text = cli_wire_read_string(&r, &c.text_len); break;
     case COG_CLI_COMMAND_CONTINUE:
         c.node_id = cli_wire_get(&r, 8U); c.text = cli_wire_read_string(&r, &c.text_len); break;

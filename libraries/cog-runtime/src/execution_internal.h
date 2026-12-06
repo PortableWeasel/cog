@@ -34,7 +34,14 @@ typedef enum cli_after_publication {
  * app_internal.h stores an opaque pointer; NULL keeps standalone M behavior.
  * All arrays/bytes reserved with the app, distinct from mutable live text/history.
  */
+typedef struct cli_media_upload {
+    char token[33], mime[32], asset[COG_STORE_MEDIA_ID_BYTES];
+    size_t bytes, received;
+    cog_media_writer_t *writer;
+} cli_media_upload_t;
 typedef struct cli_execution_state {
+    uint64_t upload_lease;
+    cli_media_upload_t uploads[8];
     cli_delegation_capabilities_t delegation_capabilities;
     bool parent_paused; /**< Child interrupt holds the drive open until fresh parent input or expiry. */
     bool socket_conversation; /**< A socket controller can continue this primary after a truncated response. */

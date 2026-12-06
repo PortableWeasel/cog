@@ -494,6 +494,19 @@ cog_result_t cog_project_descendant_load(cog_project_t *project, const char *roo
     return rc;
 }
 
+static cog_result_t artifact_store(cog_project_t *project, const char *parent, const char *child,
+    int *base, cog_store_t **store)
+{
+    cog_result_t rc = bound_store(project, parent, base, store);
+    if (rc == COG_OK && child) {
+        cog_session_t *view = NULL;
+        cog_store_load_report_t report;
+        rc = descendant(*store, parent, child, &view, &report);
+        cog_session_free(view);
+    }
+    return rc;
+}
+
 cog_result_t cog_project_tool_output_read(cog_project_t *project, const char *parent,
     const char *child, uint64_t node, size_t index, size_t offset, void *buffer,
     size_t capacity, size_t *written, size_t *total)
@@ -501,15 +514,33 @@ cog_result_t cog_project_tool_output_read(cog_project_t *project, const char *pa
     if (!project || !parent || !written || !total || (!buffer && capacity)) return COG_ERROR_NULL_PTR;
     cog_store_t *store = NULL;
     int base = -1;
-    cog_result_t rc = bound_store(project, parent, &base, &store);
-    if (rc == COG_OK && child) {
-        cog_session_t *view = NULL;
-        cog_store_load_report_t report;
-        rc = descendant(store, parent, child, &view, &report);
-        cog_session_free(view);
-    }
+    cog_result_t rc = artifact_store(project, parent, child, &base, &store);
     if (rc == COG_OK) rc = cog_store_tool_output_read(store, child ? child : parent, node,
         index, offset, buffer, capacity, written, total);
+    cog_store_free(store);
+    if (base >= 0) close(base);
+    return rc;
+}
+
+cog_result_t cog_project_media_read(cog_project_t *project, const char *parent,
+    const char *child, const char *asset, size_t offset, void *buffer,
+    size_t capacity, size_t *written, size_t *total, const char **mime_type)
+{
+    if (!project || !parent || !asset || !written || !total || !mime_type || (!buffer && capacity))
+        return COG_ERROR_NULL_PTR;
+    cog_store_t *store = NULL;
+    int base = -1;
+    cog_result_t rc = artifact_store(project, parent, child, &base, &store);
+    size_t size = 0;
+    const char *mime = NULL, *session = child ? child : parent;
+    if (rc == COG_OK) rc = cog_store_media_info(store, session, asset, &mime, &size);
+    if (rc == COG_OK && offset > size) rc = COG_ERROR_INVALID_ARG;
+    if (rc == COG_OK && capacity)
+        rc = cog_store_media_read(store, session, asset, offset, buffer, capacity, written, total);
+    if (rc == COG_OK) {
+        if (!capacity) { *total = size; *written = 0; }
+        *mime_type = mime;
+    }
     cog_store_free(store);
     if (base >= 0) close(base);
     return rc;

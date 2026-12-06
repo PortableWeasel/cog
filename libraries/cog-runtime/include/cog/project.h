@@ -245,6 +245,14 @@ cog_result_t cog_project_tool_output_read(cog_project_t *project, const char *ro
     void *buffer, size_t capacity, size_t *written, size_t *total);
 
 
+/** @brief Read a session asset from a project-bound root or verified descendant.
+ * Pass NULL for child_id to read the root. Returns static canonical MIME type,
+ * total decoded byte count and requested page. Zero capacity checks metadata.
+ * No caller-supplied filesystem path. Outputs change only on success. */
+cog_result_t cog_project_media_read(cog_project_t *project, const char *root_id,
+    const char *child_id, const char *asset_id, size_t offset, void *buffer,
+    size_t capacity, size_t *written, size_t *total, const char **mime_type);
+
 /** @brief Inspect an earlier sealed history page of a bound root or a verified descendant.
  * Pass {0} initially and the previous result cursor on each subsequent read.
  * NOT_FOUND ends the sequence. The caller owns the inspection session.

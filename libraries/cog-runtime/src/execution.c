@@ -4,6 +4,8 @@
 #include "runtime_internal.h"
 #include "codec_internal.h"
 #include <string.h>
+#include "runtime_prefix.h"
+#include <yyjson.h>
 
 static bool same_owner(cog_store_owner_t a, cog_store_owner_t b)
 { return a.epoch == b.epoch && a.instance_id == b.instance_id; }
@@ -374,6 +376,7 @@ cog_result_t cog_cli_execution_stage_activate(cog_cli_app_t *app, cog_store_owne
     h->activation_accepted = true; h->authority = CLI_AUTH_NORMAL; h->expected_owner = next;
     return COG_OK;
 }
+#include "execution_media.inc"
 cog_result_t cog_cli_execution_apply_command(cog_cli_app_t *app, const cog_cli_command_t *cmd,
     cog_store_owner_t owner, uint64_t serial)
 {
@@ -387,6 +390,7 @@ cog_result_t cog_cli_execution_apply_command(cog_cli_app_t *app, const cog_cli_c
     if (rc != COG_ERROR_OVERFLOW && rc != COG_OK) return rc;
     if (child(h) && cmd->kind != COG_CLI_COMMAND_CANCEL) return COG_ERROR_DENIED;
     if (cmd->kind == COG_CLI_COMMAND_CANCEL) return cog_cli_app_cancel(app);
+    if (cmd->kind == COG_CLI_COMMAND_MEDIA) return execution_media(app, serial, cmd);
     if (cmd->kind == COG_CLI_COMMAND_SUBMIT) return cog_cli_app_queue(app, cmd->text, cmd->text_len);
     if (cmd->kind == COG_CLI_COMMAND_CONTINUE || cmd->kind == COG_CLI_COMMAND_FORK) {
         if (serial == 0U || serial != h->mutation_serial || h->publication_pending || app->active)

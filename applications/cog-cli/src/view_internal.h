@@ -63,6 +63,8 @@ struct cog_cli_host_client {
     const unsigned char *frame_evidence;
     cog_turn_compaction_t frame_compaction, compaction[2];
     size_t frame_evidence_bytes;
+    bool media_protocol;
+    uint32_t media_capabilities;
     bool frame_evidence_complete;
     size_t evidence_offset[2], evidence_bytes[2];
     bool evidence_complete[2];

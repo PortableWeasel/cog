@@ -414,6 +414,10 @@ cog_result_t cli_app_dispose(cog_cli_app_t **owner, cog_result_t primary)
         app->guard = NULL;
         if (primary == COG_OK) primary = released;
     }
+    if (app->headless) {
+        for (size_t i = 0; i < sizeof(app->headless->uploads)/sizeof(app->headless->uploads[0]); ++i)
+            cog_store_media_abort(app->headless->uploads[i].writer);
+    }
     if (app->obs != NULL) cog_obs_free(app->obs);
     cog_store_free(app->transient_media);
     if (app->store != NULL) cog_store_free(app->store);

@@ -35,6 +35,7 @@ typedef enum cog_cli_job_opcode {
 #define COG_CLI_JOB_ESCAPE_BYTES 6U
 /* An initial HELLO has no retained cursor. A recognisable stale generation
  * negotiates supplemental turn evidence; older peers simply resynchronise. */
+#define COG_CLI_UI_MEDIA_DISCOVERY UINT64_C(0x43474d4544494131)
 #define COG_CLI_UI_DIAGNOSTIC_DISCOVERY UINT64_C(0x4347444941473031)
 #define COG_CLI_UI_HELLO_LEGACY 1U
 #define COG_CLI_UI_HELLO_JOBS 2U

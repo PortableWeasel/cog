@@ -153,7 +153,7 @@ typedef struct cli_job_proposal {
  */
 typedef struct cli_client_record {
     bool used, connected, controller, strict_controller, awaiting_resync, job_control, job_lease_retired;
-    bool turn_diagnostics;
+    bool turn_diagnostics, media_protocol;
     cog_peer_id_t peer;
     cog_ipc_peer_info_t proof;
     uint64_t logical_lease, controller_until_ms, receipts_until_ms;
