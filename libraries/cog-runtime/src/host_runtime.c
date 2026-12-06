@@ -3046,6 +3046,13 @@ cog_result_t cli_host_child_input(cog_cli_host_runtime_t *r, cli_executor_slot_t
     if (slot->terminal_copied || slot->local_done || slot->cancel_latched ||
         slot->phase != CLI_SLOT_STARTED || r->shutdown) return COG_ERROR_INVALID_STATE;
     if (r->now_ms >= slot->deadline_ms) return COG_ERROR_TIMEOUT;
+    uint64_t credit = with_text ? slot->turn_request_credit : 0U;
+    if (!repeat && credit) {
+        uint64_t ceiling = r->fixed.child_requests;
+        if (r->request_credit_used > ceiling || r->request_credit_held > ceiling - r->request_credit_used ||
+            credit > ceiling - r->request_credit_used - r->request_credit_held)
+            return COG_ERROR_LIMIT;
+    }
     if (!repeat) {
         original->data[0] = (unsigned char)action;
         if (bytes) memcpy(original->data + 1U, text, bytes);
@@ -3066,6 +3073,7 @@ cog_result_t cli_host_child_input(cog_cli_host_runtime_t *r, cli_executor_slot_t
             lane->pending_valid = true;
             slot->parent_control_id = operation_id;
             slot->parent_control_pending = true;
+            r->request_credit_used += credit;
         }
         rc = host_lane_send(r, slot->worker, lane, &lane->pending, false);
         return rc == COG_OK ? COG_ERROR_AGAIN : rc;
@@ -3073,7 +3081,10 @@ cog_result_t cli_host_child_input(cog_cli_host_runtime_t *r, cli_executor_slot_t
     if (rc != COG_ERROR_AGAIN) {
         slot->parent_control_id = operation_id;
         slot->parent_control_result = rc;
-        if (rc == COG_OK) host_child_control_accepted(r, slot, action);
+        if (rc == COG_OK) {
+            r->request_credit_used += credit;
+            host_child_control_accepted(r, slot, action);
+        }
     }
     return rc;
 }
@@ -3548,6 +3559,8 @@ static cog_result_t host_child_input_result(cog_cli_host_runtime_t *r, cli_execu
     if (outcome == COG_OK) {
         if (wait_wire) slot->cancelled_wait_wire = wait_wire;
         host_child_control_accepted(r, slot, action);
+    } else if (action == CLI_CHILD_QUEUE || action == CLI_CHILD_STEER) {
+        r->request_credit_used -= slot->turn_request_credit;
     }
     return COG_OK;
 }

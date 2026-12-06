@@ -31,6 +31,9 @@ int main(void)
     assert(cli_append_ready_inputs(app, NULL, &appended) == COG_OK && !appended);
     assert(app->inputs[0].used); /* Tool continuation cannot consume a next-turn message. */
 
+    host.fixed.child_requests = 5U;
+    slot->turn_request_credit = 2U;
+    host.request_credit_used = 3U;
     app->cancelling = true; /* The active turn is already draining. */
     assert(cli_host_child_input(&host, slot, CLI_CHILD_INTERRUPT, NULL, 0U, 11U) == COG_OK);
     assert(slot->parent_interrupted && execution.parent_paused);
@@ -38,6 +41,11 @@ int main(void)
     assert(cli_host_child_input(&host, slot, CLI_CHILD_STEER, "new", 3U, 12U) == COG_OK);
     assert(!slot->parent_interrupted && !execution.parent_paused);
     assert(app->inputs[1].steering && app->inputs[1].continuation_authorized);
+    assert(cli_host_child_input(&host, slot, CLI_CHILD_STEER, "new", 3U, 12U) == COG_OK);
+    assert(host.request_credit_used == 5U);
+    assert(cli_host_child_input(&host, slot, CLI_CHILD_QUEUE, "next", 4U, 13U) == COG_ERROR_LIMIT);
+    assert(app->input_order == 2U);
+    slot->turn_request_credit = 0U;
 
     for (size_t i = 2; i < CLI_INPUTS; ++i)
         assert(cli_host_child_input(&host, slot, CLI_CHILD_QUEUE, "next", 4U, 12U+i) == COG_OK);

@@ -223,6 +223,7 @@ typedef struct cli_executor_slot {
     cog_cli_execution_kind_t kind;
     cog_agent_id_t agent;
     uint64_t attempt, group, runtime, configuration_generation;
+    uint64_t turn_request_credit; /**< Pinned worst-case cost per admitted child turn. */
     char session[CLI_HOST_SESSION_BYTES], parent_session[CLI_HOST_SESSION_BYTES];
     uint64_t parent_node;
     uint16_t parent_ordinal;
