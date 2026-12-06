@@ -702,3 +702,8 @@ if(COG_NET_CURL_BUILD_DIR AND COG_NET_CURL_LIBRARY)
         ${CMAKE_CURRENT_SOURCE_DIR}/run_video.py $<TARGET_FILE:cog-cli> ${PROJECT_BINARY_DIR})
     set_tests_properties(cli-video-generation PROPERTIES TIMEOUT 60 LABELS "scenario")
 endif()
+if(COG_NET_CURL_BUILD_DIR AND COG_NET_CURL_LIBRARY)
+    add_test(NAME cli-chat-media COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/run_chat_media.py $<TARGET_FILE:cog-cli> ${PROJECT_BINARY_DIR})
+    set_tests_properties(cli-chat-media PROPERTIES TIMEOUT 60 LABELS "scenario")
+endif()
