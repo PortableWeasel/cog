@@ -1,6 +1,30 @@
 /** @file media.c @brief Session-scoped asset access and multimodal turn admission. */
 #include "runtime_internal.h"
 #include <string.h>
+#include <cog/chat_completions.h>
+#include <cog/openrouter.h>
+
+uint32_t cog_cli_app_media_capabilities(const cog_cli_app_t *app)
+{
+    if (!app || !app->provider) return 0;
+    const cog_provider_vtable_t *adapter = app->provider->vtable;
+    if (adapter == &cog_mock_provider_vtable || adapter == &cog_mock_delta_provider_vtable)
+        return COG_MODEL_MODALITY_FLAGS;
+    const cog_endpoint_t *endpoint = cog_cli_configuration_endpoint(app->configuration);
+    const cog_model_t *model = NULL;
+    if (!endpoint || cog_endpoint_model_lookup(endpoint, app->opts.model_id, &model) != COG_OK)
+        return 0;
+    uint32_t flags = model->capabilities & COG_MODEL_MODALITY_FLAGS;
+    if (!(flags & COG_MODEL_INPUT_KNOWN)) flags |= COG_MODEL_CAPABILITY_TEXT_INPUT;
+    if (!(flags & COG_MODEL_OUTPUT_KNOWN)) flags |= COG_MODEL_CAPABILITY_TEXT_OUTPUT;
+    if (adapter == &cog_chat_completions_provider_vtable)
+        flags &= ~(uint32_t)(COG_MODEL_CAPABILITY_VIDEO_INPUT | COG_MODEL_CAPABILITY_IMAGE_OUTPUT |
+                             COG_MODEL_CAPABILITY_AUDIO_OUTPUT | COG_MODEL_CAPABILITY_VIDEO_OUTPUT);
+    else if (adapter == &cog_openrouter_provider_vtable)
+        flags &= ~(uint32_t)COG_MODEL_CAPABILITY_VIDEO_OUTPUT;
+    else flags &= ~(uint32_t)COG_MODEL_MEDIA_CAPABILITIES;
+    return flags;
+}
 
 static cog_store_t *asset_store(cog_cli_app_t *app)
 {

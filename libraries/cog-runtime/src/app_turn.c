@@ -254,6 +254,8 @@ static cog_result_t append_turn(cog_cli_app_t *app, cog_message_status_t status,
     app->display_sequence++;
     rc = cog_cli_save(app);
     if (rc == COG_ERROR_INDETERMINATE) app->recovery = true;
+    if (rc == COG_OK && message.part_count && app->frontend && app->frontend->media)
+        rc = app->frontend->media(app, app->assistant, false);
     if (rc == COG_OK && status == COG_MESSAGE_COMPLETE && app->opts.show_usage)
         rc = app->frontend != NULL && app->frontend->usage != NULL ? app->frontend->usage(app, app->assistant) : COG_OK;
     return rc;

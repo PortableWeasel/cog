@@ -5,6 +5,7 @@
 #include "app_internal.h"
 #include "execution_internal.h"
 #include "terminal_runtime.h"
+#include "terminal_media.h"
 #include "../../../libraries/cog-runtime/src/runtime_internal.h"
 #include <stdio.h>
 #include <errno.h>
@@ -99,12 +100,26 @@ static cog_result_t line(cog_cli_app_t *app, terminal_runtime_state_t *runtime)
     else if (strcmp(app->line, "/cancel") == 0) rc = cog_cli_app_cancel(app);
     else if (app->line_length != 0U) {
         bool handled;
-        rc = cog_cli_session_command(app, app->line, &handled);
+        rc = cli_terminal_media_command(app, app->line, &handled);
+        if (handled && rc != COG_OK) {
+            if (fprintf(stderr, "cog-cli: media command: %s\n", cog_cli_result_name(rc)) < 0)
+                return COG_ERROR_IO;
+            app->line_length = 0;
+            return COG_OK;
+        }
+        if (!handled) rc = cog_cli_session_command(app, app->line, &handled);
         if (handled && (rc == COG_ERROR_INVALID_ARG || rc == COG_ERROR_INVALID_STATE ||
             rc == COG_ERROR_NOT_FOUND || rc == COG_ERROR_AGAIN || rc == COG_ERROR_DENIED)) {
             rc = fprintf(stderr, "cog-cli: command refused\n") < 0 ? COG_ERROR_IO : COG_OK;
         }
-        if (rc == COG_OK && !handled) rc = cog_cli_app_submit(app, app->line, app->line_length);
+        if (rc == COG_OK && !handled) {
+            rc = cli_terminal_media_submit(app, app->line, app->line_length);
+            if (rc != COG_OK && app->frontend_media && rc != COG_ERROR_INDETERMINATE) {
+                if (fprintf(stderr, "cog-cli: submission: %s\n", cog_cli_result_name(rc)) < 0)
+                    return COG_ERROR_IO;
+                rc = COG_OK;
+            }
+        }
     }
     app->line_length = 0U;
     return rc;
@@ -170,6 +185,14 @@ static cog_result_t history(cog_cli_app_t *app)
         const cog_cli_display_item_t *item = &snapshot.items[i];
         static const char *const roles[] = {"system", "user", "assistant", "tool"};
         static const char *const states[] = {"complete", "incomplete", "cancelled", "failed"};
+        const cog_session_node_t *node = item->node_id ? cog_cli_session_node(app, item->node_id) : NULL;
+        if (node && cog_node_data(node)->message->part_count) {
+            if (fprintf(app->out, "[node=%" PRIu64 " %s %s] ", item->node_id,
+                        roles[item->role], states[item->status]) < 0) return COG_ERROR_IO;
+            rc = cli_terminal_media_print(app, node, true);
+            if (rc != COG_OK || fputc('\n', app->out) == EOF) return COG_ERROR_IO;
+            continue;
+        }
         if (fprintf(app->out, "[node=%" PRIu64 " %s %s] ", item->node_id,
             roles[item->role], states[item->status]) < 0 ||
             (item->text_len != 0U && fwrite(item->text, 1U, item->text_len, app->out) != item->text_len) ||
@@ -305,7 +328,7 @@ cog_result_t cog_cli_session_command(cog_cli_app_t *app, const char *text, bool 
     if (recovery && strncmp(text, "/job-reconcile ", 15U) == 0) return recovery_job(app, text + 15U);
     if (strcmp(text, "/help") == 0) {
         const char *help = recovery ? "/tools /history /reconcile NODE CALL OUTCOME EVIDENCE /reconcile-index NODE ORDINAL OUTCOME EVIDENCE /quit\n" :
-            "/sessions /history /tools /fork NODE /usage /cancel /quit\n";
+            "/sessions /history /tools /fork NODE /usage /attach MIME PATH /output TYPE /send /clear-media /save-media ID PATH /cancel /quit\n";
         return fputs(help, app->out) >= 0 && fflush(app->out) == 0 ? COG_OK : COG_ERROR_IO;
     }
     bool indexed = strncmp(text, "/reconcile-index ", sizeof("/reconcile-index ") - 1U) == 0;
@@ -422,7 +445,14 @@ cog_result_t cog_cli_metadata_run(cog_cli_app_t *app)
         if (!valid) { rc = COG_ERROR_INVALID_ARG; break; }
         if (strcmp(app->line, "/quit") == 0 || strcmp(app->line, "/exit") == 0) break;
         bool handled;
-        rc = cog_cli_session_command(app, app->line, &handled);
+        rc = cli_terminal_media_command(app, app->line, &handled);
+        if (handled && rc != COG_OK) {
+            if (fprintf(stderr, "cog-cli: media command: %s\n", cog_cli_result_name(rc)) < 0)
+                return COG_ERROR_IO;
+            app->line_length = 0;
+            return COG_OK;
+        }
+        if (!handled) rc = cog_cli_session_command(app, app->line, &handled);
         if (rc == COG_ERROR_IO || rc == COG_ERROR_INDETERMINATE || app->recovery_write_failed) break;
         if (rc != COG_OK && fprintf(stderr, "cog-cli: recovery command refused: %s\n", cog_cli_result_name(rc)) < 0) { rc = COG_ERROR_IO; break; }
         rc = COG_OK;
@@ -469,6 +499,7 @@ static cog_result_t terminal_close(cog_cli_app_t *app)
 {
  cog_result_t rc=COG_OK;
  if(app->log_file!=NULL && app->log_file!=stderr && fclose(app->log_file)!=0) rc=COG_ERROR_IO;
+ free(app->frontend_media); app->frontend_media = NULL;
  app->log_file=NULL;return rc;
 }
 static cog_result_t terminal_log(cog_cli_app_t *app,const char *text,size_t bytes)
@@ -505,7 +536,7 @@ static cog_result_t terminal_ask(cog_cli_app_t *app,const cog_message_tool_call_
 }
 static void terminal_error(cog_cli_app_t *app,const char *label,cog_result_t error)
 { (void)app; (void)fprintf(stderr,"cog-cli: %s: %s\n",label,cog_cli_result_name(error)); }
-static const cli_frontend_t terminal = { terminal_open,terminal_close,terminal_log,terminal_text,terminal_usage,terminal_ask,terminal_error,terminal_idle,cog_cli_metadata_run };
+static const cli_frontend_t terminal = { terminal_open,terminal_close,terminal_log,terminal_text,terminal_usage,terminal_ask,terminal_error,terminal_idle,cog_cli_metadata_run,cli_terminal_media_print };
 
 cog_result_t cog_cli_terminal_recovery_dialog(cog_runtime_t *runtime, bool interactive,
     int signal_fd)
