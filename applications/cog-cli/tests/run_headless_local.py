@@ -121,6 +121,31 @@ def main():
             if structured:
                 result = wait_for(lambda: receipt(controller_output, len(bad_records) + 1), [host, controller])
                 assert result["result"] == 0
+                assert second["mediaCapabilities"] & 4
+                png = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753"
+                                    "de0000000c49444154789c636060f80f00010301000889c2ec0000000049454e44ae426082")
+                token = "c" * 32
+                begin = {"type":"media-begin", "upload":token, "mime":"image/png", "bytes":len(png)}
+                watch.stdin.write(json.dumps(begin).encode() + b"\n")
+                watch.stdin.flush()
+                assert wait_for(lambda: receipt(watch_output, 2), [host, watch])["result"] == -16
+                serial = len(bad_records) + 1
+                def media_command(body, expected=0):
+                    nonlocal serial
+                    serial += 1
+                    controller.stdin.write(json.dumps(body).encode() + b"\n")
+                    controller.stdin.flush()
+                    result = wait_for(lambda: receipt(controller_output, serial), [host, controller])
+                    assert result["result"] == expected, (body["type"], result)
+                media_command(begin)
+                media_command({"type":"media-chunk", "upload":token, "offset":1, "hex":"00"}, -1)
+                media_command({"type":"media-chunk", "upload":token, "offset":0, "hex":png[:5].hex()})
+                media_command({"type":"media-chunk", "upload":token, "offset":5, "hex":png[5:].hex()})
+                media_command({"type":"media-finish", "upload":token})
+                media_command({"type":"submit-parts", "parts":[{"text":"Compare this"}, {"upload":token}], "output":"image"})
+                wait_for(lambda: len(list((root / "store").rglob("media.*"))) == 2, [host, controller])
+                wait_for(lambda: any(len(v["items"]) >= 6 and v["items"][-1][1:3] == [2, 0]
+                                     for v in replacements(watch_output)), [host, watch, controller])
                 controller.stdin.close()
             else:
                 controller.stdin.write(b"/quit\n")
