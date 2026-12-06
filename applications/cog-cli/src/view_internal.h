@@ -25,6 +25,8 @@ typedef struct cli_client_request {
     cog_cli_control_lane_t lane;
     cog_cli_command_kind_t opcode;
     cog_cli_job_request_t job;
+    cli_media_range_t range;
+    uint64_t media_node;
     unsigned char *frame;
     size_t frame_capacity, frame_length;
     unsigned char *final_body;
@@ -63,7 +65,7 @@ struct cog_cli_host_client {
     const unsigned char *frame_evidence;
     cog_turn_compaction_t frame_compaction, compaction[2];
     size_t frame_evidence_bytes;
-    bool media_protocol;
+    bool media_protocol, media_read;
     uint32_t media_capabilities;
     bool frame_evidence_complete;
     size_t evidence_offset[2], evidence_bytes[2];

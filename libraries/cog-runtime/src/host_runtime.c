@@ -76,12 +76,15 @@ cog_result_t cli_host_plan(const cog_cli_host_runtime_config_t *config,
     p.lane_frame_bytes[COG_CLI_LANE_COMMAND - 1U] = p.task_bytes;
     if (!cli_wire_add(&p.lane_frame_bytes[0], 512U)) return COG_ERROR_LIMIT;
     p.ordinary_command_records = p.command_records;
+    if (!resolved->background_job_timeout_ms &&
+        !host_product(p.command_records, COG_CLI_MEDIA_REPLY_BYTES, &p.nonsecret_bytes)) return COG_ERROR_LIMIT;
     if (resolved->background_job_timeout_ms != 0U) {
         size_t bytes, reservations;
         if (!host_product(resolved->max_tool_job_output_bytes, COG_CLI_JOB_ESCAPE_BYTES, &bytes) ||
             !cli_wire_add(&bytes, COG_CLI_JOB_STATUS_OVERHEAD))
             return COG_ERROR_LIMIT;
         if (bytes < CLI_ARGUMENT_BYTES) bytes = CLI_ARGUMENT_BYTES;
+        if (bytes < COG_CLI_MEDIA_RANGE_BYTES) bytes = COG_CLI_MEDIA_RANGE_BYTES;
         p.job_reply_bytes = bytes;
         if (!cli_wire_add(&p.job_reply_bytes, 512U) || p.job_reply_bytes > p.projection_bytes ||
             !cli_wire_add(&p.command_records, 2U * p.clients) ||
@@ -862,6 +865,22 @@ static cli_control_lane_t *host_client_lane(cog_cli_host_runtime_t *r,
         CLI_HOST_LANES + (size_t)lane - 1U];
 }
 
+static cog_result_t host_result_frame(cog_cli_host_runtime_t *r, cog_cli_control_lane_t lane,
+    uint64_t answer, const void *body, size_t bytes, cli_host_bytes_t *out, uint64_t *wire)
+{
+    if (!r->next_nonce || r->next_nonce == UINT64_MAX) return COG_ERROR_LIMIT;
+    const cog_cli_control_message_t message = {.kind = COG_CLI_CONTROL_COMMAND_RESULT,
+        .lane = lane, .runtime_incarnation = r->runtime_incarnation,
+        .sender_incarnation = r->runtime_incarnation, .wire_id = r->next_nonce,
+        .reply_to = answer, .session_id = r->primary_session,
+        .payload = body, .payload_len = bytes};
+    size_t length;
+    cog_result_t rc = cog_cli_control_encode(&message, out->data, out->capacity, &length);
+    if (rc != COG_OK) return rc;
+    out->length = length; *wire = r->next_nonce++;
+    return COG_OK;
+}
+
 static cog_result_t host_ui_result_body(cog_cli_host_runtime_t *r,
     cog_cli_control_lane_t lane, uint64_t answer, uint64_t lease,
     cog_result_t outcome, uint8_t state, const cog_cli_job_reply_t *private,
@@ -880,17 +899,9 @@ static cog_result_t host_ui_result_body(cog_cli_host_runtime_t *r,
         if (rc != COG_OK) return rc;
         w.used += suffix;
     }
-    const cog_cli_control_message_t message = {.kind = COG_CLI_CONTROL_COMMAND_RESULT,
-        .lane = lane, .runtime_incarnation = r->runtime_incarnation,
-        .sender_incarnation = r->runtime_incarnation, .wire_id = r->next_nonce,
-        .reply_to = answer, .session_id = r->primary_session,
-        .payload = body, .payload_len = w.used};
-    size_t length;
-    cog_result_t rc = cog_cli_control_encode(&message, out->data, out->capacity, &length);
+    cog_result_t rc = host_result_frame(r, lane, answer, body, w.used, out, wire);
     if (private) memset(body, 0, w.used);
-    if (rc != COG_OK) return rc;
-    out->length = length; *wire = r->next_nonce++;
-    return COG_OK;
+    return rc;
 }
 
 static cog_result_t host_ui_result(cog_cli_host_runtime_t *r,
@@ -1247,6 +1258,8 @@ static cog_result_t host_ui_ack(cog_cli_host_runtime_t *r, cli_client_record_t *
     return COG_ERROR_NOT_FOUND;
 }
 
+#include "host_media_read.inc"
+
 static cog_result_t host_ui_command(cog_cli_host_runtime_t *r, cli_client_record_t *client,
     const cog_event_ipc_t *event, const cog_cli_control_message_t *m)
 {
@@ -1315,8 +1328,8 @@ static cog_result_t host_ui_command(cog_cli_host_runtime_t *r, cli_client_record
     if (rc != COG_OK) return rc;
     cog_result_t refusal = COG_OK;
     if (!client->hello.acknowledged) refusal = COG_ERROR_INVALID_STATE;
-    else if (!resync && !client->controller) refusal = COG_ERROR_DENIED;
-    else if (command.kind == COG_CLI_COMMAND_MEDIA && !client->media_protocol) refusal = COG_ERROR_UNSUPPORTED;
+    else if (!resync && command.kind != COG_CLI_COMMAND_MEDIA_READ && !client->controller) refusal = COG_ERROR_DENIED;
+    else if ((command.kind == COG_CLI_COMMAND_MEDIA || command.kind == COG_CLI_COMMAND_MEDIA_READ) && !client->media_protocol) refusal = COG_ERROR_UNSUPPORTED;
     else if (job_command && !client->job_control) refusal = COG_ERROR_UNSUPPORTED;
     else if (!resync &&
         (client->awaiting_resync || client->rendered_generation != generation ||
@@ -1335,6 +1348,13 @@ static cog_result_t host_ui_command(cog_cli_host_runtime_t *r, cli_client_record
     vacant->reply_peer = 0U;
     vacant->job_reply_pending = job_command;
     vacant->phase = CLI_COMMAND_COPIED;
+    if (refusal == COG_OK && command.kind == COG_CLI_COMMAND_MEDIA_READ) {
+        refusal = host_media_read(r, &view, &command, vacant);
+        if (refusal == COG_OK) {
+            vacant->phase = CLI_COMMAND_FINAL;
+            return host_client_command_queue(client, vacant);
+        }
+    }
     if (refusal != COG_OK) {
         rc = host_ui_result(r, m->lane, m->wire_id, 0U, refusal, &vacant->reply, &vacant->result_wire);
         if (rc != COG_OK) return rc;
@@ -1537,7 +1557,7 @@ static cog_result_t host_allocations(cog_cli_host_runtime_t *r, const cog_cli_op
     for (size_t i = 0U; i < r->bounds.command_records; ++i) {
         HOST_BUFFER(r->commands[i].original, command); HOST_BUFFER(r->commands[i].decoded_storage, command);
         HOST_BUFFER(r->commands[i].reply, r->bounds.job_reply_bytes ?
-            r->bounds.job_reply_bytes : 512U);
+            r->bounds.job_reply_bytes : COG_CLI_MEDIA_REPLY_BYTES);
     }
     for (size_t i = 0U; i < r->bounds.streams; ++i) {
         size_t lane = i % CLI_HOST_LANES;
@@ -2928,7 +2948,7 @@ static cog_result_t host_ui_diagnostics(cog_cli_host_runtime_t *r, cli_client_re
         const cog_cli_configuration_t *active = r->future_mirror && r->active_configuration == r->published_configuration
             ? r->future_mirror : r->current_mirror;
         uint32_t flags = app ? cog_cli_app_media_capabilities(app) : cli_configuration_media_capabilities(active);
-        cli_wire_put(&phase, flags, 4U);
+        cli_wire_put(&phase, flags | COG_CLI_UI_MEDIA_READ_FLAG, 4U);
     }
     m->payload = w.bytes; m->payload_len = w.used;
     return COG_OK;

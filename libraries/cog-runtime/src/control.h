@@ -102,8 +102,16 @@ typedef enum cog_cli_command_kind {
     COG_CLI_COMMAND_POLICY, COG_CLI_COMMAND_CANCEL, COG_CLI_COMMAND_RELOAD,
     COG_CLI_COMMAND_HANDOFF, COG_CLI_COMMAND_SHUTDOWN, COG_CLI_COMMAND_RESYNC,
     COG_CLI_COMMAND_FORK,
-    COG_CLI_COMMAND_MEDIA = 13 /**< Lease-bound upload or ordered submission, JSON body. */
+    COG_CLI_COMMAND_MEDIA = 13, /**< Lease-bound upload or ordered submission, JSON body. */
+    COG_CLI_COMMAND_MEDIA_READ = 14 /**< Read a range of a visible primary-session message part. */
 } cog_cli_command_kind_t;
+#define COG_CLI_UI_MEDIA_READ_FLAG UINT32_C(0x80000000)
+#define COG_CLI_MEDIA_RANGE_BYTES 8192U
+#define COG_CLI_MEDIA_REPLY_BYTES (COG_CLI_MEDIA_RANGE_BYTES + 512U)
+typedef struct cli_media_range {
+    uint16_t part, limit;
+    uint32_t offset;
+} cli_media_range_t;
 typedef struct cog_cli_command {
     cog_cli_command_kind_t kind;
     uint64_t observed_generation, observed_sequence;
@@ -114,6 +122,7 @@ typedef struct cog_cli_command {
     uint16_t call_ordinal;
     uint8_t decision; /**< POLICY deny1/allow2. */
     uint8_t reload_field; /**< RELOAD model1/base-url2/credential-ref3. */
+    cli_media_range_t range; /**< MEDIA_READ only; limit zero returns metadata. */
     cog_agent_id_t agent_id; /**< CANCEL,0 primary. */
     cog_worker_id_t target; /**< HANDOFF,both0 local. */
 } cog_cli_command_t;
