@@ -81,6 +81,32 @@ static const char *json_string(delegation_json_t *p,size_t *length)
 }
 static bool key_is(const char *key,size_t length,const char *wanted)
 { return key!=NULL && strlen(wanted)==length && memcmp(key,wanted,length)==0; }
+/* Retain the bounded config object for the settings resolver. Its parser
+ * validates the fields and definition keys at reservation, before launch. */
+static bool selection_object(delegation_json_t *p, const char **json, size_t *bytes)
+{
+    json_space(p);
+    size_t start=p->at;
+    if (!json_token(p,'{')) return false;
+    size_t depth=1;
+    bool quoted=false, escaped=false;
+    while (p->at<p->length && p->at-start<2048U) {
+        unsigned char ch=p->input[p->at++];
+        if (quoted) {
+            if (escaped) escaped=false;
+            else if (ch=='\\') escaped=true;
+            else if (ch=='"') quoted=false;
+        } else if (ch=='"') quoted=true;
+        else if (ch=='{') ++depth;
+        else if (ch=='}' && --depth==0) {
+            *json=(const char *)p->input+start;
+            *bytes=p->at-start;
+            return !memchr(*json,0,*bytes);
+        }
+    }
+    return false;
+}
+
 static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *request,size_t length)
 {
     delegation_json_t p={(const unsigned char *)request,length,0U,(char *)h->arguments.data,h->arguments.capacity,0U,true};
@@ -107,6 +133,8 @@ static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *reque
                     if(h->request.count==CLI_HOST_MAX_CHILDREN || !json_token(&p,'{')) return COG_ERROR_INVALID_ARG;
                     size_t i=h->request.count;
                     bool have_task=false,have_role=false,have_skills=false;
+                    const char *config=NULL;
+                    size_t config_bytes=0;
                     h->skill_offsets[i]=h->skill_used;
                     for(;;) {
                         key=json_string(&p,&n);
@@ -117,7 +145,9 @@ static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *reque
                             have_task=true;
                         } else if(key_is(key,n,"profile") && !h->profiles[i]) {
                             h->profiles[i]=json_string(&p,&n);
-                            if(!h->profiles[i] || !n || n>64U)return COG_ERROR_INVALID_ARG;
+                            if(!h->profiles[i] || !n || n>64U || strchr(h->profiles[i],'\n'))return COG_ERROR_INVALID_ARG;
+                        } else if(key_is(key,n,"config") && !config) {
+                            if (!selection_object(&p,&config,&config_bytes)) return COG_ERROR_INVALID_ARG;
                         } else if(key_is(key,n,"agent") && !have_role) {
                             h->roles[i]=json_string(&p,&n);
                             if(h->roles[i]==NULL || n==0U)return COG_ERROR_INVALID_ARG;
@@ -144,6 +174,16 @@ static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *reque
                         if(!json_token(&p,','))return COG_ERROR_INVALID_ARG;
                     }
                     if(!have_task)return COG_ERROR_INVALID_ARG;
+                    if (config) {
+                        const char *name=h->profiles[i] ? h->profiles[i] : "";
+                        size_t prefix=strlen(name);
+                        if (prefix+config_bytes+2U > sizeof(h->selections[i])) return COG_ERROR_LIMIT;
+                        memcpy(h->selections[i],name,prefix);
+                        h->selections[i][prefix]='\n';
+                        memcpy(h->selections[i]+prefix+1U,config,config_bytes);
+                        h->selections[i][prefix+1U+config_bytes]=0;
+                        h->profiles[i]=h->selections[i];
+                    }
                     h->request.count++;
                     json_space(&p);if(p.at<p.length && p.input[p.at]==']') { ++p.at;break; }
                     if(!json_token(&p,',')) return COG_ERROR_INVALID_ARG;
@@ -564,7 +604,10 @@ const cog_tool_t cli_runtime_reply_tool={"reply_to_child",
     NULL,&reply_operations,COG_TOOL_SIDE_EFFECTING};
 const cog_tool_table_t cli_runtime_reply_tools={&cli_runtime_reply_tool,1U};
 static const cog_tool_async_vtable_t receive_operations={receive_new,tool_start,tool_poll,tool_cancel,tool_result,tool_destroy};
-#define DELEGATE_PROFILE "\"profile\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"description\":\"Saved child connection profile. Omit to inherit.\"},"
+#define DELEGATE_PROFILE "\"profile\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"description\":\"Saved child connection profile. Omit to inherit.\"}," \
+    "\"config\":{\"type\":\"object\",\"description\":\"Override the parent or named profile for this child. Use definition keys.\"," \
+    "\"properties\":{\"provider\":{\"type\":\"string\"},\"model\":{\"type\":\"string\"},\"prompt\":{\"type\":\"string\"}," \
+    "\"agents\":{\"type\":\"array\",\"maxItems\":16,\"items\":{\"type\":\"string\"}}},\"additionalProperties\":false},"
 #define DELEGATE_BACKGROUND "\"background\":{\"type\":\"boolean\"},"
 #define DELEGATE_DESCRIPTION "Run child tasks."
 #define DELEGATE_MODEL_HINT " Use profile to select a saved role profile. Omit agent unless " \

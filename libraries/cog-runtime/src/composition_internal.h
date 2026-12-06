@@ -33,7 +33,7 @@ typedef struct cli_group_request {
     bool background;
 } cli_group_request_t;
 typedef struct cli_group_member {
-    char profile_name[65], ca_bundle[4096];
+    char profile_name[2048], ca_bundle[4096];
     cog_cli_configuration_t *selection; /**< Owned from grant through group retirement. */
     bool present, terminal, effects_uncertain;
     cog_agent_id_t agent;
@@ -180,6 +180,7 @@ struct cli_delegation_handle {
     const char *tasks[CLI_HOST_MAX_CHILDREN];
     size_t task_lengths[CLI_HOST_MAX_CHILDREN];
     const char *profiles[CLI_HOST_MAX_CHILDREN];
+    char selections[CLI_HOST_MAX_CHILDREN][2048];
     const char *roles[CLI_HOST_MAX_CHILDREN];
     const char **skills;
     size_t skill_capacity, skill_used, skill_offsets[CLI_HOST_MAX_CHILDREN], skill_counts[CLI_HOST_MAX_CHILDREN];

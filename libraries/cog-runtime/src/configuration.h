@@ -11,6 +11,8 @@
 #include "legacy_api.h"
 #include "instruction_transfer.h"
 typedef struct cog_cli_configuration cog_cli_configuration_t;
+cog_result_t cli_configuration_set_selection(cog_cli_configuration_t *c, const char *json);
+const char *cli_configuration_selection(const cog_cli_configuration_t *c);
 cog_result_t cli_connect_provider(const cog_cli_configuration_t *configuration, const cog_endpoint_t *endpoint, cog_provider_t **out);
 /** Immutable cached log labels only. Optional strings are safe ASCII, at most
  *127 bytes, screened against this generation's credential bytes/reference.

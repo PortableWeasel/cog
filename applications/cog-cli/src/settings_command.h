@@ -9,10 +9,15 @@ typedef struct cog_cli_saved_selection {
     char directory[COG_SETTINGS_VALUE_CAPACITY];
     char agent_file[COG_SETTINGS_VALUE_CAPACITY];
     bool explicit_profile_model;
+    uint64_t session_revision;
+    bool replace_session;
+    cog_settings_selection_keys_t keys;
     cog_settings_profile_t profile;
 } cog_cli_saved_selection_t;
 /** Resolve a committed named profile or agent without looking up secrets. */
 cog_result_t cog_cli_load_selection(const char *profile, const char *agent,
+    cog_cli_options_t *options, cog_cli_saved_selection_t *selection);
+cog_result_t cog_cli_load_overrides(const char *name, const char *agent, const cog_settings_overrides_t *overrides,
     cog_cli_options_t *options, cog_cli_saved_selection_t *selection);
 /** Load v1 defaults, optionally resolving its default profile. Legacy stores
  * and an absent committed file leave previously supplied options unchanged. */

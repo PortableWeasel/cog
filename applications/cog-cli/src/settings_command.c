@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "settings_command.h"
+#include "session_config.h"
 #include "../../../libraries/cog-runtime/src/runtime_internal.h"
 #include <cog/settings.h>
 #include <errno.h>
@@ -312,7 +313,7 @@ static cog_result_t grant_workspace_tool(void *opaque, const char *path, const c
     return COG_OK;
 }
 
-cog_result_t cog_cli_load_selection(const char *name, const char *agent,
+cog_result_t cog_cli_load_overrides(const char *name, const char *agent, const cog_settings_overrides_t *overrides,
     cog_cli_options_t *options, cog_cli_saved_selection_t *selection)
 {
     if (options->explicit_options & (COG_CLI_OPT_BASE_URL | COG_CLI_OPT_ENDPOINT | COG_CLI_OPT_CREDENTIAL))
@@ -323,7 +324,7 @@ cog_result_t cog_cli_load_selection(const char *name, const char *agent,
     cog_settings_profile_t *profile = &selection->profile;
     if (agent) {
         cog_settings_agent_t resolved;
-        rc = cog_settings_resolve_agent(selection->directory, agent, name, model, &resolved);
+        rc = cog_settings_resolve_agent_selection(selection->directory, agent, name, model, &resolved, &selection->keys);
         if (rc != COG_OK) return rc;
         *profile = resolved.profile;
         if (!profile->schema_version) {
@@ -341,7 +342,8 @@ cog_result_t cog_cli_load_selection(const char *name, const char *agent,
             }
         }
     } else {
-        rc = cog_settings_resolve_profile(selection->directory, name, model, profile);
+        cog_settings_overrides_t from_cli = {.model = model};
+        rc = cog_settings_resolve_selection(selection->directory, name, overrides ? overrides : &from_cli, profile, &selection->keys);
         if (rc != COG_OK) return rc;
     }
     selection->explicit_profile_model = name && !model && profile->schema_version;
@@ -378,6 +380,12 @@ cog_result_t cog_cli_load_selection(const char *name, const char *agent,
     return apply_saved_options(options, profile);
 }
 
+cog_result_t cog_cli_load_selection(const char *name, const char *agent,
+    cog_cli_options_t *options, cog_cli_saved_selection_t *selection)
+{
+    return cog_cli_load_overrides(name, agent, NULL, options, selection);
+}
+
 cog_result_t cog_cli_load_defaults(cog_cli_options_t *options, cog_cli_saved_selection_t *selection,
     bool select_profile)
 {
@@ -397,7 +405,27 @@ cog_result_t cog_cli_load_child_profile(const char *name, uint64_t generation,
 {
     cog_cli_options_t options = {0};
     cog_cli_saved_selection_t saved = {0};
-    cog_result_t rc = cog_cli_load_selection(name, NULL, &options, &saved);
+    cli_session_selection_t selected = {0};
+    const char *patch = strchr(name,'\n');
+    cog_result_t rc;
+    if (!patch) rc = cog_cli_load_selection(name, NULL, &options, &saved);
+    else {
+        size_t n = (size_t)(patch-name);
+        if (n >= sizeof(selected.preset)) return COG_ERROR_INVALID_ARG;
+        if (n) {
+            char preset[65];
+            memcpy(preset,name,n);
+            preset[n]=0;
+            rc=cog_cli_load_selection(preset,NULL,&options,&saved);
+            if (rc==COG_OK) rc=cli_selection_from_profile(&selected,&saved);
+            options=(cog_cli_options_t){0};
+        } else {
+            const char *base=cli_configuration_selection(parent);
+            rc=base ? cli_selection_parse(base,strlen(base),&selected,true) : COG_ERROR_UNSUPPORTED;
+        }
+        if (rc==COG_OK) rc=cli_selection_parse(patch+1,strlen(patch+1),&selected,false);
+        if (rc==COG_OK) rc=cli_selection_load(&selected,&options,&saved);
+    }
     if (rc != COG_OK) {
         fputs(rc == COG_ERROR_NOT_FOUND ? "cog-cli: unknown child profile or required reference\n" :
             "cog-cli: could not resolve child profile\n", stderr);
@@ -410,6 +438,13 @@ cog_result_t cog_cli_load_child_profile(const char *name, uint64_t generation,
     options.store_mode = COG_CLI_STORE_DISABLED;
     options.explicit_options |= COG_CLI_OPT_BACKEND | COG_CLI_OPT_STORE_MODE;
     rc = cog_cli_configuration_new(out, &options, generation);
+    if (rc == COG_OK && saved.profile.schema_version) {
+        char json[SESSION_SELECTION_BYTES];
+        selected.revision=1;
+        rc=cli_selection_from_profile(&selected,&saved);
+        if (rc==COG_OK) rc=cli_selection_json(&selected,json,sizeof(json));
+        if (rc==COG_OK) rc=cli_configuration_set_selection(*out,json);
+    }
     if (rc == COG_OK && (inherited || saved.profile.system_prompt_file[0] || saved.profile.agent_count))
         rc = cli_runtime_child_snapshot(instructions, inherited, saved.directory,
             &saved.profile, cog_cli_configuration_options(*out), parent, ceiling);

@@ -101,6 +101,21 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 child_sessions["unrelated"] = json.loads(req["messages"][-1]["content"].split("\n", 1)[1])["members"][0]["session"]
                 delta["content"] = "The child greeted us"
             last = req["messages"][-1]
+            if last.get("content") == "Check the session selection":
+                assert req["model"] == "local/base.v1" and req["max_tokens"] == 35, req
+                assert "config" in delegate_fields(req)
+                delta = {"tool_calls": [{"index": 0, "id": "overlay_child", "type": "function",
+                        "function": {"name": "delegate", "arguments": json.dumps({"tasks": [{
+                        "task": "Inspect child selection", "config": {"provider": "lab", "model": "base",
+                        "prompt": "", "agents": []}}]})}}]}
+                finish = "tool_calls"
+            if last.get("content") == "Inspect child selection":
+                assert req["model"] == "local/base.v2", req
+                assert not ({"read_file", "run_command"} & {t["function"]["name"] for t in req.get("tools", [])})
+                delta["content"] = "Child used its own selection"
+            if last.get("tool_call_id") == "overlay_child":
+                assert "Child used its own selection" in last["content"], last
+                delta["content"] = "Both selections verified"
             if last.get("content") == "Delegate a scope refusal":
                 delta = {"tool_calls": [{"index": 0, "id": "delegate_scope", "type": "function",
                          "function": {"name": "delegate", "arguments": json.dumps({"tasks": [
@@ -503,7 +518,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         before = len(requests)
         views = root / "controller.out"
 
-        def headless_turn(arguments, prompt, expected, defaults=False):
+        def headless_turn(arguments, prompt, expected, defaults=False, configure=None):
             socket = root / ".cog.sock" if defaults else ui
             address = [] if defaults else [ui]
             with subprocess.Popen([cli, *arguments], cwd=root, env=env, stderr=subprocess.PIPE) as host:
@@ -520,6 +535,8 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                             stdin=subprocess.PIPE, stdout=output, text=True) as controller:
                         try:
                             wait_for_host(lambda: replacements(views), [host, controller])
+                            if configure:
+                                configure()
                             if prompt == "A fitting second attempt":
                                 controller.stdin.write("x" * 7000 + "\n")
                                 controller.stdin.flush()
@@ -822,6 +839,32 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         (versioned / "settings.json").write_text(json.dumps(schema))
         assert run("config", "models", "discover", "lab") == "router/model.v1\n"
         assert run("config", "models", "discover", "gateway") == "router/model.v1\n"
+        project = root / "selection.cog"
+        run("project", "init", "--project", str(project))
+        run("project", "add", "--project", str(project), "--folder", "repo", "--name", "Repo", "--path", str(root))
+        config_cmd = ["session-config", "--project", str(project), "--session", "session-selection"]
+
+        def edit_session():
+            current = json.loads(run(*config_cmd))
+            assert current["preset"] == "main" and current["agents"] == ["second", "first"]
+            reg = next((project / "sockets/registrations").iterdir())
+            incarnation = json.loads(reg.read_text())["incarnation"]
+            new = dict(preset="remote", provider="gateway", model="base", prompt="", agents=["first"])
+            write = [*config_cmd, "--set", json.dumps(new), "--if-revision", str(current["revision"])]
+            run(*write, "--incarnation", str(incarnation ^ 1), ok=False)
+            run(*config_cmd, "--set", json.dumps(dict(new, agents=["first", "first"])),
+                "--if-revision", str(current["revision"]), ok=False)
+            assert json.loads(run(*write, "--incarnation", str(incarnation))) == dict(new, revision=2)
+            run(*write, ok=False)
+
+        headless_turn(["--headless", "--project", str(project), "--folder", "repo",
+                       "--socket", ui, "--session", "session-selection", "--profile", "main"],
+                      "Check the session selection", "Both selections verified", configure=edit_session)
+        assert json.loads(run(*config_cmd))["preset"] == "remote"
+        headless_turn(["--headless", "--project", str(project), "--socket", ui, "--resume", "session-selection"],
+                      "Continue with saved selection", "complete")
+        assert requests[-1][0]["model"] == "local/base.v1"
+
         # Both child placements must carry the explicitly selected provider/model
         # even when neither profile has files to pin in an instruction capsule.
         before = len(requests)

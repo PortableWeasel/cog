@@ -1,5 +1,10 @@
+#define _POSIX_C_SOURCE 200809L
 /** @file terminal_runtime.c @brief Compose a saved standalone session. */
 #include "terminal_runtime.h"
+#include "session_config.h"
+#include "../../../libraries/cog-runtime/src/composition_internal.h"
+#include <stdlib.h>
+#include <unistd.h>
 #include "../../../libraries/cog-runtime/src/runtime_internal.h"
 #include <cog/chat_completions.h>
 #include <cog/openrouter.h>
@@ -81,11 +86,128 @@ static cog_result_t saved_session(cog_runtime_config_t *config, char *path, size
     return rc;
 }
 
-static cog_result_t drive_socket_runtime(cog_runtime_t *runtime, int signal_fd)
+/* Runtime provider endpoints are borrowed through runtime close, including
+ * generations pinned by children. Keep each accepted endpoint with its net. */
+struct session_endpoint {
+    struct session_endpoint *next;
+    cog_net_ctx_t *net;
+    cog_cli_configuration_t *configuration;
+    cog_endpoint_t endpoint;
+    char provider[COG_SETTINGS_NAME_CAPACITY];
+};
+struct session_editor {
+    cog_runtime_t *runtime;
+    const cog_cli_options_t *startup;
+    const cog_provider_limits_t *provider_limits;
+    const cog_net_config_t *network;
+    const cog_instruction_source_limits_t *reader_limits;
+    cog_prompt_tool_policy_t policy;
+    struct session_endpoint *endpoints;
+    cli_session_selection_t selection;
+    int dir, listener, peer;
+};
+static void release_endpoint(struct session_endpoint *e)
+{
+    cog_cli_configuration_free(e->configuration);
+    cog_net_free(e->net);
+    free(e);
+}
+
+static cog_result_t apply_selection(void *context, const cli_session_selection_t *next)
+{
+    struct session_editor *editor = context;
+    cog_runtime_t *r = editor->runtime;
+    cog_cli_saved_selection_t saved = {0};
+    cog_cli_options_t options = {0};
+    cog_result_t rc = cli_selection_load(next,&options,&saved);
+    if (rc != COG_OK) return rc;
+    options.backend = COG_CLI_BACKEND_REAL;
+    options.store_mode = COG_CLI_STORE_DURABLE;
+    options.store_dir = editor->startup->store_dir;
+    options.workspace_root = editor->startup->workspace_root;
+    options.tool_policy = editor->startup->tool_policy;
+    options.explicit_options |= COG_CLI_OPT_BACKEND | COG_CLI_OPT_STORE_MODE |
+        COG_CLI_OPT_STORE_DIR | COG_CLI_OPT_WORKSPACE | COG_CLI_OPT_POLICY;
+    struct session_endpoint *e = calloc(1,sizeof(*e));
+    if (!e) return COG_ERROR_NOMEM;
+    cog_net_config_t network = *editor->network;
+    network.ca_bundle = saved.profile.ca_bundle[0] ? saved.profile.ca_bundle : NULL;
+    rc = cog_net_new(&e->net,&network);
+    options.net = e->net;
+    if (rc == COG_OK) rc = cog_cli_configuration_new(&e->configuration,&options,r->app->configuration_generation+1U);
+    if (rc == COG_OK) rc = cog_cli_configuration_bind(e->configuration,&cog_openrouter_provider_vtable,NULL,NULL,editor->provider_limits);
+    cog_instruction_snapshot_t *snapshot = NULL;
+    char json[SESSION_SELECTION_BYTES];
+    if (rc == COG_OK) rc = cli_selection_json(next,json,sizeof(json));
+    if (rc == COG_OK) {
+        strcpy(e->provider,saved.profile.provider_name);
+        e->endpoint = *cog_cli_configuration_endpoint(e->configuration);
+        e->endpoint.name = e->provider;
+        cog_runtime_provider_config_t provider = r->config.provider;
+        provider.endpoint = &e->endpoint;
+        provider.model_id = options.model_id;
+        provider.prompt_template = e->endpoint.vtable == &cog_chat_completions_provider_vtable ?
+            &cog_chat_completions_prompt_template : &cog_openrouter_prompt_template;
+        const cog_runtime_settings_sources_t sources = {.directory = saved.directory,
+            .system_prompt_file = saved.profile.system_prompt_file[0] ? saved.profile.system_prompt_file : NULL,
+            .catalog_generation = r->snapshot_high_water+1U,
+            .reader_limits = *editor->reader_limits, .workspace_reader = r->config.sources,
+            .profile_agents = saved.profile.agents,.profile_agent_count = saved.profile.agent_count};
+        cog_prompt_tool_binding_t bindings[16];
+        size_t count = r->config.tools.binding_count;
+        if (count > sizeof(bindings)/sizeof(bindings[0])) { release_endpoint(e); return COG_ERROR_LIMIT; }
+        for (size_t i=0; i<count; ++i) {
+            bindings[i] = r->bindings[i];
+            bool allowed = !options.model_tools_disabled;
+            for (size_t j=0; j<cog_workspace_tools.count; ++j)
+                if (bindings[i].descriptor == &cog_workspace_tools.tools[j])
+                    allowed = allowed && (options.workspace_tool_grants & (1U<<j));
+            if (bindings[i].descriptor == &cog_workspace_start_background_tool ||
+                bindings[i].descriptor == &cog_runtime_background_status_tool)
+                allowed = allowed && (options.workspace_tool_grants & COG_CLI_CHILD_COMMAND);
+            bindings[i].policy = allowed ? editor->policy : COG_PROMPT_TOOL_DENY;
+        }
+        const cog_cli_options_t *effective = cog_cli_configuration_options(e->configuration);
+        cog_runtime_limits_t selected_limits = r->config.limits;
+        selected_limits.max_context_bytes = effective->max_context_bytes < editor->startup->max_context_bytes ?
+            effective->max_context_bytes : editor->startup->max_context_bytes;
+        selected_limits.max_output_tokens = effective->max_output_tokens;
+        selected_limits.max_tool_rounds = effective->max_tool_rounds;
+        selected_limits.max_tool_output_bytes = effective->max_tool_output_bytes < editor->startup->max_tool_output_bytes ?
+            effective->max_tool_output_bytes : editor->startup->max_tool_output_bytes;
+        selected_limits.max_tool_ms = effective->max_tool_ms;
+        selected_limits.max_turn_ms = effective->max_turn_ms;
+        selected_limits.max_retries = effective->max_retries;
+        selected_limits.max_retry_elapsed_ms = effective->max_retry_elapsed_ms;
+        const cog_instruction_selection_t selection = {.snapshot_id = r->snapshot_high_water+1U,
+            .workspace_root_id = r->config.workspace_root_id,.scope = r->config.tool_scope_base ? r->config.tool_scope_base : "",
+            .provider_connection=e->endpoint.name,.model_id=options.model_id,
+            .template_id=provider.prompt_template->id,.template_revision=provider.prompt_template->revision,
+            .max_context_bytes=selected_limits.max_context_bytes,.max_output_tokens=selected_limits.max_output_tokens,
+            .max_tool_rounds=selected_limits.max_tool_rounds,.bindings=bindings,.binding_count=count};
+        rc = cog_runtime_settings_snapshot_new(&snapshot,&sources,&r->config.instruction_limits,&selection);
+        if (rc == COG_OK) rc = cli_selection_stage(editor->dir,next,snapshot);
+        if (rc == COG_OK) rc = cli_runtime_operator_selection(r,&provider,snapshot,&selected_limits);
+    }
+    cog_instruction_snapshot_free(snapshot);
+    if (rc == COG_OK) {
+        rc = cli_configuration_set_selection(r->host->future_mirror ? r->host->future_mirror :
+            r->host->current_mirror,json);
+    }
+    if (rc == COG_OK || r->future.endpoint == &e->endpoint || r->config.provider.endpoint == &e->endpoint) {
+        e->next = editor->endpoints;
+        editor->endpoints = e;
+    } else release_endpoint(e);
+    return rc;
+}
+
+static cog_result_t drive_socket_runtime(cog_runtime_t *runtime, int signal_fd, struct session_editor *editor)
 {
     cog_result_t primary = cog_runtime_begin(runtime);
     if (primary != COG_OK) (void)cog_runtime_shutdown(runtime);
     while (runtime->begun) {
+        if (editor->listener >= 0) cli_selection_serve(editor->dir,editor->listener,&editor->peer,
+            runtime->host->runtime_incarnation,&editor->selection,apply_selection,editor);
         cog_runtime_step_t step = {0};
         cog_result_t rc = cog_runtime_step(runtime, &step);
         if (rc != COG_OK && rc != COG_ERROR_AGAIN) {
@@ -93,9 +215,9 @@ static cog_result_t drive_socket_runtime(cog_runtime_t *runtime, int signal_fd)
             (void)cog_runtime_shutdown(runtime);
         }
         if (step.done) break;
-        struct pollfd ready = {signal_fd, POLLIN, 0};
+        struct pollfd ready[] = {{signal_fd, POLLIN, 0},{editor->peer < 0 ? editor->listener : editor->peer, POLLIN, 0}};
         int timeout = step.max_wait_ms > INT_MAX ? INT_MAX : (int)step.max_wait_ms;
-        if (poll(&ready, 1U, timeout) < 0 && errno != EINTR) {
+        if (poll(ready, 2U, timeout) < 0 && errno != EINTR) {
             if (primary == COG_OK) primary = COG_ERROR_IO;
             (void)cog_runtime_shutdown(runtime);
         }
@@ -110,7 +232,8 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
 {
     const cog_cli_options_t *options = cog_cli_configuration_options(startup);
     const size_t context = options->max_context_bytes;
-    const bool pinned = saved->agent_file[0] || saved->profile.system_prompt_file[0] ||
+    const bool editable = host && host->project && saved->profile.schema_version;
+    const bool pinned = (editable && (options->session_action == COG_CLI_SESSION_NEW || saved->session_revision)) || saved->agent_file[0] || saved->profile.system_prompt_file[0] ||
         saved->profile.agent_count != 0U;
     const char *legacy_agent = saved->agent_file[0] ? agent : NULL;
     const bool durable = options->store_mode == COG_CLI_STORE_DURABLE;
@@ -118,6 +241,7 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     if (context > (SIZE_MAX - INSTRUCTION_BYTES) / 32U) return COG_ERROR_LIMIT;
     if (adopt_legacy && !options->previous_processes_fenced) return COG_ERROR_DENIED;
 
+    struct session_editor editor = {.dir=-1,.listener=-1,.peer=-1};
     cog_cli_configuration_t *configuration = NULL;
     cog_instruction_snapshot_t *snapshot = NULL;
     cog_runtime_t *runtime = NULL;
@@ -235,7 +359,7 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
             config.session.max_payload_bytes = context * 16U;
         }
     }
-    if (pinned && durable && options->workspace_root && !options->model_tools_disabled) {
+    if (pinned && durable && options->workspace_root && (editable || !options->model_tools_disabled)) {
         config.tools.bindings = bindings;
         bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_runtime_activate_skill_tool, policy};
         bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_runtime_read_skill_resource_tool, policy};
@@ -276,6 +400,10 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
         }
         config.instructions = snapshot;
     }
+    /* Snapshots carry selected agent grants. The immutable host registry
+     * describes the local operator ceiling used when restoring prior contexts. */
+    if (editable && pinned)
+        for (size_t i=0; i<config.tools.binding_count; ++i) bindings[i].policy = policy;
     const cog_net_config_t child_net = {.host_runtime_initialized = true,
         .dependency_memory = COG_NET_DEPENDENCY_MEMORY_DYNAMIC,
         .max_request_bytes = cli_transport_request_bytes(context), .max_connections = 4U,
@@ -319,11 +447,36 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     if (rc == COG_OK && host) {
         runtime->app->opts.prompt = options->prompt;
         runtime->app->opts.queue_text = options->queue_text;
-        rc = drive_socket_runtime(runtime, signal_fd);
+        if (editable && pinned) {
+            editor.runtime=runtime;
+            editor.startup=options;
+            editor.provider_limits=&provider_limits;
+            editor.network=host->net_config;
+            editor.reader_limits=&reader_limits;
+            editor.policy=policy;
+            editor.selection.revision = saved->session_revision ? saved->session_revision : 1U;
+            rc = cli_selection_from_profile(&editor.selection,saved);
+            char json[SESSION_SELECTION_BYTES];
+            if (rc == COG_OK) rc = cli_selection_json(&editor.selection,json,sizeof(json));
+            if (rc == COG_OK) rc = cli_configuration_set_selection(runtime->host->current_mirror,json);
+            if (rc == COG_OK && (editor.dir=cli_selection_dir(options->store_dir)) < 0) rc = COG_ERROR_IO;
+            if (rc == COG_OK && saved->replace_session) rc=apply_selection(&editor,&editor.selection);
+            if (rc == COG_OK) rc = cli_selection_save(editor.dir,&editor.selection);
+            if (rc == COG_OK) rc = cli_selection_listen(editor.dir,&editor.listener);
+        }
+        if (rc == COG_OK) rc = drive_socket_runtime(runtime, signal_fd,&editor);
     } else if (rc == COG_OK)
         rc = cog_cli_terminal_drive(runtime, options->interactive, options->show_usage, signal_fd);
 done:
+    if (editor.listener >= 0) { unlinkat(editor.dir,"selection.sock",0); close(editor.listener); }
+    if (editor.peer >= 0) close(editor.peer);
+    if (editor.dir >= 0) close(editor.dir);
     rc = cog_runtime_close(&runtime, rc);
+    while (editor.endpoints) {
+        struct session_endpoint *e=editor.endpoints;
+        editor.endpoints=e->next;
+        release_endpoint(e);
+    }
     cog_instruction_snapshot_free(snapshot);
     cog_cli_configuration_free(configuration);
     return rc;

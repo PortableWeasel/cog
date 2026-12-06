@@ -1695,7 +1695,7 @@ static cog_result_t preflight_provider(cog_runtime_t *r, const cog_runtime_provi
 static cog_result_t
 prepare_provider(cog_runtime_t *r,
                    const cog_runtime_provider_config_t *provider,
-                   const cog_instruction_snapshot_t *instructions, bool allow_running_job) {
+                   const cog_instruction_snapshot_t *instructions, bool allow_running_job, bool operator_selection) {
   if (r == NULL || provider == NULL || provider->endpoint == NULL ||
       provider->model_id == NULL)
     return COG_ERROR_NULL_PTR;
@@ -1758,7 +1758,7 @@ prepare_provider(cog_runtime_t *r,
     if (rc == COG_OK) rc = context_capacity(r, &state, change->encoded_bytes);
     if (rc == COG_OK && r->snapshot_count >= r->snapshot_capacity) rc = COG_ERROR_LIMIT;
   }
-  if(rc==COG_OK && (change!=NULL || snapshot!=NULL))
+  if(rc==COG_OK && !operator_selection && (change!=NULL || snapshot!=NULL))
     rc=snapshot_restriction(r,change!=NULL ? change->snapshot : snapshot,false);
   if (rc == COG_OK)
     rc = cli_configuration_runtime_new(&configuration, &candidate);
@@ -1811,7 +1811,28 @@ prepare_provider(cog_runtime_t *r,
 }
 cog_result_t cog_runtime_reload(cog_runtime_t *r,
     const cog_runtime_provider_config_t *provider, const cog_instruction_snapshot_t *instructions) {
-  return prepare_provider(r, provider, instructions, false);
+  return prepare_provider(r, provider, instructions, false, false);
+}
+
+/* A local operator chooses new committed sources for the root. The candidate
+ * remains subject to the host's policy bindings, durable history preflight,
+ * budgets and idle barrier. Child/agent reloads retain source narrowing. */
+cog_result_t cli_runtime_operator_selection(cog_runtime_t *r, const cog_runtime_provider_config_t *provider,
+    const cog_instruction_snapshot_t *instructions, const cog_runtime_limits_t *limits)
+{
+  if (!r || !r->host || !r->host->fixed.project || !r->instructions || !instructions)
+    return COG_ERROR_UNSUPPORTED;
+  if (r->app->active || r->app->provider_active || r->app->execution ||
+      r->app->headless->publication_pending || r->background_id || r->instruction_job ||
+      r->source_lease || r->control_change) return COG_ERROR_AGAIN;
+  cog_runtime_limits_t old = r->config.limits;
+  r->config.limits = *limits;
+  cog_result_t rc = prepare_provider(r, provider, instructions, false, true);
+  if (rc == COG_OK) rc = cli_runtime_activate(r);
+  if (rc != COG_OK && r->config.provider.endpoint != provider->endpoint)
+    r->config.limits = old;
+  r->app->runtime_config.limits = r->config.limits;
+  return rc;
 }
 
 static cog_result_t selection_snapshot(cog_runtime_t *r, const cog_runtime_provider_config_t *provider,
@@ -1845,7 +1866,7 @@ cog_result_t cog_runtime_select_provider(cog_runtime_t *r,
   if (rc != COG_OK) return rc;
   cog_instruction_snapshot_t *updated = NULL;
   rc = selection_snapshot(r, provider, &updated);
-  if (rc == COG_OK) rc = prepare_provider(r, provider, updated, true);
+  if (rc == COG_OK) rc = prepare_provider(r, provider, updated, true, false);
   cog_instruction_snapshot_free(updated);
   return rc;
 }
