@@ -779,7 +779,7 @@ cog_result_t cog_session_reserve_child_result(cog_session_t *s, uint64_t branch,
     char *text = arena_alloc(s, max_bytes + 1U);
     if (!text) return COG_ERROR_AGAIN;
     s->child_reservations[s->child_reservation_count++] = (cog_turn_admission_t){.branch_id = branch,
-        .event = {COG_TURN_CHILD_RESULT, child, 1U, text, max_bytes}};
+        .event = {.kind=COG_TURN_CHILD_RESULT, .source_id=child, .ordinal=1U, .text=text, .text_bytes=max_bytes}};
     return COG_OK;
 }
 
@@ -1279,7 +1279,7 @@ static void publish_finished_job(cog_session_t *s, const cog_tool_job_record_t *
     size_t prefix = cog_session_job_event_prefix(text, out);
     memcpy(text + prefix, out->output, out->output_len + 1U);
     s->turn_events[s->turn_event_count++] = (cog_turn_admission_t){.branch_id = s->turn_branch_id,
-        .event = {COG_TURN_JOB_RESULT, job->id, 1U, text, (size_t)prefix + out->output_len}};
+        .event = {.kind=COG_TURN_JOB_RESULT, .source_id=job->id, .ordinal=1U, .text=text, .text_bytes=(size_t)prefix + out->output_len}};
 }
 
 cog_result_t cog_session_tool_job_finish(cog_session_t *s, cog_tool_job_id_t id,

@@ -114,7 +114,7 @@ static cog_result_t line(cog_cli_app_t *app, terminal_runtime_state_t *runtime)
         }
         if (rc == COG_OK && !handled) {
             rc = cli_terminal_media_submit(app, app->line, app->line_length);
-            if (rc != COG_OK && app->frontend_media && rc != COG_ERROR_INDETERMINATE) {
+            if (rc != COG_OK && cli_terminal_has_media_draft(app) && rc != COG_ERROR_INDETERMINATE) {
                 if (fprintf(stderr, "cog-cli: submission: %s\n", cog_cli_result_name(rc)) < 0)
                     return COG_ERROR_IO;
                 rc = COG_OK;

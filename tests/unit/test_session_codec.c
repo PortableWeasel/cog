@@ -129,7 +129,7 @@ static void test_media_roundtrip(void)
 
 static void test_early_inbox(void)
 {
-    const cog_turn_admission_t row = {.event = {COG_TURN_USER, 0, 1, "x", 1}};
+    const cog_turn_admission_t row = {.event = {.kind=COG_TURN_USER, .source_id=0, .ordinal=1, .text="x", .text_bytes=1}};
     cog_session_snapshot_t snapshot = {.session_id = "old", .turn_events = &row, .turn_event_count = 1};
     unsigned char encoded[512], storage[1024];
     cog_store_codec_workspace_t workspace = {storage, sizeof(storage), 0};

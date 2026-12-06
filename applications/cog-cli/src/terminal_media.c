@@ -83,10 +83,16 @@ static cog_result_t export_media(cog_cli_app_t *app, const char *arguments)
     return rc;
 }
 
+bool cli_terminal_has_media_draft(const cog_cli_app_t *app)
+{
+    const terminal_draft_t *draft = app->frontend_media;
+    return draft && (draft->count || draft->outputs);
+}
+
 cog_result_t cli_terminal_media_submit(cog_cli_app_t *app, const char *text, size_t bytes)
 {
     terminal_draft_t *draft = app->frontend_media;
-    if (!draft || (!draft->count && !draft->outputs))
+    if (!cli_terminal_has_media_draft(app))
         return bytes ? cog_cli_app_submit(app, text, bytes) : COG_ERROR_INVALID_ARG;
     size_t count = draft->count;
     if (bytes) draft->parts[count++] = (cog_message_part_t){.kind=COG_PART_TEXT, .text=text, .text_len=bytes};
