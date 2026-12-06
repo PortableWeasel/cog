@@ -62,3 +62,7 @@ preset. The optional `config` object overrides any of `provider`, `model`,
 `prompt` and `agents` for that child within its granted tool ceiling.
 The `cli-session-config` scenario checks the next provider request
 and child request after a live edit, stale updates, and resume.
+
+After a live preset change, `cli-session-config` also delegates to a named local
+child. The child reads a marker from the parent's registered workspace and
+returns its result through the provider to the parent.

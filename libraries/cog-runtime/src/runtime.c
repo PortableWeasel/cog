@@ -1772,6 +1772,11 @@ prepare_provider(cog_runtime_t *r,
     rc=snapshot_restriction(r,change!=NULL ? change->snapshot : snapshot,false);
   if (rc == COG_OK)
     rc = cli_configuration_runtime_new(&configuration, &candidate);
+  /* A local coordinator has no worker configuration to supply these paths.
+   * Retain the already admitted workspace when replacing its provider. */
+  if (rc == COG_OK && r->host && !candidate.workers && r->host->canonical_workspace)
+    rc = cli_configuration_runtime_paths(configuration, r->host->canonical_workspace,
+                                         r->host->canonical_store);
   if (rc == COG_OK && provider->prompt_template != NULL)
     rc = cog_provider_prompt_compiler_new(&compiler, provider->prompt_template,
                                           &provider->compiler_limits);

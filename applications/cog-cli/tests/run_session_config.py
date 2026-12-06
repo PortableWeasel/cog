@@ -28,6 +28,17 @@ class Provider(http.server.BaseHTTPRequestHandler):
             delta = {"tool_calls": [{"index": 0, "id": "child_request", "type": "function",
                      "function": {"name": "delegate", "arguments": json.dumps(args)}}]}
             reason = "tool_calls"
+        elif message.get("tool_call_id") == "child_request":
+            args = {"tasks": [{"task": "Read workspace marker", "profile": "main"}]}
+            delta = {"tool_calls": [{"index": 0, "id": "reader_request", "type": "function",
+                     "function": {"name": "delegate", "arguments": json.dumps(args)}}]}
+            reason = "tool_calls"
+        elif message.get("content") == "Read workspace marker":
+            delta = {"tool_calls": [{"index": 0, "id": "read_marker", "type": "function",
+                     "function": {"name": "read_file", "arguments": '{"path":"marker.md"}'}}]}
+            reason = "tool_calls"
+        elif message.get("tool_call_id") == "read_marker":
+            delta = {"content": "Reader finished"}
         elif message.get("content") == "Inspect child":
             delta = {"content": "Child finished"}
         event = {"choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
@@ -49,6 +60,7 @@ with tempfile.TemporaryDirectory(prefix="selection-", dir=sys.argv[2]) as tmp, \
     project, workspace, config = root/"project", root/"sources", root/"config/cog"
     config.mkdir(mode=0o700, parents=True)
     workspace.mkdir()
+    (workspace/"marker.md").write_text("Unique child workspace marker.\n")
     provider = {"protocol": "openai.chat-completions", "base-url": f"http://localhost:{server.server_port}/v1",
                 "models": {"first": {}, "second": {}}}
     schema = {"schema-version": 1, "providers": {"lab": provider, "other": provider},
@@ -58,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix="selection-", dir=sys.argv[2]) as tmp, \
                            "side": {"provider": "other", "model": "second", "limits": {"max-output-tokens": 35}}},
               "prompts": {"house": {"file": "prompt.md"}},
               "agents": {"reader": {"description": "Reads", "instructions": "reader.md", "tools": ["read_file"]},
-                         "writer": {"description": "Edits", "instructions": "writer.md", "tools": ["edit_file"]}},
+                         "writer": {"description": "Edits", "instructions": "writer.md", "tools": ["read_file", "edit_file"]}},
               "defaults": {"profile": "main", "tool-policy": "allow"}}
     for name, value in [("settings.json", json.dumps(schema)), ("prompt.md", "Original system prompt."),
                         ("reader.md", "Reader instructions."), ("writer.md", "Writer instructions.")]:
@@ -76,7 +88,7 @@ with tempfile.TemporaryDirectory(prefix="selection-", dir=sys.argv[2]) as tmp, \
 
     @contextmanager
     def owner(*args):
-        with subprocess.Popen([cli, "--headless", "--project", project, "--folder", "repo",
+        with subprocess.Popen([cli, "--headless", "--project", project, "--folder", "repo", "--child-tools", "read",
                                "--socket", socket, *args], env=env, stdout=subprocess.DEVNULL,
                               stderr=subprocess.PIPE) as process:
             try:
@@ -121,12 +133,19 @@ with tempfile.TemporaryDirectory(prefix="selection-", dir=sys.argv[2]) as tmp, \
         assert json.loads(config_call(*write, "--incarnation", incarnation)) == dict(selected, revision=2)
         config_call(*write, ok=False)
         turn("Delegate once")
-        assert [row["model"] for row in requests] == ["service-two", "service-one", "service-two"], requests
+        assert [row["model"] for row in requests] == [
+            "service-two", "service-one", "service-two", "service-one", "service-one", "service-two",
+        ], requests
         assert requests[0]["max_completion_tokens"] == 34, requests[0]
         assert "Writer instructions." in requests[0]["messages"][0]["content"]
         assert "Original system prompt." not in requests[0]["messages"][0]["content"]
         assert not ({"read_file", "edit_file"} & {tool["function"]["name"] for tool in requests[1].get("tools", [])})
-        assert "Child finished" in requests[-1]["messages"][-1]["content"]
+        assert "Child finished" in requests[2]["messages"][-1]["content"]
+        # A local, named child must retain its parent's admitted workspace
+        # across a live provider change, even with no native workers.
+        child_tool = next(r["messages"][-1] for r in requests if r["messages"][-1].get("tool_call_id") == "read_marker")
+        assert "status=ok" in child_tool["content"] and "Unique child workspace marker." in child_tool["content"], child_tool
+        assert "Reader finished" in requests[-1]["messages"][-1]["content"]
     assert json.loads(config_call()) == dict(selected, revision=2)
     config_call("--incarnation", incarnation, ok=False)
     with owner("--resume", "example"):
