@@ -36,6 +36,7 @@ typedef enum cli_after_publication {
  */
 typedef struct cli_execution_state {
     cli_delegation_capabilities_t delegation_capabilities;
+    bool parent_paused; /**< Child interrupt holds the drive open until fresh parent input or expiry. */
     bool socket_conversation; /**< A socket controller can continue this primary after a truncated response. */
     bool shared_job_projection; /**< Redact job-originated tool rows before copying to UI or fabric. */
     cog_cli_execution_kind_t kind;

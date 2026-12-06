@@ -4,7 +4,7 @@
 
 static bool message_valid(const cog_cli_control_message_t *m, size_t sid)
 {
-    if (m->kind < COG_CLI_CONTROL_UI_HELLO || m->kind > COG_CLI_CONTROL_RESOURCE_READY ||
+    if (m->kind < COG_CLI_CONTROL_UI_HELLO || m->kind > COG_CLI_CONTROL_CHILD_INPUT_RESULT ||
         m->lane < COG_CLI_LANE_COMMAND || m->lane > COG_CLI_LANE_RESOURCE ||
         m->sender_incarnation == 0U || m->wire_id == 0U ||
         ((m->worker.incarnation == 0U) != (m->worker.number == 0U)) ||

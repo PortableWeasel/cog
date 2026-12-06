@@ -506,7 +506,7 @@ cog_result_t cli_append_ready_inputs(cog_cli_app_t *app, cli_input_t *wake, size
     *appended = 0U;
     for (size_t i = 0U; i < CLI_INPUTS; ++i) {
         cli_input_t *slot = &app->inputs[i];
-        if (!slot->used || (!slot->queued && slot != wake)) continue;
+        if (!slot->used || slot->parent_followup || (!slot->queued && slot != wake)) continue;
         size_t pos = count;
         while (pos > 0U && slots[pos - 1U]->order > slot->order) {
             slots[pos] = slots[pos - 1U];
@@ -578,7 +578,7 @@ static cog_handler_result_t input(cog_core_t *core, const cog_event_t *event)
         if (safe == NULL) { r.status = COG_ERROR_INVALID_STATE; return r; }
         r.status = cog_session_fork(app->session, safe, &fork);
         if (r.status == COG_OK) r.status = cog_session_add_message(app->session, fork, &message, NULL);
-    } else if (app->runtime_owner != NULL && slot != NULL) {
+    } else if (app->runtime_owner != NULL && slot != NULL && !slot->parent_followup) {
         size_t appended;
         r.status = cli_append_ready_inputs(app, slot, &appended);
     } else r.status = cog_session_append(app->session, &message, NULL);
@@ -879,14 +879,25 @@ cog_result_t cog_cli_service(void *arg, uint64_t now, uint64_t *deadline)
             if (rc == COG_OK) app->event_queued = true;
             return rc == COG_ERROR_OVERFLOW ? COG_OK : rc;
         }
+        /* A parent interrupt stops the turn, while keeping this attempt and its
+           ordered follow-ups available inside the original launch deadline. */
+        if (app->headless && app->headless->parent_paused) {
+            uint64_t expiry = app->headless->absolute_deadline_ms;
+            if (now >= expiry) return COG_ERROR_TIMEOUT;
+            if (expiry < *deadline) *deadline = expiry;
+            return COG_OK;
+        }
         cli_input_t *oldest = NULL;
         bool outstanding = false, authorized = false, wake_pending = false;
         for (size_t i = 0U; i < CLI_INPUTS; i++) if (app->inputs[i].used) {
             outstanding = true;
             if (!app->inputs[i].queued) wake_pending = true;
             if (app->inputs[i].continuation_authorized) authorized = true;
-            if (app->inputs[i].queued && (!app->continuation_required || app->inputs[i].continuation_authorized) && (oldest == NULL || app->inputs[i].order < oldest->order))
-                oldest = &app->inputs[i];
+            cli_input_t *slot = &app->inputs[i];
+            if (slot->queued && (!app->continuation_required || slot->continuation_authorized) &&
+                (oldest == NULL || (slot->steering && !oldest->steering) ||
+                 (slot->steering == oldest->steering && slot->order < oldest->order)))
+                oldest = slot;
         }
         if (oldest != NULL && (app->runtime_owner == NULL || (!wake_pending && !app->runtime_owner->future_selection))) {
             cog_event_t event = {.id = COG_EVENT_USER_INPUT, .kind = COG_EVENT_USER_INPUT,

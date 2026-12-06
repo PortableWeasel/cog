@@ -2983,6 +2983,101 @@ static cog_result_t host_reload(cog_cli_host_runtime_t *r, cli_executor_slot_t *
     return rc;
 }
 
+/* Each child has a private preallocated input queue. A follow-up stays there
+ * across tool continuations and is dispatched only after the active turn. */
+cog_result_t cli_executor_child_input(cli_executor_slot_t *slot, cli_child_action_t action,
+    const char *text, size_t bytes)
+{
+    cog_cli_app_t *app = slot->app;
+    if (!app || !slot->agent || !slot->started || slot->local_done || slot->cancel_latched ||
+        slot->phase != CLI_SLOT_STARTED || app->shutdown || app->recovery ||
+        app->headless->drive != CLI_DRIVE_BEGUN) return COG_ERROR_INVALID_STATE;
+    if (action == CLI_CHILD_TERMINATE) return COG_ERROR_INVALID_ARG;
+    cli_input_t *input = NULL;
+    if (action != CLI_CHILD_INTERRUPT) {
+        if (bytes > app->opts.max_context_bytes || app->input_order == UINT64_MAX) return COG_ERROR_LIMIT;
+        if (bytes == 0U || !cog_cli_text_valid(text, bytes)) return COG_ERROR_INVALID_ARG;
+        cog_result_t rc = cli_preflight_idle_input(app, text, bytes);
+        if (rc != COG_OK) return rc;
+        for (size_t i = 0; i < CLI_INPUTS; ++i)
+            if (!app->inputs[i].used) { input = &app->inputs[i]; break; }
+        if (!input) return COG_ERROR_LIMIT;
+    }
+    bool paused = app->headless->parent_paused;
+    if (action != CLI_CHILD_QUEUE && !paused && !app->cancelling) {
+        cog_result_t rc = cog_cli_app_cancel(app);
+        if (rc != COG_OK) return rc;
+    }
+    if (input) {
+        memcpy(input->text, text, bytes); input->text[bytes] = '\0';
+        input->length = bytes; input->order = ++app->input_order;
+        input->queued = input->used = input->parent_followup = true;
+        input->steering = action == CLI_CHILD_STEER;
+        input->continuation_authorized = paused || input->steering || (!app->active && app->continuation_required);
+    }
+    app->headless->parent_paused = action == CLI_CHILD_INTERRUPT;
+    return COG_OK;
+}
+
+static void host_child_control_accepted(cog_cli_host_runtime_t *r, cli_executor_slot_t *slot,
+    cli_child_action_t action)
+{
+    slot->parent_interrupted = action == CLI_CHILD_INTERRUPT;
+    slot->parent_terminated = action == CLI_CHILD_TERMINATE;
+    if (action != CLI_CHILD_QUEUE) cli_runtime_cancel_parent_wait(r, slot->agent);
+}
+
+cog_result_t cli_host_child_input(cog_cli_host_runtime_t *r, cli_executor_slot_t *slot,
+    cli_child_action_t action, const char *text, size_t bytes, uint64_t operation_id)
+{
+    if (!r || !slot) return COG_ERROR_NULL_PTR;
+    bool with_text = action == CLI_CHILD_QUEUE || action == CLI_CHILD_STEER;
+    if (!slot->agent || !operation_id || action < CLI_CHILD_QUEUE || action > CLI_CHILD_TERMINATE ||
+        with_text != (bytes != 0U) || (bytes && (!text || !cog_cli_text_valid(text, bytes))))
+        return COG_ERROR_INVALID_ARG;
+    cli_host_bytes_t *original = &slot->command.original;
+    if (bytes >= original->capacity) return COG_ERROR_LIMIT;
+    if (operation_id < slot->parent_control_id) return COG_ERROR_INVALID_STATE;
+    bool repeat = operation_id == slot->parent_control_id;
+    if (repeat && (original->length != bytes + 1U || original->data[0] != (unsigned char)action ||
+        (bytes && memcmp(original->data + 1U, text, bytes)))) return COG_ERROR_PROTOCOL;
+    if (repeat && !slot->parent_control_pending) return slot->parent_control_result;
+    if (slot->parent_control_pending && !repeat) return COG_ERROR_AGAIN;
+    if (slot->terminal_copied || slot->local_done || slot->cancel_latched ||
+        slot->phase != CLI_SLOT_STARTED || r->shutdown) return COG_ERROR_INVALID_STATE;
+    if (r->now_ms >= slot->deadline_ms) return COG_ERROR_TIMEOUT;
+    if (!repeat) {
+        original->data[0] = (unsigned char)action;
+        if (bytes) memcpy(original->data + 1U, text, bytes);
+        original->length = bytes + 1U;
+    }
+    cog_result_t rc;
+    if (action == CLI_CHILD_TERMINATE) {
+        rc = cog_agent_cancel(r->control_core, slot->agent);
+        if (rc == COG_OK) slot->cancel_latched = true;
+    } else if (slot->owner_peer == 0U) {
+        rc = cli_executor_child_input(slot, action, text, bytes);
+    } else {
+        cli_control_lane_t *lane = &slot->outbound[COG_CLI_LANE_COMMAND - 1U];
+        if (!repeat) {
+            rc = host_remote_frame(r, slot, COG_CLI_CONTROL_CHILD_INPUT, COG_CLI_LANE_COMMAND,
+                0U, original->data, original->length, &lane->pending, &lane->pending_wire);
+            if (rc != COG_OK) return rc;
+            lane->pending_valid = true;
+            slot->parent_control_id = operation_id;
+            slot->parent_control_pending = true;
+        }
+        rc = host_lane_send(r, slot->worker, lane, &lane->pending, false);
+        return rc == COG_OK ? COG_ERROR_AGAIN : rc;
+    }
+    if (rc != COG_ERROR_AGAIN) {
+        slot->parent_control_id = operation_id;
+        slot->parent_control_result = rc;
+        if (rc == COG_OK) host_child_control_accepted(r, slot, action);
+    }
+    return rc;
+}
+
 static cog_result_t host_forward_command(cog_cli_host_runtime_t *r, cli_executor_slot_t *slot,
     cli_command_record_t *record, const cog_cli_command_t *command)
 {
@@ -3349,6 +3444,11 @@ static cog_result_t host_remote_mailbox(cog_cli_host_runtime_t *r, cli_executor_
     cli_control_lane_t *lane = &slot->inbound[COG_CLI_LANE_MAILBOX - 1U];
     if (duplicate) return host_reply_send(r, slot->worker, lane, &lane->final_reply);
     if (r->next_nonce > UINT64_MAX - 4U) return COG_ERROR_LIMIT;
+    if (m->kind == COG_CLI_CONTROL_CHILD_MESSAGE && m->wire_id == slot->cancelled_wait_wire) {
+        unsigned char body[5]; cli_wire_writer_t w = {body, 0U, true};
+        cli_wire_put(&w, (uint32_t)COG_ERROR_ABORTED, 4U); cli_wire_put(&w, 2U, 1U);
+        return host_request_finish(r, slot, m->lane, COG_CLI_CONTROL_MESSAGE_RESULT, body, sizeof(body));
+    }
     if (m->kind == COG_CLI_CONTROL_CHILD_MESSAGE) {
         cli_wire_reader_t reader = {m->payload, m->payload_len, 0U, true};
         cog_agent_id_t target = cli_wire_get(&reader, 8U);
@@ -3422,6 +3522,30 @@ static cog_result_t host_remote_mailbox(cog_cli_host_runtime_t *r, cli_executor_
         mailbox->text_used = offset;
     }
     return rc;
+}
+
+static cog_result_t host_child_input_result(cog_cli_host_runtime_t *r, cli_executor_slot_t *slot,
+    const cog_cli_control_message_t *m)
+{
+    if (!slot->agent || m->lane != COG_CLI_LANE_COMMAND || !m->reply_to || m->payload_len != 12U)
+        return COG_ERROR_PROTOCOL;
+    cli_control_lane_t *lane = &slot->outbound[COG_CLI_LANE_COMMAND - 1U];
+    if (m->reply_to <= lane->retired_through) return COG_ERROR_AGAIN;
+    if (!slot->parent_control_pending || !lane->pending_valid || lane->pending_wire != m->reply_to)
+        return COG_ERROR_INVALID_STATE;
+    cli_wire_reader_t reader = {m->payload, m->payload_len, 0U, true};
+    cog_result_t outcome = cli_wire_signed(cli_wire_get(&reader, 4U));
+    uint64_t wait_wire = cli_wire_get(&reader, 8U);
+    cli_child_action_t action = (cli_child_action_t)slot->command.original.data[0];
+    if (!cli_wire_result(outcome) || outcome == COG_ERROR_AGAIN ||
+        (wait_wire && (outcome != COG_OK || action == CLI_CHILD_QUEUE))) return COG_ERROR_PROTOCOL;
+    lane->retired_through = lane->pending_wire; lane->pending_valid = false;
+    slot->parent_control_pending = false; slot->parent_control_result = outcome;
+    if (outcome == COG_OK) {
+        if (wait_wire) slot->cancelled_wait_wire = wait_wire;
+        host_child_control_accepted(r, slot, action);
+    }
+    return COG_OK;
 }
 
 static cog_result_t host_remote_command_result(cog_cli_host_runtime_t *r, cli_executor_slot_t *slot,
@@ -3681,6 +3805,7 @@ static cog_result_t host_worker_message(cog_cli_host_runtime_t *r, const cog_orc
         return COG_ERROR_INVALID_STATE;
     if (m.lane == COG_CLI_LANE_RESOURCE)
         return host_resource_receive(r, slot, &m, event);
+    if (m.kind == COG_CLI_CONTROL_CHILD_INPUT_RESULT) return host_child_input_result(r, slot, &m);
     if (m.kind == COG_CLI_CONTROL_EXECUTOR_COMMAND_RESULT ||
         (m.kind == COG_CLI_CONTROL_COMMAND_RESULT && (m.lane == COG_CLI_LANE_COMMAND || m.lane == COG_CLI_LANE_CANCEL)))
         return host_remote_command_result(r, slot, &m, event);
