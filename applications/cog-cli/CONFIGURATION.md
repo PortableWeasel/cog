@@ -746,3 +746,43 @@ direction. Running `cog config limits --profile NAME` shows the configured
 lists and the exact service model's discovered lists under `discovery`. A null
 list means that source supplied no declaration. Discovery leaves settings
 unchanged; individual provider operations check the required format and codec.
+
+### Files in an interactive conversation
+
+Start `cog --mock --interactive --store ./sessions --session demo` to try a
+complete turn locally. Inside the session, enter the following commands with
+a path to an existing PNG.
+
+```text
+/attach image/png ./picture.png
+/output audio
+Describe the picture.
+/history
+```
+
+Each `/attach MIME PATH` copies one file into the session. Paths can contain
+spaces. Attachments keep their order, followed by the text you enter. Use
+`/send` for a turn consisting entirely of attachments. `/output` selects one
+of `text`, `image`, `audio`, or `video` for the next submission.
+`/clear-media` clears the pending selection and attachments. Each media item
+in history shows its MIME type, byte count, and ID. Use
+`/save-media ID ./new-file.wav` to export its original bytes to a new file.
+Resume with `cog --mock --interactive --store ./sessions --resume demo` to
+export a saved attachment after the original has been moved or deleted.
+With `--no-store`, media is available for the lifetime of the session.
+
+| Operation | Accepted files | Generated media |
+| --- | --- | --- |
+| Offline mock chat | PNG, JPEG, WebP, WAV, MP3, MP4, WebM | PNG, WAV, WebM |
+| OpenRouter chat | PNG, JPEG, WebP, WAV, MP3, MP4, WebM | Inline images or streamed audio saved as WAV |
+| Standard Chat Completions | User-supplied PNG, JPEG, WebP, WAV, MP3 | Text replies |
+| OpenRouter video generation | Text prompt | MP4 via a resumable job |
+
+For a remote model, configure its available inputs and outputs on the
+selected offering. Check `cog config limits --profile NAME` when choosing
+a model. The adapter also checks its own formats, the request budget and the
+history to be replayed. For example, an image-input model with text output
+can describe a photo. A model selected for audio output must explicitly
+support audio generation. Chat file uploads have a 32 MiB storage ceiling
+per asset. The provider's request-body and context budgets can impose a
+smaller limit, especially for base64-encoded video.

@@ -24,3 +24,13 @@ Run `ctest --test-dir build -L scenario --output-on-failure`. Each trace names i
 - [Scenario 20: User interrupt and queued input](20-interrupt-and-queue.md)
 
 Additional traces cover [instructions](P01-instruction-support.md), [background tool jobs](R10-background-tool-jobs.md), [controller job access](R11-background-job-frontends.md), [ordered parent turns](ordered-parent-turns.md), [terminal reconciliation](L01-terminal-reconcile-identity.md), and [project workspaces](project-workspaces.md).
+
+## Multimedia
+
+- [Message parts and compatible history](media-parts.md)
+- [Session asset publication, recovery and reads](session-media-assets.md)
+- [Model and offering capabilities](model-modalities.md)
+- [Provider wire formats and generated assets](provider-media.md)
+- [Headless uploads and turn submission](headless-session-media.md)
+- The `cli-terminal-media` test attaches two images, restarts without the source
+  file, verifies the transcript order, and exports image, audio and video bytes.

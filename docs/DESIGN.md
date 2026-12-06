@@ -16,15 +16,23 @@ map. Completed plans, design passes and dated evidence live in git `tix`;
 ## Goals and supported scope
 
 The delivered application streams text and structured tool calls through
-OpenRouter, reads/searches/edits a workspace, executes permitted commands,
+OpenRouter, accepts ordered text, image, audio and video parts, reads/searches/edits a workspace, executes permitted commands,
 cancels work, and resumes or forks durable conversations. It supports a detached
 UI and bounded delegation across local executors and owned native workers.
 The public C libraries remain embeddable with explicit startup and teardown.
 
 The supported transport profile is Linux/POSIX, HTTPS with a c-ares primary
 resolver, fresh HTTP/1.1 connections and application-owned retry. Migration
-transfers an exact quiescent checkpoint on the same host/shared store. Multimodal input, cross-host/live-handle migration, automatic context
+transfers an exact quiescent checkpoint on the same host/shared store. Cross-host/live-handle migration, automatic context
 summarization and a broad provider matrix remain outside this release scope.
+
+Sessions reference immutable media by session-scoped ID. The store publishes
+verified bytes before a turn references them, so replay, fork, and range reads
+are independent of the original path. The selected provider operation and model
+must both support the actual parts and requested output type. OpenRouter chat
+can return inline images or streamed audio. Video generation has a separate
+job lifecycle with persisted submission and retrieval state. See the
+[media scenarios](scenarios/README.md#multimedia).
 
 ## Blocks and ownership
 
