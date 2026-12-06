@@ -620,7 +620,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
             names = {t["function"]["name"] for t in child["tools"]}
             assert "read_file" in names and not {"run_command", "delegate", "edit_file"} & names
         denied = next(r["messages"][-1] for r in dispatched if r["messages"][-1].get("tool_call_id") == "child_edit")
-        assert "policy denied" in denied["content"]
+        assert "this tool is unavailable here" in denied["content"], denied
         assert (root / "sample.txt").read_text() == "fixture history"
         result = dispatched[-1]["messages"][-1]
         assert result["tool_call_id"] == "dispatch_1"
