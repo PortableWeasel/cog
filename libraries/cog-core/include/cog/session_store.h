@@ -654,6 +654,15 @@ cog_result_t cog_store_history_list(cog_store_t *store, size_t max_count,
 cog_result_t cog_store_history_load(cog_store_t *store, const char *id,
                                    cog_session_t **out, cog_store_load_report_t *report);
 
+/** @brief Read file-store timestamps in Unix milliseconds for a committed head.
+ * Creation is the session directory birth time (zero on filesystems which do
+ * not record it). Update is the publication time of the observed manifest,
+ * including ownership and draft changes. A different head yields AGAIN.
+ * Other backends return UNSUPPORTED. Both outputs are unchanged on failure.
+ */
+cog_result_t cog_store_history_times(cog_store_t *store, const char *id, uint64_t generation,
+                                     uint64_t *created_ms, uint64_t *updated_ms);
+
 /**
  * @brief Check if a session exists.
  *

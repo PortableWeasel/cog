@@ -211,7 +211,33 @@ cog_result_t cog_project_children_visit(cog_project_t *project, const char *pare
 cog_result_t cog_project_child_load(cog_project_t *project, const char *parent_id, const char *child_id,
                                     cog_session_t **out, cog_store_load_report_t *report);
 
-/** Read raw retained tool output from a bound root or its verified direct child.
+/** @brief One committed session in a bound project's delegation tree.
+ * The root has an empty parent ID. Times follow cog_store_history_times.
+ * message_count counts distinct transcript node IDs, across branches and
+ * sealed pages, including tool messages.
+ */
+typedef struct cog_project_history_summary {
+    char id[COG_PROJECT_ID_CAP], parent[COG_PROJECT_ID_CAP];
+    uint64_t generation, created_ms, updated_ms, message_count;
+} cog_project_history_summary_t;
+typedef cog_result_t (*cog_project_summary_visitor_t)(void *context,
+    const cog_project_history_summary_t *summary);
+/** @brief Visit the root and all committed sessions whose parent chain
+ * reaches it. Orphans, cycles and independent sessions are excluded. List
+ * at most max_sessions store entries. A concurrent head update can yield
+ * AGAIN. Callback records are borrowed for the call; no lock is held.
+ */
+cog_result_t cog_project_history_tree_visit(cog_project_t *project, const char *root_id,
+    size_t max_sessions, cog_project_summary_visitor_t visitor, void *context);
+/** @brief Load an owned committed transcript after verifying the complete
+ * parent chain to the bound root (up to 4096 sessions). The root itself,
+ * unrelated sessions and cycles yield NOT_FOUND. As for child_load, *out
+ * is NULL and report unchanged on failure.
+ */
+cog_result_t cog_project_descendant_load(cog_project_t *project, const char *root_id, const char *id,
+                                        cog_session_t **out, cog_store_load_report_t *report);
+
+/** Read raw retained tool output from a bound root or a verified descendant.
  * Pass NULL for child_id to read the root. Follows the page and error contract
  * of cog_store_tool_output_read; no workspace or store path is accepted. */
 cog_result_t cog_project_tool_output_read(cog_project_t *project, const char *root_id,
@@ -219,7 +245,7 @@ cog_result_t cog_project_tool_output_read(cog_project_t *project, const char *ro
     void *buffer, size_t capacity, size_t *written, size_t *total);
 
 
-/** @brief Inspect an earlier sealed history page of a bound root or its direct child.
+/** @brief Inspect an earlier sealed history page of a bound root or a verified descendant.
  * Pass {0} initially and the previous result cursor on each subsequent read.
  * NOT_FOUND ends the sequence. The caller owns the inspection session.
  */

@@ -1626,6 +1626,36 @@ cog_result_t cog_store_history_load(cog_store_t *s, const char *id, cog_session_
     }
     return rc;
 }
+cog_result_t cog_store_history_times(cog_store_t *s, const char *id, uint64_t generation,
+                                     uint64_t *created_ms, uint64_t *updated_ms)
+{
+    if (!s || !id || !created_ms || !updated_ms) return COG_ERROR_NULL_PTR;
+    if (!generation || valid_id(id) != COG_OK) return COG_ERROR_INVALID_ARG;
+    if (s->backend != &cog_store_file_backend) return COG_ERROR_UNSUPPORTED;
+    int dir = session_dir(s, id);
+    if (dir < 0) return errno == ENOENT ? COG_ERROR_NOT_FOUND : COG_ERROR_IO;
+    int fd = openat(dir, MANIFEST, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    cog_result_t rc = COG_OK;
+    unsigned char header[24];
+    struct stat publication;
+    if (fd < 0) rc = errno == ENOENT ? COG_ERROR_NOT_FOUND : COG_ERROR_IO;
+    else if (fstat(fd, &publication) || !S_ISREG(publication.st_mode)) rc = COG_ERROR_IO;
+    else rc = log_read_bytes(&fd, 0, header, sizeof(header));
+    if (rc == COG_OK && get64(header + 16) != generation) rc = COG_ERROR_AGAIN;
+    if (rc == COG_OK) {
+        struct statx birth;
+        *created_ms = 0;
+        if (statx(dir, "", AT_EMPTY_PATH, STATX_BTIME, &birth) == 0 &&
+            (birth.stx_mask & STATX_BTIME) && birth.stx_btime.tv_sec >= 0)
+            *created_ms = (uint64_t)birth.stx_btime.tv_sec * 1000U + birth.stx_btime.tv_nsec / 1000000U;
+        *updated_ms = publication.st_mtim.tv_sec < 0 ? 0 :
+            (uint64_t)publication.st_mtim.tv_sec * 1000U + (uint64_t)publication.st_mtim.tv_nsec / 1000000U;
+    }
+    if (fd >= 0) close(fd);
+    close(dir);
+    return rc;
+}
+
 /** @brief Query presence without granting replay or execution. */
 bool cog_store_exists(cog_store_t *s, const char *id)
 { return s != NULL && valid_id(id) == COG_OK && s->backend->exists(s->context, id); }

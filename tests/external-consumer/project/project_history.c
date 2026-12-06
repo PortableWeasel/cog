@@ -108,6 +108,34 @@ static cog_result_t visit_child(void *context, const cog_session_t *child, const
     return COG_OK;
 }
 
+static cog_result_t visit_summary(void *context, const cog_project_history_summary_t *row)
+{
+    unsigned *seen = context;
+    assert(row->generation == 1 && row->updated_ms > 0);
+    if (!strcmp(row->id, "one")) {
+        assert(!row->parent[0] && row->message_count == 1U);
+        *seen |= 1U;
+    } else if (!strcmp(row->id, "linked.child")) {
+        assert(!strcmp(row->parent, "one") && row->message_count == 1U);
+        *seen |= 2U;
+    } else {
+        assert(!strcmp(row->id, "grandchild") && !strcmp(row->parent, "linked.child"));
+        assert(row->message_count == 2U);
+        *seen |= 4U;
+    }
+    return COG_OK;
+}
+
+static void save_member(cog_store_t *s, const char *id, const char *parent)
+{
+    cog_session_t *child = conversation(id);
+    assert(cog_session_set_parent(child, parent) == COG_OK);
+    append(child, "first");
+    append(child, "second");
+    assert(cog_store_save(s, child) == COG_OK);
+    cog_session_free(child);
+}
+
 static void check_children(fixture_t *f)
 {
     cog_store_t *s = store(f->first.store, false);
@@ -128,6 +156,29 @@ static void check_children(fixture_t *f)
     assert(cog_project_child_load(f->project, "one", "delegated-child", &child, &report) == COG_ERROR_NOT_FOUND);
     assert(cog_project_child_load(f->project, "one", "one", &child, &report) == COG_ERROR_NOT_FOUND);
     assert(cog_project_child_load(f->project, "one", "../two", &child, &report) == COG_ERROR_INVALID_ARG);
+    s = store(f->first.store, false);
+    save_member(s, "grandchild", "linked.child");
+    save_member(s, "orphan", "missing-parent");
+    save_member(s, "cycle-a", "cycle-b");
+    save_member(s, "cycle-b", "cycle-a");
+    uint64_t created, updated;
+    assert(cog_store_history_times(s, "grandchild", 1U, &created, &updated) == COG_OK);
+    uint64_t last_created = created, last_updated = updated;
+    assert(cog_store_history_times(s, "grandchild", 2U, &created, &updated) == COG_ERROR_AGAIN);
+    assert(created == last_created && updated == last_updated);
+    cog_store_free(s);
+    unsigned seen = 0;
+    assert(cog_project_history_tree_visit(f->project, "one", 3U, visit_summary, &seen) == COG_ERROR_LIMIT);
+    assert(!seen && cog_project_history_tree_visit(f->project, "one", 12U, visit_summary, &seen) == COG_OK);
+    assert(seen == 7U);
+    assert(cog_project_descendant_load(f->project, "one", "grandchild", &child, &report) == COG_OK);
+    assert(!strcmp(cog_session_parent_id(child), "linked.child"));
+    cog_session_free(child);
+    assert(cog_project_child_load(f->project, "one", "grandchild", &child, &report) == COG_ERROR_NOT_FOUND);
+    assert(cog_project_descendant_load(f->project, "one", "orphan", &child, &report) == COG_ERROR_NOT_FOUND);
+    assert(cog_project_descendant_load(f->project, "one", "cycle-b", &child, &report) == COG_ERROR_NOT_FOUND);
+    assert(cog_project_descendant_load(f->project, "two", "grandchild", &child, &report) == COG_ERROR_NOT_FOUND);
+
 }
 
 static void check_projection(fixture_t *f)
