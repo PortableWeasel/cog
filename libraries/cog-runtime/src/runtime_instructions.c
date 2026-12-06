@@ -560,6 +560,9 @@ cli_runtime_instruction_table(const cog_tool_t *descriptor) {
                                                                : NULL;
 }
 static cog_result_t remote_saved(cog_runtime_t *r, cog_result_t status);
+static bool nullable_equal(const char *a,const char *b) {
+  return a==NULL || b==NULL ? a==b : strcmp(a,b)==0;
+}
 static bool same_source(const cog_instruction_source_t *a,const cog_instruction_source_t *b) {
   return a->kind==b->kind && a->precedence==b->precedence &&
       strcmp(a->root_id,b->root_id)==0 && strcmp(a->path,b->path)==0 &&
@@ -572,15 +575,25 @@ static bool same_source(const cog_instruction_source_t *a,const cog_instruction_
  * The source reader already resolved the requested path inside its admitted root. */
 static bool same_scope_instructions(const cog_instruction_manifest_t *a,
                                     const cog_instruction_manifest_t *b) {
-  if (strcmp(a->workspace_root_id, b->workspace_root_id) != 0 ||
-      a->catalog_generation != b->catalog_generation ||
+  if (a->version != b->version || a->catalog_generation != b->catalog_generation ||
+      strcmp(a->workspace_root_id, b->workspace_root_id) != 0 ||
+      !nullable_equal(a->provider_connection, b->provider_connection) ||
+      !nullable_equal(a->agent_name, b->agent_name) ||
+      strcmp(a->model_id, b->model_id) != 0 || strcmp(a->template_id, b->template_id) != 0 ||
+      a->template_revision != b->template_revision ||
       a->max_context_bytes != b->max_context_bytes ||
       a->max_output_tokens != b->max_output_tokens || a->max_tool_rounds != b->max_tool_rounds ||
-      a->source_count != b->source_count || a->active_skill_count != b->active_skill_count ||
+      a->source_count != b->source_count || a->available_skill_count != b->available_skill_count ||
+      a->active_skill_count != b->active_skill_count ||
       a->tool_count != b->tool_count || a->fragment_count != b->fragment_count)
     return false;
   for (size_t i = 0; i < a->source_count; i++)
     if (!same_source(&a->sources[i], &b->sources[i]))
+      return false;
+  /* Skill metadata is parsed from the pinned sources compared above. */
+  for (size_t i = 0; i < a->available_skill_count; i++)
+    if (strcmp(a->available_skills[i].name, b->available_skills[i].name) != 0 ||
+        memcmp(a->available_skills[i].sha256, b->available_skills[i].sha256, 32) != 0)
       return false;
   for (size_t i = 0; i < a->active_skill_count; i++)
     if (strcmp(a->active_skills[i], b->active_skills[i]) != 0)
@@ -588,13 +601,13 @@ static bool same_scope_instructions(const cog_instruction_manifest_t *a,
   for (size_t i = 0; i < a->tool_count; i++) {
     const cog_instruction_tool_record_t *x = &a->tools[i], *y = &b->tools[i];
     if (x->policy != y->policy || strcmp(x->name, y->name) != 0 ||
-        strcmp(x->description, y->description) != 0 || strcmp(x->input_schema, y->input_schema) != 0)
+        !nullable_equal(x->description, y->description) || strcmp(x->input_schema, y->input_schema) != 0)
       return false;
   }
   for (size_t i = 0; i < a->fragment_count; i++) {
     const cog_prompt_fragment_t *x = &a->fragments[i], *y = &b->fragments[i];
-    if (x->origin != y->origin || strcmp(x->source_id, y->source_id) != 0 ||
-        strcmp(x->scope, y->scope) != 0 || x->text_bytes != y->text_bytes ||
+    if (x->origin != y->origin || !nullable_equal(x->source_id, y->source_id) ||
+        !nullable_equal(x->scope, y->scope) || x->text_bytes != y->text_bytes ||
         memcmp(x->text, y->text, x->text_bytes) != 0)
       return false;
   }
@@ -1309,9 +1322,6 @@ static bool delta_mutable(const runtime_instruction_job_t *j,const cog_instructi
         memcmp(s->path,entry->path,prefix)==0 && strcmp(s->path+prefix,j->path)==0;
   }
   return false;
-}
-static bool nullable_equal(const char *a,const char *b) {
-  return a==NULL || b==NULL ? a==b : strcmp(a,b)==0;
 }
 static bool remote_delta(const runtime_instruction_job_t *j,
     const cog_instruction_manifest_t *a,const cog_instruction_manifest_t *b) {
