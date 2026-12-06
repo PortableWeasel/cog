@@ -235,7 +235,7 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
             config.session.max_payload_bytes = context * 16U;
         }
     }
-    if (pinned && options->workspace_root && !options->model_tools_disabled) {
+    if (pinned && durable && options->workspace_root && !options->model_tools_disabled) {
         config.tools.bindings = bindings;
         bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_runtime_activate_skill_tool, policy};
         bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_runtime_read_skill_resource_tool, policy};
