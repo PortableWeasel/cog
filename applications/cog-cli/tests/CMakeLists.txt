@@ -676,3 +676,8 @@ add_test(NAME cli-archived-fork COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/run_history_pages.py $<TARGET_FILE:cog-cli>
     $<TARGET_FILE:seed_history_page> ${CMAKE_BINARY_DIR})
 set_tests_properties(cli-archived-fork PROPERTIES TIMEOUT 60 LABELS "scenario")
+
+add_test(NAME cli-starter-role-skills COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/run_starter_roles.py $<TARGET_FILE:cog-cli>
+    ${PROJECT_SOURCE_DIR}/docs/configuration/starter ${PROJECT_BINARY_DIR})
+set_tests_properties(cli-starter-role-skills PROPERTIES TIMEOUT 60 LABELS "scenario")
