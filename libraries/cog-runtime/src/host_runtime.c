@@ -94,7 +94,7 @@ cog_result_t cli_host_plan(const cog_cli_host_runtime_config_t *config,
     p.lane_frame_bytes[COG_CLI_LANE_DELEGATE - 1U] = resolved->max_tool_output_bytes;
     size_t tasks;
     if (!host_product(p.task_bytes, p.children, &tasks) ||
-        !cli_wire_add(&tasks, 1024U + (config->resolve_profile ? 72U : 4U) * p.children)) return COG_ERROR_LIMIT;
+        !cli_wire_add(&tasks, 1024U + (config->resolve_profile ? 2052U : 4U) * p.children)) return COG_ERROR_LIMIT;
     if (tasks > p.lane_frame_bytes[COG_CLI_LANE_DELEGATE - 1U])
         p.lane_frame_bytes[COG_CLI_LANE_DELEGATE - 1U] = tasks;
     p.lane_frame_bytes[COG_CLI_LANE_MAILBOX - 1U] = 65536U + 512U;
@@ -3572,7 +3572,7 @@ static cog_result_t host_remote_delegate(cog_cli_host_runtime_t *r, cli_executor
     const char *tasks[CLI_HOST_MAX_CHILDREN]; size_t lengths[CLI_HOST_MAX_CHILDREN];
     if (!reader.valid || request.count == 0U || request.count > CLI_HOST_MAX_CHILDREN) return COG_ERROR_PROTOCOL;
     for (size_t i = 0U; i < request.count; ++i) tasks[i] = cli_wire_read_string(&reader, &lengths[i]);
-    char names[CLI_HOST_MAX_CHILDREN][65];
+    char names[CLI_HOST_MAX_CHILDREN][2048];
     const char *profiles[CLI_HOST_MAX_CHILDREN] = {0};
     if (reader.valid && reader.used < reader.length) {
         for (size_t i = 0; i < request.count; ++i) {

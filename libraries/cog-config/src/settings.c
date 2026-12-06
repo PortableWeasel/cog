@@ -845,6 +845,9 @@ static cog_result_t resolve_profile_agent(void *opaque, const char *path, const 
     struct profile_agents *agents = opaque;
     cog_settings_profile_t *profile = agents->profile;
     if (profile->agent_count == COG_SETTINGS_PROFILE_AGENTS_MAX) return COG_ERROR_LIMIT;
+    if (!cog_settings_v1_id(name, strlen(name))) return COG_ERROR_INVALID_ARG;
+    for (size_t i = 0; i < profile->agent_count; ++i)
+        if (!strcmp(profile->agents[i].name, name)) return COG_ERROR_INVALID_ARG;
     cog_settings_profile_agent_t *entry = &profile->agents[profile->agent_count++];
     memcpy(entry->name, name, strlen(name) + 1U);
     cog_config_txn_t *txn = agents->choice->txn;
@@ -859,7 +862,8 @@ static cog_result_t resolve_profile_agent(void *opaque, const char *path, const 
 }
 
 static cog_result_t resolve_v1_profile(cog_config_txn_t *txn, const char *name,
-    const char *model_override, const char *agent, cog_settings_profile_t *profile, cog_settings_limit_layers_t *layers)
+    const char *model_override, const char *agent, cog_settings_profile_t *profile, cog_settings_limit_layers_t *layers,
+    const cog_settings_overrides_t *overrides, cog_settings_selection_keys_t *keys)
 {
     cog_result_t rc = resolve_defaults(txn, profile);
     if (rc != COG_OK) return rc;
@@ -869,6 +873,7 @@ static cog_result_t resolve_v1_profile(cog_config_txn_t *txn, const char *name,
     if (!name) name = profile->profile_name;
     if (!*name) return COG_ERROR_NOT_FOUND;
     rc = record_value(txn, "profiles", name, "provider", &provider);
+    if (overrides && overrides->provider) provider = overrides->provider;
     if (rc == COG_OK) rc = resolve_connection(txn, provider, profile);
     if (rc == COG_OK) rc = record_value(txn, "profiles", name, "model", &model);
     if (rc != COG_OK) return rc;
@@ -881,19 +886,31 @@ static cog_result_t resolve_v1_profile(cog_config_txn_t *txn, const char *name,
     };
     if (agent && use_preferences) rc = consider_agent(&choice, agent);
     if (rc == COG_OK) {
-        rc = record_value(txn, "profiles", name, "agents", &value);
+        if (overrides && overrides->agents) value = overrides->agents;
+        else rc = record_value(txn, "profiles", name, "agents", &value);
         if (rc == COG_OK) rc = cog_settings_visit_array(value, resolve_profile_agent, &agents);
         else if (rc == COG_ERROR_NOT_FOUND) rc = COG_OK;
     }
     const char *selected = model_override ? model_override : choice.model[0] ? choice.model : model;
     if (rc == COG_OK) rc = cog_settings_v1_model(txn, provider, selected, profile, layers);
+    if (rc == COG_OK && keys) memcpy(keys->model, selected, strlen(selected) + 1U);
     if (rc == COG_OK && layers) memcpy(layers->model, selected, strlen(selected) + 1U);
     if (rc == COG_OK) rc = resolve_limits(txn, "profiles", name, &profile->limits,
                                            layers ? &layers->profile : NULL);
     if (rc != COG_OK) return rc;
-    rc = record_value(txn, "profiles", name, "system-prompt", &value);
+    if (overrides && overrides->prompt) {
+        value = overrides->prompt;
+        if (!*value) return COG_OK;
+    } else rc = record_value(txn, "profiles", name, "system-prompt", &value);
     if (rc == COG_ERROR_NOT_FOUND) return COG_OK;
-    if (rc == COG_OK) rc = copy_optional(txn, "prompts", value, "file", profile->system_prompt_file);
+    if (rc == COG_OK) {
+        const char *file;
+        rc = record_value(txn, "prompts", value, "file", &file);
+        if (rc == COG_OK) {
+            memcpy(profile->system_prompt_file, file, strlen(file) + 1U);
+            if (keys) memcpy(keys->prompt, value, strlen(value) + 1U);
+        }
+    }
     return rc;
 }
 
@@ -946,9 +963,38 @@ static cog_result_t profile_with_layers(const char *directory, const char *name,
     cog_result_t rc = cog_settings_load_committed(directory, &tree);
     if (rc == COG_OK) rc = cog_config_begin(tree, &txn);
     if (rc == COG_OK) {
-        if (cog_settings_v1_tree(txn)) rc = resolve_v1_profile(txn, name, model_override, NULL, &profile, layers);
+        if (cog_settings_v1_tree(txn)) rc = resolve_v1_profile(txn, name, model_override, NULL, &profile, layers, NULL, NULL);
         else rc = resolve_profile(txn, name, model_override, &profile, layers);
     }
+    cog_config_tree_free(tree);
+    if (rc == COG_OK) *out = profile;
+    return rc;
+}
+
+cog_result_t cog_settings_resolve_selection(const char *directory, const char *name,
+    const cog_settings_overrides_t *overrides, cog_settings_profile_t *out, cog_settings_selection_keys_t *keys)
+{
+    cog_settings_selection_keys_t selected = {0};
+    if (!directory || !out || !overrides) return COG_ERROR_NULL_PTR;
+    const char *ids[] = {name, overrides->provider, overrides->model,
+        overrides->prompt && *overrides->prompt ? overrides->prompt : NULL};
+
+    cog_config_tree_t *tree = NULL;
+    cog_config_txn_t *txn = NULL;
+    cog_settings_profile_t profile = {0};
+    cog_result_t rc = cog_settings_load_committed(directory, &tree);
+    if (rc == COG_OK) rc = cog_config_begin(tree, &txn);
+    if (rc == COG_OK) {
+        if (cog_settings_v1_tree(txn)) {
+            for (size_t i = 0; i < sizeof(ids)/sizeof(ids[0]); ++i)
+                if (ids[i] && !cog_settings_v1_id(ids[i],strlen(ids[i]))) rc = COG_ERROR_INVALID_ARG;
+            if (rc == COG_OK) rc = resolve_v1_profile(txn, name, overrides->model, NULL, &profile, NULL, overrides, &selected);
+        }
+        else if (!overrides->provider && !overrides->prompt && !overrides->agents)
+            rc = resolve_profile(txn, name, overrides->model, &profile, NULL);
+        else rc = COG_ERROR_UNSUPPORTED;
+    }
+    if (rc == COG_OK && keys) *keys = selected;
     cog_config_tree_free(tree);
     if (rc == COG_OK) *out = profile;
     return rc;
@@ -970,9 +1016,10 @@ cog_result_t cog_settings_resolve_profile_limits(const char *directory, const ch
     return rc;
 }
 
-cog_result_t cog_settings_resolve_agent(const char *directory, const char *name,
-    const char *profile_override, const char *model_override, cog_settings_agent_t *out)
+cog_result_t cog_settings_resolve_agent_selection(const char *directory, const char *name,
+    const char *profile_override, const char *model_override, cog_settings_agent_t *out, cog_settings_selection_keys_t *keys)
 {
+    cog_settings_selection_keys_t selected = {0};
     if (!directory || !name || !out) return COG_ERROR_NULL_PTR;
     cog_settings_agent_t agent = {0};
     cog_config_tree_t *tree = NULL;
@@ -999,12 +1046,19 @@ cog_result_t cog_settings_resolve_agent(const char *directory, const char *name,
         } else if (rc == COG_ERROR_NOT_FOUND) rc = COG_OK;
     }
     if (rc == COG_OK) {
-        if (versioned) rc = resolve_v1_profile(txn, profile_override, model_override, name, &agent.profile,NULL);
+        if (versioned) rc = resolve_v1_profile(txn, profile_override, model_override, name, &agent.profile,NULL, NULL, &selected);
         else rc = resolve_profile(txn, profile_override, model_override, &agent.profile,NULL);
     }
     cog_config_tree_free(tree);
+    if (rc == COG_OK && keys) *keys = selected;
     if (rc == COG_OK) *out = agent;
     return rc;
+}
+
+cog_result_t cog_settings_resolve_agent(const char *directory, const char *name,
+    const char *profile_override, const char *model_override, cog_settings_agent_t *out)
+{
+    return cog_settings_resolve_agent_selection(directory,name,profile_override,model_override,out,NULL);
 }
 
 cog_result_t cog_settings_resolve_defaults(const char *directory, cog_settings_profile_t *out)

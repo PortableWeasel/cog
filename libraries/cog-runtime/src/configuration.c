@@ -26,6 +26,7 @@ typedef enum configuration_origin {
 struct cog_cli_configuration {
     cog_cli_options_t options;
     size_t request_body_limit;
+    char selection[2048];
     const cog_endpoint_t *resolved_endpoint;
     bool instruction_attached;
     cog_cli_instruction_capsule_t instructions;
@@ -642,6 +643,7 @@ cog_result_t cog_cli_configuration_clone_new(cog_cli_configuration_t **out,
     c->options.credential_read = NULL; c->options.credential_arg = NULL;
     c->generation = current->generation; c->tool_mask = current->tool_mask;
     c->resolved_endpoint = current->resolved_endpoint;
+    memcpy(c->selection,current->selection,sizeof(c->selection));
     c->endpoint_present = current->endpoint_present; c->origin = ORIGIN_CLONE;
     cog_result_t rc = copy_option_strings(c);
     if (rc != COG_OK) { cog_cli_configuration_free(c); return rc; }
@@ -1598,4 +1600,16 @@ const cog_cli_instruction_capsule_t *cli_configuration_instruction_capsule(
 uint64_t cli_configuration_generation(const cog_cli_configuration_t *c)
 {
     return c == NULL ? 0U : c->generation;
+}
+
+cog_result_t cli_configuration_set_selection(cog_cli_configuration_t *c, const char *json)
+{
+    if (!c || !json) return COG_ERROR_NULL_PTR;
+    if (strlen(json) >= sizeof(c->selection)) return COG_ERROR_LIMIT;
+    strcpy(c->selection,json);
+    return COG_OK;
+}
+const char *cli_configuration_selection(const cog_cli_configuration_t *c)
+{
+    return c && *c->selection ? c->selection : NULL;
 }

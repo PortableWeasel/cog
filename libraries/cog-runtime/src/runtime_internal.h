@@ -94,6 +94,9 @@ extern const cog_tool_t cli_runtime_reply_tool;
 extern const cog_tool_table_t cli_runtime_reply_tools;
 extern const cog_tool_t cli_runtime_child_result_tool;
 extern const cog_tool_table_t cli_runtime_child_result_tools;
+cog_result_t cli_runtime_operator_selection(cog_runtime_t *r, const cog_runtime_provider_config_t *provider,
+    const cog_instruction_snapshot_t *instructions, const cog_runtime_limits_t *limits);
+
 struct cog_runtime_instruction_change {
   cog_runtime_t *runtime;
   cog_instruction_snapshot_t *snapshot;

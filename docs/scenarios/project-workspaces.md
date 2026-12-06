@@ -39,3 +39,25 @@ parent's project binding and inspect its pinned store. A matching child
 checkpoint must name that parent. Independent sessions in the same store do
 not become children. The installed project-history consumer exercises these
 reads while the root still owns its live session.
+
+A project headless owner started from versioned settings exposes its effective
+session selection with `cog session-config [--project ABS] --session ID`.
+For a global project omit `--project`. The result contains a positive
+`revision`, the preset, provider, local model and prompt definition keys,
+and ordered agent keys. An empty prompt or agent array clears that choice.
+
+Supply `--if-revision N --set JSON` to atomically replace the five selection
+fields while the session is idle. A controller can also pass the decimal
+`--incarnation N` from the live project endpoint. Both comparisons execute
+in the owning process. A busy owner returns `again`. A stale revision or
+incarnation returns `invalid-state`. The owner preflights the proposed
+provider against the history and publishes a new instruction context before
+acknowledgement. An interrupted publication reconciles its write-ahead
+manifest against durable context bindings on resume. A stopped session's
+committed selection can be read without a live owner.
+
+For a delegated task, omit `profile` to inherit the session or name a saved
+preset. The optional `config` object overrides any of `provider`, `model`,
+`prompt` and `agents` for that child within its granted tool ceiling.
+The `cli-chat-completions-history` scenario checks the next provider request
+and child request after a live edit, stale updates, and resume.

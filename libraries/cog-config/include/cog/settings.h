@@ -130,6 +130,23 @@ cog_result_t cog_settings_resolve_provider(const char *directory, const char *na
 cog_result_t cog_settings_resolve_profile(const char *directory, const char *name,
     const char *model_override, cog_settings_profile_t *out);
 
+/** Local definition keys corresponding to the resolved v1 service outputs. */
+typedef struct cog_settings_selection_keys {
+    char model[COG_SETTINGS_NAME_CAPACITY];
+    char prompt[COG_SETTINGS_NAME_CAPACITY];
+} cog_settings_selection_keys_t;
+
+/** Optional local overrides of a committed v1 profile. NULL fields inherit.
+ * An empty prompt removes it. agents is an ordered JSON array of IDs. */
+typedef struct cog_settings_overrides {
+    const char *provider, *model, *prompt, *agents;
+} cog_settings_overrides_t;
+
+/** Resolve a private session/child selection without writing an editor draft
+ * or changing the defaults. Output is unchanged on failure. */
+cog_result_t cog_settings_resolve_selection(const char *directory, const char *name,
+    const cog_settings_overrides_t *overrides, cog_settings_profile_t *out, cog_settings_selection_keys_t *keys);
+
 /** @brief Numeric inputs captured from the same committed revision as the selected profile.
  * Zero token capacities denote absent metadata. Defaults/profile apply to v1 policies.
  * Legacy provider and offering policies retain their own slots. model names the
@@ -166,6 +183,9 @@ typedef struct cog_settings_agent {
  */
 cog_result_t cog_settings_resolve_agent(const char *directory, const char *name,
     const char *profile_override, const char *model_override, cog_settings_agent_t *out);
+/** Resolve an agent and return its local model and prompt definition keys. */
+cog_result_t cog_settings_resolve_agent_selection(const char *directory, const char *name,
+    const char *profile_override, const char *model_override, cog_settings_agent_t *out, cog_settings_selection_keys_t *keys);
 
 /** @brief Resolve only the version 1 shared defaults from one committed read.
  * profile_name is the default profile ID when defined. Legacy or absent

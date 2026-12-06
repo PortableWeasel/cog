@@ -106,7 +106,7 @@ cog_result_t cog_runtime_settings_snapshot_new(cog_instruction_snapshot_t **out,
   if (sources->profile_agent_count && !sources->profile_agents) return COG_ERROR_NULL_PTR;
   const size_t expected = (sources->system_prompt_file ? 1U : 0U) +
       (sources->agent_file ? 1U : 0U) + sources->profile_agent_count;
-  if (!expected || ((sources->agent_file == NULL) != (selection->agent_name == NULL)) ||
+  if (((sources->agent_file == NULL) != (selection->agent_name == NULL)) ||
       sources->catalog_generation == 0U)
     return COG_ERROR_INVALID_ARG;
   if (expected >= limits->max_sources) return COG_ERROR_LIMIT;

@@ -4,6 +4,7 @@
 #include "settings_command.h"
 #include "tool_output_command.h"
 #include "project_command.h"
+#include "session_config.h"
 #include "terminal_runtime.h"
 #include <string.h>
 #include "host_output.h"
@@ -123,6 +124,7 @@ static const host_role_run_fn host_roles[] = {
 int main(int argc, char **argv)
 {
     if (argc > 1 && strcmp(argv[1], "tool-output") == 0) return cog_cli_tool_output_command(argc - 2, argv + 2);
+    if (argc > 1 && !strcmp(argv[1], "session-config")) return cog_cli_session_config(argc - 2, argv + 2);
     if (argc > 1 && strcmp(argv[1], "config") == 0) return cog_cli_settings_command(argc - 2, argv + 2);
     if (argc > 1 && strcmp(argv[1], "project") == 0) return cog_cli_project_command(argc - 2, argv + 2);
     cog_cli_project_launch_t launch = {0};
@@ -146,11 +148,27 @@ int main(int argc, char **argv)
     rc = cog_cli_host_options_open(&host_options, argc, argv, &status);
     if (rc == COG_ERROR_ABORTED) { rc = COG_OK; goto done; }
     if (rc != COG_OK) { status = 2; goto done; }
+    bool explicit_selection = host_options.profile || host_options.agent ||
+        (host_options.application.explicit_options & COG_CLI_OPT_MODEL);
     rc = cog_cli_project_select(&launch, &host_options);
     if (rc != COG_OK) goto done;
     options = host_options.application;
     cog_cli_saved_selection_t selection = {0};
-    if (host_options.profile || host_options.agent) {
+    cli_session_selection_t stored = {0};
+    if (launch.project && options.session_action == COG_CLI_SESSION_RESUME) {
+        rc = cog_project_session_prepare(launch.project,options.source_session_id,host_options.folder_id,true,&launch.binding);
+        if (rc != COG_OK) goto done;
+        int dir = cli_selection_dir(launch.binding.store);
+        if (dir < 0) { rc = COG_ERROR_IO; goto done; }
+        rc = cli_selection_read(dir,launch.project,options.source_session_id,&stored);
+        close(dir);
+        if (rc != COG_OK && rc != COG_ERROR_NOT_FOUND) goto done;
+        rc = COG_OK;
+    }
+    if (stored.revision && !explicit_selection) {
+        rc = cli_selection_load(&stored,&options,&selection);
+        selection.session_revision = stored.revision;
+    } else if (host_options.profile || host_options.agent) {
         rc = cog_cli_load_selection(host_options.profile, host_options.agent, &options, &selection);
     } else if (host_options.role == COG_CLI_HOST_STANDALONE ||
         host_options.role == COG_CLI_HOST_HEADLESS) {
@@ -163,6 +181,11 @@ int main(int argc, char **argv)
         fputs(rc == COG_ERROR_NOT_FOUND ? "cog-cli: unknown saved profile, model, agent or required reference\n" :
             "cog-cli: could not resolve saved settings\n", stderr);
         goto done;
+    }
+    if (explicit_selection && stored.revision) {
+        if (stored.revision == UINT64_MAX) { rc=COG_ERROR_LIMIT; goto done; }
+        selection.session_revision = stored.revision+1;
+        selection.replace_session = true;
     }
     if (launch.project) {
         host_options.runtime.project = launch.project;
