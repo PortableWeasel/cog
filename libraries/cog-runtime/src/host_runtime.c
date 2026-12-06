@@ -1736,6 +1736,12 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
     cog_cli_delegation_context_t *context;
     rc = cog_cli_delegation_context_new(&context, root->app, r, NULL, 0U, 0U,
         bounds.mailbox_entries, bounds.mailbox_bytes); if (rc != COG_OK) goto fail;
+    if (!root->app->runtime_resolved && r->delegation_capabilities.named_profiles) {
+        /* Legacy prompts are serialized once. Refresh after assigning the
+         * coordinator and its committed-profile catalog. */
+        rc = cog_cli_tools_json(root->app);
+        if (rc != COG_OK) goto fail;
+    }
     cog_session_config_t session = {.max_nodes = 1U, .max_payload_bytes = 1024U,
         .max_tool_calls_per_message = 1U};
     rc = cog_session_new(&r->control_session, &session); if (rc != COG_OK) goto fail;
