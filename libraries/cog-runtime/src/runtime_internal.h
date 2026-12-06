@@ -6,11 +6,15 @@
 #include "host_runtime.h"
 #include "instruction_transfer.h"
 #include <cog/instruction_codec.h>
+
+const char *cli_runtime_tool_call_help(const cog_tool_t *tool);
 typedef struct runtime_instruction_job runtime_instruction_job_t;
 typedef struct runtime_snapshot_cache {
   uint64_t context_id;
   cog_instruction_snapshot_t *snapshot;
 } runtime_snapshot_cache_t;
+enum { CLI_WORKSPACE_PROMPT_TOOLS = 5 };
+
 struct cog_runtime {
   cog_cli_app_t *app;
   cog_toolkit_validator_t *validator;
@@ -44,6 +48,7 @@ struct cog_runtime {
   size_t disabled_tool_count;
   cog_prompt_tool_binding_t *prompt_bindings;
   cog_tool_t prompt_delegate, prompt_activate, prompt_resource, prompt_reply;
+  cog_tool_t prompt_workspace[CLI_WORKSPACE_PROMPT_TOOLS];
   char delegate_schema[8192], activate_schema[8192], resource_schema[8192], reply_schema[4096];
   char *tools_json_scratch;
   cog_runtime_scope_binding_t *scope_bindings;

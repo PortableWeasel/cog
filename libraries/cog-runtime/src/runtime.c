@@ -140,6 +140,30 @@ static const cog_tool_t *project_skill_names(cog_runtime_t *r, const cog_tool_t 
       &r->prompt_activate, r->activate_schema, sizeof(r->activate_schema));
 }
 
+/* Model-facing descriptions leave the authenticated snapshot descriptors intact. */
+static const char *const workspace_call_help[CLI_WORKSPACE_PROMPT_TOOLS] = {
+  "Read a workspace file with a nonempty relative path, e.g. {\"path\":\"README.md\"}.",
+  "Search literal text. Use {\"pattern\":\"text\"} for the current scope, or a nonempty relative path. Omit path for a wide search.",
+  "Replace one exact match. Read first, then pass path, old and new as strings.",
+  "Run one shell command. Omit cwd for the current directory or pass a nonempty relative directory.",
+  "Start one background command. Omit cwd or pass a nonempty relative directory. Keep the returned job_id.",
+};
+
+static size_t workspace_call_index(const cog_tool_t *tool)
+{
+  if (tool == &cog_workspace_start_background_tool) return CLI_WORKSPACE_PROMPT_TOOLS - 1U;
+  for (size_t i = 0U; i < cog_workspace_tools.count && i < CLI_WORKSPACE_PROMPT_TOOLS - 1U; i++)
+    if (tool == &cog_workspace_tools.tools[i]) return i;
+  return CLI_WORKSPACE_PROMPT_TOOLS;
+}
+
+const char *cli_runtime_tool_call_help(const cog_tool_t *tool)
+{
+  size_t index = workspace_call_index(tool);
+  return index < CLI_WORKSPACE_PROMPT_TOOLS ? workspace_call_help[index] :
+      "Use the advertised tool and send one JSON object with the required fields and types.";
+}
+
 static void restrict_prompt_tools(cog_runtime_t *r, cog_prompt_bundle_t *prompt,
                                   bool for_model) {
   const bool project = for_model && r->prompt_bindings != NULL;
@@ -158,6 +182,13 @@ static void restrict_prompt_tools(cog_runtime_t *r, cog_prompt_bundle_t *prompt,
         (binding.descriptor == &cog_runtime_delegation_tools.tools[1] ||
          binding.descriptor == &cog_runtime_delegation_tools.tools[2])) continue;
     r->prompt_bindings[count++] = binding;
+    size_t workspace_index = workspace_call_index(binding.descriptor);
+    if (project && workspace_index < CLI_WORKSPACE_PROMPT_TOOLS) {
+      cog_tool_t *projected = &r->prompt_workspace[workspace_index];
+      *projected = *binding.descriptor;
+      projected->description = workspace_call_help[workspace_index];
+      r->prompt_bindings[count - 1U].descriptor = projected;
+    }
     if (project && binding.descriptor == &cog_runtime_delegation_tools.tools[1])
       r->prompt_bindings[count - 1U].descriptor = &cli_runtime_send_tool;
     if (binding.descriptor == &cog_runtime_delegation_tools.tools[0]) {
@@ -175,9 +206,11 @@ static void restrict_prompt_tools(cog_runtime_t *r, cog_prompt_bundle_t *prompt,
       child_result_policy != COG_PROMPT_TOOL_DENY) {
     const char *ids[CLI_HOST_MAX_CHILDREN];
     size_t n = cli_host_waiting_requests(delegation->coordinator, r->app, ids, CLI_HOST_MAX_CHILDREN);
-    const cog_tool_t *reply = project_enum(&cli_runtime_reply_tool,
-        "\"request_id\":{\"type\":\"string\"", ids, n, &r->prompt_reply, r->reply_schema, sizeof(r->reply_schema));
-    r->prompt_bindings[count++] = (cog_prompt_tool_binding_t){reply, child_result_policy};
+    if (n) {
+      const cog_tool_t *reply = project_enum(&cli_runtime_reply_tool,
+          "\"request_id\":{\"type\":\"string\"", ids, n, &r->prompt_reply, r->reply_schema, sizeof(r->reply_schema));
+      r->prompt_bindings[count++] = (cog_prompt_tool_binding_t){reply, child_result_policy};
+    }
   }
   if (project && caps.durable_results && child_result_policy != COG_PROMPT_TOOL_DENY)
     r->prompt_bindings[count++] = (cog_prompt_tool_binding_t){

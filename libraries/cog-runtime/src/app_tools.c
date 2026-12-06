@@ -405,14 +405,17 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
     const cog_tool_t *descriptor=NULL;
     const cog_tool_table_t *execution_table = table == &cog_cli_delegation_tools &&
         strcmp(call->name,cli_runtime_send_tool.name) == 0 ? &cli_runtime_send_tools : table;
-    bool background_conflict = false;
+    bool background_conflict = false, configuration_conflict = false;
     bool launch=binding==COG_OK && table==cli_runtime_job_table(&cog_workspace_start_background_tool);
     if(!denied && runtime!=NULL && runtime->validator!=NULL){
         cog_result_t valid=cog_tool_table_lookup(execution_table,call->name,&descriptor);
         if(valid==COG_OK)valid=cog_toolkit_validate(runtime->validator,descriptor,call->arguments,call->arguments_len);
         if(valid!=COG_OK){
-            const char *why=cog_cli_result_name(valid);
-            cog_result_t saved=record_result(app,valid,why,strlen(why),false,false,false,0,COG_TOOL_EXECUTION_PROPOSED);
+            const char *help = cli_runtime_tool_call_help(descriptor);
+            char message[256];
+            snprintf(message, sizeof(message), "Tool was not executed (%s). %s Correct the arguments and send a new call.",
+                     cog_cli_result_name(valid), help);
+            cog_result_t saved=record_result(app,valid,message,strlen(message),false,false,false,0,COG_TOOL_EXECUTION_PROPOSED);
             return saved==COG_OK?cli_execution_barrier(app,CLI_AFTER_TOOL_SAVE,CLI_POLICY,next):saved;
         }
         if (runtime->background_id && !(launch && app->execution)) {
@@ -429,7 +432,10 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
                 background_conflict = true;
             }
         }
-        if(launch && runtime->future_provider!=NULL)denied=true;
+        if (launch && runtime->future_provider != NULL) {
+            configuration_conflict = true;
+            denied = true;
+        }
     }
     if (!denied && effective_policy == COG_CLI_TOOL_POLICY_ASK &&
         app->policy_decision != COG_TOOLKIT_POLICY_ALLOW) {
@@ -468,9 +474,17 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
         return cli_execution_barrier(app, CLI_AFTER_CONTROL, CLI_POLICY, next);
     }
     if (denied) {
-        const char *text = background_conflict
-            ? "Tool was not executed: a workspace background job is active. Wait for completion before retrying."
-            : "Tool was not executed: policy denied or durable workspace unavailable.";
+        const char *text = "Tool was not executed: session policy denied the call. Choose an allowed action.";
+        if (app->cancelling || app->shutdown)
+            text = "Tool was not executed: the turn was cancelled or is shutting down.";
+        else if (binding != COG_OK)
+            text = "Tool was not executed: this tool is unavailable here. Use a tool advertised for this request.";
+        else if (!app->store)
+            text = "Tool was not executed: the session has no durable store.";
+        else if (background_conflict)
+            text = "Tool was not executed: a workspace background job is active. Check background_status and wait for completion before retrying.";
+        else if (configuration_conflict)
+            text = "Tool was not executed: a session configuration change is pending. Retry after it takes effect.";
         cog_tool_execution_state_t state = COG_TOOL_EXECUTION_PROPOSED;
         cog_result_t rc = cog_session_tool_state(app->session, app->assistant, call->id, &state);
         if (rc != COG_OK) return rc;

@@ -81,18 +81,18 @@ static cog_result_t copy_settings_source(cog_instruction_source_t *source)
 #define COG_HISTORY_GUIDE "Use summaries, tool results and found files as evidence. Cog retains original messages.\n"
 static const char cog_text_guide[] = COG_SESSION_INTRO COG_HISTORY_GUIDE;
 static const char cog_tool_guide[] =
-    COG_SESSION_INTRO "Use advertised tools and their JSON schemas. Use workspace-relative paths. Read before editing.\n"
+    COG_SESSION_INTRO "Use advertised tools and send a JSON object with the required fields. Use nonempty workspace-relative paths. Omit optional path or cwd for the current scope. Read before editing.\n"
     "Send one tool call and wait for its result. Batch independent reads only when parallel calls are enabled. "
     "Cog puts the applicable AGENTS.md rules in your prompt automatically. If a result says 'instruction context changed', that call did not run. "
     "Follow the new rules and issue a fresh call if needed. Keep earlier completed results.\n"
     "Separate edits and commands. Once the work is verified, report the result. On failure or truncation with side_effects_possible=true, inspect the state "
     "before retrying. During a workspace background job, wait before edits, commands or scope changes. "
     "Check background_status.\n"
-    "Call activate_skill or read_skill_resource alone and wait. Use an advertised skill name and "
-    "a package-relative resource path.\n"
-    "For delegate, send tasks as an array of objects with a task string. Omit profile to inherit or name a saved "
+    "Activate a listed skill before reading its resources. Call each instruction tool alone and wait. "
+    "Use a package-relative resource path.\n"
+    "For delegate, pass {\"tasks\":[{\"task\":\"Inspect the file\"}]}. Omit profile to inherit or name a saved "
     "profile. Omit agent to use its role. Foreground tasks return here. Background children ask via send_message "
-    "with agent_id=parent and wait_for_reply=true. Parents use reply_to_child with the request_id. "
+    "with agent_id=parent and wait_for_reply=true. Reply with reply_to_child only when a child supplies a request_id. "
     "Read child results with the returned session_id and next_offset.\n"
     COG_HISTORY_GUIDE;
 

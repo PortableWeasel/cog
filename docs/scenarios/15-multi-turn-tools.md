@@ -76,6 +76,16 @@ CTest: `scenario-test_15_multi_turn_tools`.
 - Test traversal/symlink/absolute paths and disabled command descriptor before effects. No unsolicited tool can bypass no-store mode, absent workspace root or command enablement.
 - OVERFLOW copying a denied result repeats only copying; constructor NOMEM leaves *exec=NULL and zero effects.
 
+### Workspace arguments and current child requests
+
+A root search uses a literal pattern and omits its optional path. A supplied path
+and a supplied command working directory use nonempty workspace-relative strings.
+The provider gets that guidance in the tool descriptions. An invalid search
+argument returns corrective guidance before execution. The history fixture sends
+an empty path, then retries with the path omitted and checks the search result.
+The same fixture checks that a parent sees the reply tool only after a child
+requests a reply, with the outstanding request ID in the schema.
+
 ## A workspace call selects new instructions
 
 A session can start with only a saved prompt. A read of `team/sample.txt` discovers

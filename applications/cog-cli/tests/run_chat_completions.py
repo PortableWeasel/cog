@@ -235,6 +235,18 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
             elif last.get("tool_call_id") == "blocked-edit":
                 assert "workspace background job is active" in text
                 assert "side_effects_possible=false" in text
+            elif text == "Search from the current workspace":
+                search = next(t["function"] for t in req["tools"] if t["function"]["name"] == "search")
+                assert "Omit path" in search["description"]
+                assert search["parameters"]["properties"]["path"]["minLength"] == 1
+                delta, finish = tool_answer("search", {"pattern": "workspace launch marker", "path": ""}, "empty-search-path")
+            elif last.get("tool_call_id") == "empty-search-path":
+                assert "invalid-argument" in text and "Omit path" in text
+                assert "side_effects_possible=false" in text
+                delta, finish = tool_answer("search", {"pattern": "workspace launch marker"}, "current-scope-search")
+            elif last.get("tool_call_id") == "current-scope-search":
+                assert "status=ok" in text and "launch-marker.txt" in text
+                delta = {"content": "Search launched"}
             elif text == "Read the nested team file":
                 delta, finish = tool_answer("read_file", {"path": "team/sample.txt"}, "team-request")
             elif last.get("tool_call_id") == "team-request":
@@ -250,7 +262,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 if foreground:
                     tasks = [{"task": "Ask from a foreground task"}]
                 names = {entry["function"]["name"] for entry in req["tools"]}
-                assert "reply_to_child" in names and "receive_messages" not in names and "send_message" not in names
+                assert {"reply_to_child", "receive_messages", "send_message"}.isdisjoint(names)
                 delta, finish = tool_answer("delegate", {"background": not foreground, "tasks": tasks}, "callbacks")
             elif text == "Send a progress note":
                 delta, finish = tool_answer("send_message", {"agent_id": "parent", "message": "Progress note"}, "notify")
@@ -431,8 +443,12 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         assert "Review findings carefully." in initial["messages"][0]["content"]
         replies = {m["tool_call_id"]: m["content"] for m in continuation["messages"] if m["role"] == "tool"}
         assert "team fixture" in replies["allowed_read"]
-        assert "policy denied" in replies["unsolicited_edit"]
+        assert "unavailable" in replies["unsolicited_edit"] or "policy denied" in replies["unsolicited_edit"]
         assert sample.read_text() == "team fixture"
+
+        (root / "launch-marker.txt").write_text("workspace launch marker")
+        assert run("--profile", "pinned", *common, "--session", "tool-launch",
+                   "--prompt", "Search from the current workspace") == "Search launched\n"
 
         # The first workspace-owned source can be below a settings-only startup scope.
         assert run("--profile", "pinned", *common, "--session", "nested-scope",

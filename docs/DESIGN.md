@@ -310,7 +310,8 @@ source. Inspection decodes the selected saved binding with fixed bounds and
 returns the ordered fragments without reopening source files. At provider
 compile time, Cog uses the eligible pinned skill catalog, committed profile
 names and the current branch's pending reply IDs to describe relevant tool
-values. These projections are borrowed for request compilation. The pinned
+values. The reply tool is advertised while a child request is pending. Workspace
+descriptions show valid path syntax and defaults for omitted parameters. These projections are borrowed for request compilation. The pinned
 descriptors and the execution-time grants remain authoritative.
 
 Complete tool calls are admitted against the saved assistant proposal. Persist
