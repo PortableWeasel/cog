@@ -141,6 +141,9 @@ cog_result_t cli_runtime_compile(cog_cli_app_t *app,
                                  cog_provider_request_t *request);
 cog_result_t cli_runtime_scope(cog_cli_app_t *app,
                                const cog_message_tool_call_t *call);
+/** A verified scope resolution can introduce AGENTS.md under the bound workspace root. */
+cog_result_t cli_runtime_instruction_prepare(cog_runtime_instruction_change_t **out,
+    cog_runtime_t *runtime, const cog_instruction_snapshot_t *snapshot, bool resolved_scope);
 /** Advance instruction resolution. A denied or missing tool scope is retained
  * for the originating tool call to report before any effect. */
 cog_result_t cli_runtime_instruction_progress(cog_runtime_t *runtime);

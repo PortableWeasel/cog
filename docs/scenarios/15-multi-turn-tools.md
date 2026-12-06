@@ -76,6 +76,21 @@ CTest: `scenario-test_15_multi_turn_tools`.
 - Test traversal/symlink/absolute paths and disabled command descriptor before effects. No unsolicited tool can bypass no-store mode, absent workspace root or command enablement.
 - OVERFLOW copying a denied result repeats only copying; constructor NOMEM leaves *exec=NULL and zero effects.
 
+## A workspace call selects new instructions
+
+A session can start with only a saved prompt. A read of `team/sample.txt` discovers
+`team/AGENTS.md` through the configured workspace reader. The runtime records a
+denial for the original call and for any remaining calls from that proposal. The
+next request includes the new instructions and those correlated results. The
+assistant can issue a fresh read and use its result. Earlier completed calls
+retain their effects. On a failed or truncated effectful call, the assistant
+checks the result's `side_effects_possible` flag and inspects the workspace
+before attempting the operation again.
+
+The CLI fixture `cli-chat-completions-history` exercises the first nested
+workspace source. `runtime-native-instructions` checks that each pending call
+receives its own result under both local and native execution.
+
 ## R17: Context, token, turn, output and tool-round limits
 
 - Finite nonzero max_tokens and explicit context/turn/tool bounds are admission conditions. Explicit zero is invalid, not a default when present. Limit exhaustion cannot silently prune history or switch model.
