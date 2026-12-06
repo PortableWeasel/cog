@@ -239,7 +239,7 @@ static cog_result_t record_result(cog_cli_app_t *app, cog_result_t status,
     cog_message_tool_call_t *call = &app->call_views[app->tool_index];
     char preview[TOOL_PREVIEW_BYTES + 256U];
     bool streamed = app->artifact_observed && app->tool_done && expected == COG_TOOL_EXECUTION_STARTED;
-    size_t limit = tool_preview_limit(app);
+    size_t limit = cli_tool_preview_limit(app);
     if ((streamed ? app->artifact_total : length) > limit) {
         cog_result_t described = summarize_tool_output(app, output, length, streamed, truncated, limit, preview, &length);
         if (described != COG_OK) return described;

@@ -43,7 +43,7 @@ static void copy_tool_tail(const cog_cli_app_t *app, char *destination, size_t b
     memcpy(destination + first, app->artifact_tail, bytes - first);
 }
 
-static size_t tool_preview_limit(const cog_cli_app_t *app)
+size_t cli_tool_preview_limit(const cog_cli_app_t *app)
 {
     size_t n = app->opts.max_tool_output_bytes, calls = app->call_count ? app->call_count : 1U;
     if (n > TOOL_PREVIEW_BYTES) n = TOOL_PREVIEW_BYTES;

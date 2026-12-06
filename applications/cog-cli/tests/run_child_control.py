@@ -31,14 +31,14 @@ def answer(request):
         phase, letter = task.split()
         assert phase in ("initial", "steered", "resumed") and letter in ("a", "b"), task
         if rows[-1]["role"] == "tool":
-            assert task == "resumed a", (task, rows[-1])
-            return {"content": "Finished a"}
+            assert task == "resumed b", (task, rows[-1])
+            return {"content": long_reply}
         counts[task] += 1
         # Each command records execution outside the conversation. Old commands
-        # stay busy until cancelled, including the final one for child b.
+        # stay busy until cancelled, including the final one for child a.
         command = f"printf x >> {phase}-{letter}; printf progress-{phase}-{letter}; "
-        if task == "resumed a":
-            command += "while [ ! -f finish-a ]; do sleep 0.05; done"
+        if task == "resumed b":
+            command += "while [ ! -f finish-b ]; do sleep 0.05; done"
         else:
             command += "sleep 120"
         return {"content": "Working on " + task, **calls("run_command", [{"command": command}], phase)}
@@ -79,12 +79,14 @@ def answer(request):
     if "end-0" not in replies:
         assert all(success(f"resume-{i}")["accepted"] for i in range(2))
         entered("resumed")
-        return control("terminate", "end", targets=(1,))
+        return control("terminate", "end", targets=(0,))
     assert success("end-0")["accepted"]
-    if any("Finished a" in (row.get("content") or "") for row in rows if row.get("name", "").endswith("-result")):
-        # Query a fabricated ID even if the finished group is already retired.
+    if "read-completed-0" in replies:
+        assert "status=ok" in replies["read-completed-0"] and long_reply[:60] in replies["read-completed-0"]
         return calls("child_status", [{"agent_id": "987654"}], "stale")
-    (root / "finish-a").touch()
+    if any("read_child_result" in (row.get("content") or "") for row in rows if row.get("name", "").endswith("-result")):
+        return calls("read_child_result", [{"session_id": members[1]["session"]}], "read-completed")
+    (root / "finish-b").touch()
     return {"content": "Awaiting the surviving child"}
 
 
@@ -111,6 +113,7 @@ class Model(http.server.BaseHTTPRequestHandler):
 
 cli, build = map(lambda value: Path(value).resolve(), sys.argv[1:3])
 counts, errors, finished = collections.Counter(), [], threading.Event()
+long_reply = "Durable native result. " * 170
 with tempfile.TemporaryDirectory(prefix="ctl-", dir=build) as tmp, \
         http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
     root = Path(tmp)

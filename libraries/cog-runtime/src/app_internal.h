@@ -153,6 +153,7 @@ cog_result_t cli_finish_tool_round_limit(cog_cli_app_t *app);
  * published. Failure returns IO before execution construction/STARTED; ordinary
  * drain denies the still-PROPOSED call without executing it. */
 cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next);
+size_t cli_tool_preview_limit(const cog_cli_app_t *app);
 cog_result_t cog_cli_tools_cancel(cog_cli_app_t *app);
 cog_result_t cog_cli_drain(cog_cli_app_t *app);
 cog_result_t cog_cli_clock(uint64_t *now);

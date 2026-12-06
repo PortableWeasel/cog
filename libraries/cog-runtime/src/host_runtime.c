@@ -530,10 +530,11 @@ static cog_result_t manage_child(cog_cli_host_runtime_t *r, cli_delegation_handl
     if (h->operation == CLI_CHILD_STATUS) {
         cli_wire_writer_t measure;
         size_t tail = CLI_HOST_STATUS_BYTES;
+        size_t capture = cli_tool_preview_limit(h->context->app);
         do {
             measure = (cli_wire_writer_t){NULL,0U,true};
             child_status_json(r,h,&measure,tail);
-            if (measure.valid && measure.used < h->output.capacity) break;
+            if (measure.valid && measure.used <= capture && measure.used < h->output.capacity) break;
             if (!h->destination || !tail) return COG_ERROR_LIMIT;
             tail /= 2U;
         } while (true);
