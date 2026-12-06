@@ -381,6 +381,8 @@ static cog_result_t send_request(cog_provider_t *base,
     p->used_receive = false;
     p->stream = r->stream;
     p->requested_outputs = r->requested_outputs;
+    p->pcm_bytes = p->audio_tail_size = 0;
+    p->audio_pending = false;
     p->line_len = 0U;
     p->frame_len = 0U;
     p->body_offset = 0U;

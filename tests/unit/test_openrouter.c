@@ -1258,8 +1258,62 @@ static void media_turn(void)
     }
 }
 
+static void audio_turn(void)
+{
+    static const char audio[] =
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"spoken: \",\"audio\":{"
+        "\"id\":\"clip\",\"transcript\":\"Hi\",\"data\":\"A\"}}}]}\n\n"
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"audio\":{\"data\":\"AEC/w==\"}},\"finish_reason\":\"stop\"}]}\n\n"
+        "data: [DONE]\n\n";
+    cog_model_t offering = model;
+    offering.capabilities |= COG_MODEL_CAPABILITY_AUDIO_OUTPUT;
+    cog_model_table_t table = {&offering,1U};
+    cog_endpoint_t target = endpoint;
+    target.models = &table;
+    cog_provider_request_t r = request;
+    r.requested_outputs = COG_MODEL_CAPABILITY_TEXT_OUTPUT | COG_MODEL_CAPABILITY_AUDIO_OUTPUT;
+    cog_provider_t *p = NULL;
+    assert(cog_provider_connect(&target,&p)==COG_OK);
+    r.stream = false;
+    expect_preflight(p,&r,COG_PROVIDER_PREFLIGHT_COMPLETE,COG_ERROR_UNSUPPORTED);
+    r.stream = true;
+    wire=audio; wire_len=strlen(wire); fixture_now=0; fragment=3;
+    forbid_alloc=true;
+    assert(cog_provider_send(p,&r)==COG_OK);
+    assert(strstr(captured,"\"modalities\":[\"text\",\"audio\"]") && strstr(captured,"\"format\":\"pcm16\""));
+    char out[256];
+    cog_provider_delta_t d=obtain(p,out,sizeof(out));
+    assert(d.kind==COG_PROVIDER_DELTA_TEXT && !strcmp(d.data,"spoken: Hi"));
+    d=obtain(p,out,sizeof(out));
+    assert(d.kind==COG_PROVIDER_DELTA_MEDIA && !strcmp(d.media_type,"audio/wav"));
+    assert(d.data_len==48U && !memcmp(d.data,"RIFF",4U) && !memcmp(d.data+8U,"WAVEfmt ",8U));
+    static const unsigned char samples[]={0,1,2,255};
+    assert((unsigned char)d.data[40]==4U && !memcmp(d.data+44U,samples,sizeof(samples)));
+    d=obtain(p,out,sizeof(out));
+    assert(d.kind==COG_PROVIDER_DELTA_FINISH && d.outcome==COG_OK);
+    stop(p);
+
+    static const char partial[] = "data: {\"choices\":[{\"index\":0,\"delta\":{\"audio\":{\"data\":\"AAA\"}},"
+        "\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    wire=partial; wire_len=strlen(wire); fixture_now=0;
+    assert(cog_provider_connect(&target,&p)==COG_OK);
+    assert(cog_provider_send(p,&r)==COG_OK);
+    d=obtain(p,out,sizeof(out));
+    assert(d.kind==COG_PROVIDER_DELTA_FINISH && d.outcome==COG_ERROR_PROTOCOL);
+    stop(p);
+    wire=audio; wire_len=strlen(wire); fixture_now=0;
+    assert(cog_provider_connect(&target,&p)==COG_OK);
+    assert(cog_provider_send(p,&r)==COG_OK);
+    d=obtain(p,out,sizeof(out));
+    assert(d.kind==COG_PROVIDER_DELTA_TEXT);
+    assert(cog_provider_cancel(p)==COG_OK);
+    d=obtain(p,out,sizeof(out));
+    assert(d.kind==COG_PROVIDER_DELTA_FINISH && d.outcome==COG_ERROR_ABORTED);
+    stop(p);
+}
 int main(void)
 {
+    audio_turn();
     media_turn();
     allocation_counter_control();
     request_budget();

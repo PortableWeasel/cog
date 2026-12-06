@@ -281,6 +281,12 @@ cog_result_t or_encode(or_provider *p, const cog_provider_request_t *r,
              !yyjson_mut_arr_add_str(d, outputs, "text")) ||
             ((r->requested_outputs & COG_MODEL_CAPABILITY_IMAGE_OUTPUT) &&
              !yyjson_mut_arr_add_str(d, outputs, "image"))) goto end;
+        if (r->requested_outputs & COG_MODEL_CAPABILITY_AUDIO_OUTPUT) {
+            yyjson_mut_val *audio = yyjson_mut_obj_add_obj(d, root, "audio");
+            if (!audio || !yyjson_mut_arr_add_str(d, outputs, "audio") ||
+                !yyjson_mut_obj_add_str(d, audio, "format", "pcm16") ||
+                !yyjson_mut_obj_add_str(d, audio, "voice", "alloy")) goto end;
+        }
     }
     if (!p->standard) {
         yyjson_mut_val *reasoning = yyjson_mut_obj(d);
@@ -602,6 +608,7 @@ cog_result_t or_decode(or_provider *p, const char *s, size_t n)
     if (rc != COG_OK)
         return rc;
     yyjson_val *root = yyjson_doc_get_root(d), *text = NULL, *images = NULL;
+    size_t combined_text = 0U;
     rc = COG_ERROR_PROTOCOL;
     if (!yyjson_is_obj(root))
         goto end;
@@ -641,8 +648,36 @@ cog_result_t or_decode(or_provider *p, const char *s, size_t n)
         }
         yyjson_val *audio = yyjson_obj_get(delta, "audio");
         if (audio && !yyjson_is_null(audio)) {
-            rc = COG_ERROR_UNSUPPORTED;
-            goto end;
+            if (!(p->requested_outputs & COG_MODEL_CAPABILITY_AUDIO_OUTPUT)) {
+                rc = COG_ERROR_UNSUPPORTED;
+                goto end;
+            }
+            if (p->finish_seen) goto end;
+            rc = or_audio_data(p, audio);
+            if (rc != COG_OK) goto end;
+            rc = COG_ERROR_PROTOCOL;
+            yyjson_val *transcript = yyjson_obj_get(audio, "transcript");
+            if (transcript && !yyjson_is_null(transcript)) {
+                if (!yyjson_is_str(transcript) ||
+                    memchr(yyjson_get_str(transcript), 0, yyjson_get_len(transcript))) goto end;
+                /* A chat frame may carry both a spoken transcript and ordinary
+                 * content. Retain both, in content-then-transcript order. */
+                if (tn && yyjson_get_len(transcript)) {
+                    size_t transcript_size = yyjson_get_len(transcript);
+                    if (transcript_size > p->config.limits.max_frame_bytes - tn) {
+                        rc = COG_ERROR_LIMIT;
+                        goto end;
+                    }
+                    memcpy(p->line, yyjson_get_str(text), tn);
+                    memcpy(p->line + tn, yyjson_get_str(transcript), transcript_size);
+                    tn += transcript_size;
+                    combined_text = tn;
+                    text = NULL;
+                } else if (!tn) {
+                    text = transcript;
+                    tn = yyjson_get_len(text);
+                }
+            }
         }
         yyjson_val *tools = yyjson_obj_get(delta, "tool_calls");
         if (tools != NULL && !yyjson_is_null(tools) && !yyjson_is_arr(tools))
@@ -765,11 +800,11 @@ cog_result_t or_decode(or_provider *p, const char *s, size_t n)
     rc = usage_read(p, yyjson_obj_get(root, "usage"));
     if (rc != COG_OK)
         goto end;
-    if (yyjson_is_str(text) && yyjson_get_len(text) != 0U)
+    if (combined_text || (yyjson_is_str(text) && yyjson_get_len(text) != 0U))
     {
         cog_provider_delta_t item = {.kind = COG_PROVIDER_DELTA_TEXT,
-                                     .data = yyjson_get_str(text),
-                                     .data_len = yyjson_get_len(text)};
+                                     .data = combined_text ? p->line : yyjson_get_str(text),
+                                     .data_len = combined_text ? combined_text : yyjson_get_len(text)};
         rc = or_emit(p, &item);
         if (rc == COG_OK)
             p->text_len += item.data_len;
@@ -830,6 +865,10 @@ cog_result_t or_eof(or_provider *p)
         p->opaque_len = n;
         p->writer.free(p->writer.ctx, s);
     }
+    if ((p->requested_outputs & COG_MODEL_CAPABILITY_AUDIO_OUTPUT) && p->finish == COG_FINISH_REASON_STOP) {
+        cog_result_t rc = or_finish_audio(p);
+        if (rc != COG_OK) return rc;
+    }
     p->finalizing = true;
     p->final_stage = 0U;
     p->final_tool = 0U;
@@ -840,6 +879,14 @@ cog_result_t or_expand(or_provider *p)
     if (p->item_ready || !p->finalizing)
         return COG_OK;
     cog_provider_delta_t item = {0};
+    if (p->audio_pending) {
+        item.kind = COG_PROVIDER_DELTA_MEDIA;
+        item.media_type = "audio/wav";
+        item.data = p->preflight_request;
+        item.data_len = p->pcm_bytes + 44U;
+        p->audio_pending = false;
+        return or_emit(p, &item);
+    }
     while (p->final_tool < p->config.limits.max_tool_calls)
     {
         size_t i = p->final_tool;

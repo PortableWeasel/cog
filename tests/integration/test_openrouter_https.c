@@ -39,7 +39,7 @@ static cog_result_t read_image(void *ctx, const char *id, uint64_t offset, void 
 }
 static cog_result_t drive(cog_provider_t *p, char *id, char *name,
                           char *arguments, char *text, unsigned char *opaque,
-                          size_t *opaque_len, cog_usage_t *usage, bool *saw_image)
+                          size_t *opaque_len, cog_usage_t *usage, const char *expected_media, bool *saw_asset)
 {
     uint64_t start = monotonic_ms();
     size_t text_len = 0U;
@@ -97,9 +97,15 @@ static cog_result_t drive(cog_provider_t *p, char *id, char *name,
             *opaque_len = d.opaque.size;
         }
         if (d.kind == COG_PROVIDER_DELTA_MEDIA) {
-            if (!saw_image || *saw_image || strcmp(d.media_type, "image/png") ||
-                d.data_len != sizeof(image_bytes) || memcmp(d.data, image_bytes, d.data_len)) return COG_ERROR_PROTOCOL;
-            *saw_image = true;
+            if (!saw_asset || *saw_asset || strcmp(d.media_type, expected_media)) return COG_ERROR_PROTOCOL;
+            if (!strcmp(expected_media, "image/png")) {
+                if (d.data_len != sizeof(image_bytes) || memcmp(d.data, image_bytes, d.data_len)) return COG_ERROR_PROTOCOL;
+            } else {
+                static const unsigned char samples[] = {0,1,2,255};
+                if (d.data_len != 48U || memcmp(d.data, "RIFF", 4U) ||
+                    memcmp(d.data + 8U, "WAVE", 4U) || memcmp(d.data + 44U, samples, sizeof(samples))) return COG_ERROR_PROTOCOL;
+            }
+            *saw_asset = true;
         }
         if (d.kind == COG_PROVIDER_DELTA_USAGE)
             *usage = d.usage;
@@ -157,7 +163,7 @@ int main(void)
     cog_model_t model = {.id = "deepseek/deepseek-v4-flash-0731",
                          .context_window = 1048576U,
                          .capabilities = COG_MODEL_CAPABILITY_STREAMING |
-                                         COG_MODEL_CAPABILITY_TOOLS | COG_MODEL_CAPABILITY_VISION | COG_MODEL_CAPABILITY_IMAGE_OUTPUT};
+                                         COG_MODEL_CAPABILITY_TOOLS | COG_MODEL_CAPABILITY_VISION | COG_MODEL_CAPABILITY_IMAGE_OUTPUT | COG_MODEL_CAPABILITY_AUDIO_OUTPUT};
     cog_model_table_t models = {&model, 1U};
     cog_endpoint_t endpoint = {.name = "openrouter",
                                .base_url = url,
@@ -197,7 +203,7 @@ int main(void)
     if (rc == COG_OK)
         rc = cog_provider_send(p, &request);
     if (rc == COG_OK)
-        rc = drive(p, id, name, arguments, text, opaque, &opaque_len, &usage, NULL);
+        rc = drive(p, id, name, arguments, text, opaque, &opaque_len, &usage, NULL, NULL);
     printf("synthetic-tool outcome=%d tokens_known=%d input=%llu output=%llu "
            "cost_known=%d cost=%.9f\n",
            (int)rc, (int)usage.tokens_known,
@@ -244,7 +250,7 @@ int main(void)
             opaque_len = 0U;
             usage = (cog_usage_t){0};
             rc = drive(p, id, name, arguments, text, opaque, &opaque_len,
-                       &usage, NULL);
+                       &usage, NULL, NULL);
         }
         printf("synthetic-answer outcome=%d tokens_known=%d input=%llu "
                "output=%llu "
@@ -267,8 +273,18 @@ int main(void)
         request.media_read = read_image;
         bool saw_image = false;
         rc = cog_provider_send(p, &request);
-        if (rc == COG_OK) rc = drive(p, id, name, arguments, text, opaque, &opaque_len, &usage, &saw_image);
+        if (rc == COG_OK) rc = drive(p, id, name, arguments, text, opaque, &opaque_len, &usage, "image/png", &saw_image);
         if (rc == COG_OK && !saw_image) rc = COG_ERROR_PROTOCOL;
+    }
+    if (rc == COG_OK) {
+        messages[0] = (cog_message_t){.role = COG_MESSAGE_ROLE_USER, .content = "Speak", .content_len = 5U};
+        request.requested_outputs = COG_MODEL_CAPABILITY_AUDIO_OUTPUT | COG_MODEL_CAPABILITY_TEXT_OUTPUT;
+        bool saw_audio = false;
+        text[0] = '\0';
+        rc = cog_provider_send(p, &request);
+        if (rc == COG_OK) rc = drive(p, id, name, arguments, text, opaque, &opaque_len,
+                                      &usage, "audio/wav", &saw_audio);
+        if (rc == COG_OK && (!saw_audio || strcmp(text, "Hello"))) rc = COG_ERROR_PROTOCOL;
     }
 cleanup:
     (void)cog_provider_disconnect(p);

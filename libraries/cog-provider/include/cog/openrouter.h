@@ -95,6 +95,10 @@ typedef struct cog_openrouter_config {
  * resolves immutable local assets into inline base64, subject to request and
  * writer capacities. OpenRouter chat image generation uses explicit output
  * modalities. Each inline images[] result becomes a MEDIA event before FINISH.
+ * Streaming audio output on a compatible chat model requests voice alloy and
+ * PCM16. The 24 kHz mono little-endian audio profile is returned as one WAV
+ * MEDIA delta after validated STOP/EOF. Wire audio transcripts stream as TEXT.
+ * Cancellation or a truncated response discards the incomplete audio asset.
  * Individual images must fit max_frame_bytes (wire) and retained_delta_bytes
  * (decoded bytes, terminator and MIME label). Remote URL results are unsupported.
  * Duplicate keys, malformed arrays or invalid UTF-8 fail PROTOCOL. Opaque data
