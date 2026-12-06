@@ -88,10 +88,19 @@ requests a reply, with the outstanding request ID in the schema.
 
 ## A workspace call selects new instructions
 
+A tool may cross into a directory that inherits the same effective instructions.
+After its normal scope check, Cog executes the original call with its original
+call ID. It keeps the instruction binding and consumes no model round for the
+directory transition. The CLI history test verifies an effectful command runs
+once and the next root read returns normally. The native fixture verifies two
+independent reads finish under a single proposal across instruction-equivalent
+directories for both local and native children.
+
 A session can start with only a saved prompt. A read of `team/sample.txt` discovers
 `team/AGENTS.md` through the configured workspace reader. The runtime records a
-denial for the original call and for any remaining calls from that proposal. The
-next request includes the new instructions and those correlated results. The
+denial for the original call and for remaining calls from that proposal. The
+first tool result identifies the added, removed, or updated source. Subsequent
+results refer to the first result and preserve their call IDs. The next request includes the new instructions and those correlated results. The
 assistant can issue a fresh read and use its result. Earlier completed calls
 retain their effects. On a failed or truncated effectful call, the assistant
 checks the result's `side_effects_possible` flag and inspects the workspace

@@ -560,13 +560,123 @@ cli_runtime_instruction_table(const cog_tool_t *descriptor) {
                                                                : NULL;
 }
 static cog_result_t remote_saved(cog_runtime_t *r, cog_result_t status);
+static bool same_source(const cog_instruction_source_t *a,const cog_instruction_source_t *b) {
+  return a->kind==b->kind && a->precedence==b->precedence &&
+      strcmp(a->root_id,b->root_id)==0 && strcmp(a->path,b->path)==0 &&
+      strcmp(a->scope,b->scope)==0 &&
+      ((a->owner_skill==NULL && b->owner_skill==NULL) ||
+       (a->owner_skill!=NULL && b->owner_skill!=NULL && strcmp(a->owner_skill,b->owner_skill)==0)) &&
+      a->text_bytes==b->text_bytes && memcmp(a->text,b->text,a->text_bytes)==0;
+}
+/* Only the target directory and the new snapshot ID may differ on this path.
+ * The source reader already resolved the requested path inside its admitted root. */
+static bool same_scope_instructions(const cog_instruction_manifest_t *a,
+                                    const cog_instruction_manifest_t *b) {
+  if (strcmp(a->workspace_root_id, b->workspace_root_id) != 0 ||
+      a->catalog_generation != b->catalog_generation ||
+      a->max_context_bytes != b->max_context_bytes ||
+      a->max_output_tokens != b->max_output_tokens || a->max_tool_rounds != b->max_tool_rounds ||
+      a->source_count != b->source_count || a->active_skill_count != b->active_skill_count ||
+      a->tool_count != b->tool_count || a->fragment_count != b->fragment_count)
+    return false;
+  for (size_t i = 0; i < a->source_count; i++)
+    if (!same_source(&a->sources[i], &b->sources[i]))
+      return false;
+  for (size_t i = 0; i < a->active_skill_count; i++)
+    if (strcmp(a->active_skills[i], b->active_skills[i]) != 0)
+      return false;
+  for (size_t i = 0; i < a->tool_count; i++) {
+    const cog_instruction_tool_record_t *x = &a->tools[i], *y = &b->tools[i];
+    if (x->policy != y->policy || strcmp(x->name, y->name) != 0 ||
+        strcmp(x->description, y->description) != 0 || strcmp(x->input_schema, y->input_schema) != 0)
+      return false;
+  }
+  for (size_t i = 0; i < a->fragment_count; i++) {
+    const cog_prompt_fragment_t *x = &a->fragments[i], *y = &b->fragments[i];
+    if (x->origin != y->origin || strcmp(x->source_id, y->source_id) != 0 ||
+        strcmp(x->scope, y->scope) != 0 || x->text_bytes != y->text_bytes ||
+        memcmp(x->text, y->text, x->text_bytes) != 0)
+      return false;
+  }
+  return true;
+}
+
+static const cog_instruction_source_t *find_source(const cog_instruction_manifest_t *m,
+                                                    const cog_instruction_source_t *match) {
+  for (size_t i = 0; i < m->source_count; i++) {
+    const cog_instruction_source_t *s = &m->sources[i];
+    if (s->kind == match->kind && strcmp(s->root_id, match->root_id) == 0 &&
+        strcmp(s->path, match->path) == 0)
+      return s;
+  }
+  return NULL;
+}
+
+static void describe_change(const cog_instruction_manifest_t *before,
+                            const cog_instruction_manifest_t *after, char *out, size_t cap) {
+  const char *path = NULL, *verb = NULL;
+  size_t count = 0;
+  for (size_t i = 0; i < after->source_count; i++) {
+    const cog_instruction_source_t *s = &after->sources[i];
+    const cog_instruction_source_t *old = find_source(before, s);
+    if (old && same_source(old, s)) continue;
+    if (!count) {
+      path = s->path;
+      verb = old ? "updated" : "added";
+    }
+    count++;
+  }
+  for (size_t i = 0; i < before->source_count; i++) {
+    if (find_source(after, &before->sources[i])) continue;
+    if (!count) {
+      path = before->sources[i].path;
+      verb = "removed";
+    }
+    count++;
+  }
+  if (!path && after->active_skill_count > before->active_skill_count) {
+    for (size_t i = 0; i < after->active_skill_count && !path; i++) {
+      bool existed = false;
+      for (size_t j = 0; j < before->active_skill_count; j++)
+        if (strcmp(after->active_skills[i], before->active_skills[j]) == 0) existed = true;
+      if (!existed) {
+        path = after->active_skills[i];
+        verb = "skill activated";
+      }
+    }
+  }
+  if (path) {
+    char display[145];
+    size_t i = 0;
+    for (; path[i] && i < sizeof(display)-1U; i++) {
+      unsigned char byte = (unsigned char)path[i];
+      display[i] = byte >= 32U && byte < 127U ? (char)byte : '?';
+    }
+    display[i] = 0;
+    (void)snprintf(out, cap, " %s%s %s.%s", display, path[i] ? "..." : "", verb,
+                   count > 1U ? " Other sources also changed." : "");
+  }
+}
+
 static cog_result_t deny_remaining(cog_runtime_t *r, size_t first) {
   cog_cli_app_t *a = r->app;
+  if (first >= a->call_count) return COG_OK;
+  char detail[210] = "", result[420];
+  cog_instruction_manifest_t before, after;
+  cog_result_t rc = cog_instruction_snapshot_view(r->instructions, &before);
+  if (rc == COG_OK) rc = cog_instruction_snapshot_view(r->control_change->snapshot, &after);
+  if (rc != COG_OK) return rc;
+  describe_change(&before, &after, detail, sizeof(detail));
+  int length = snprintf(result, sizeof(result), "Tool not executed: instruction context changed.%s "
+      "Check the updated instructions, then issue this call again if still needed. Keep earlier results.", detail);
+  if (length < 0 || (size_t)length >= sizeof(result)) return COG_ERROR_OVERFLOW;
+  static const char sibling[] = "Tool not executed: instruction context changed. "
+      "See the preceding tool result, then issue this call again if still needed.";
+  bool named_change = false;
   for (size_t i = first; i < a->call_count; i++) {
     const cog_message_tool_call_t *call = &a->call_views[i];
     cog_tool_execution_state_t state;
-    cog_result_t rc =
-        cog_session_tool_state(a->session, a->assistant, call->id, &state);
+    rc = cog_session_tool_state(a->session, a->assistant, call->id, &state);
     if (rc != COG_OK)
       return rc;
     if (state != COG_TOOL_EXECUTION_PROPOSED) {
@@ -578,18 +688,16 @@ static cog_result_t deny_remaining(cog_runtime_t *r, size_t first) {
                                      COG_TOOL_EXECUTION_DENIED);
     if (rc != COG_OK)
       return rc;
-    static const char result[] = "Tool not executed: instruction context changed. "
-                                 "Follow the updated instructions, then issue this call again if still needed. "
-                                 "Keep earlier completed results.";
     cog_message_t message = {.role = COG_MESSAGE_ROLE_TOOL,
                              .tool_call_id = call->id,
                              .name = call->name,
-                             .content = result,
-                             .content_len = sizeof(result) - 1U};
+                             .content = named_change ? sibling : result,
+                             .content_len = named_change ? sizeof(sibling) - 1U : (size_t)length};
     rc = cog_session_append(a->session, &message, NULL);
     if (rc != COG_OK)
       return rc;
     a->calls[i].resumed_closed = true;
+    named_change = true;
   }
   return COG_OK;
 }
@@ -711,18 +819,7 @@ static cog_result_t rebuild(runtime_instruction_job_t *j) {
   if (rc == COG_OK) {
     cog_instruction_manifest_t candidate;
     rc = cog_instruction_snapshot_view(j->candidate, &candidate);
-    bool equal = rc == COG_OK && strcmp(candidate.scope, m.scope) == 0 &&
-                 candidate.source_count == m.source_count &&
-                 candidate.active_skill_count == m.active_skill_count;
-    for (size_t i = 0U; equal && i < m.active_skill_count; i++)
-      equal = strcmp(candidate.active_skills[i], m.active_skills[i]) == 0;
-    for (size_t i = 0U; equal && i < m.source_count; i++)
-      equal = strcmp(candidate.sources[i].root_id, m.sources[i].root_id) == 0 &&
-              strcmp(candidate.sources[i].path, m.sources[i].path) == 0 &&
-              candidate.sources[i].text_bytes == m.sources[i].text_bytes &&
-              memcmp(candidate.sources[i].text, m.sources[i].text,
-                     m.sources[i].text_bytes) == 0;
-    if (equal) {
+    if (rc == COG_OK && same_scope_instructions(&m, &candidate)) {
       cog_instruction_snapshot_free(j->candidate);
       j->candidate = NULL;
     }
@@ -1198,14 +1295,6 @@ cog_result_t cli_runtime_remote_request(cog_runtime_t *r,uint64_t checkpoint,
   r->remote_outcome=COG_CLI_INSTRUCTION_COMMIT_NONE;r->remote_status=COG_OK;
   r->remote_checkpoint=0U;*request=body;return COG_OK;
 }
-static bool same_source(const cog_instruction_source_t *a,const cog_instruction_source_t *b) {
-  return a->kind==b->kind && a->precedence==b->precedence &&
-      strcmp(a->root_id,b->root_id)==0 && strcmp(a->path,b->path)==0 &&
-      strcmp(a->scope,b->scope)==0 &&
-      ((a->owner_skill==NULL && b->owner_skill==NULL) ||
-       (a->owner_skill!=NULL && b->owner_skill!=NULL && strcmp(a->owner_skill,b->owner_skill)==0)) &&
-      a->text_bytes==b->text_bytes && memcmp(a->text,b->text,a->text_bytes)==0;
-}
 static bool delta_mutable(const runtime_instruction_job_t *j,const cog_instruction_source_t *s,
     const cog_instruction_manifest_t *old) {
   if(j->kind==JOB_SCOPE)return s->kind==COG_INSTRUCTION_AGENTS;
@@ -1300,11 +1389,16 @@ cog_result_t cli_runtime_remote_result(cog_runtime_t *r,const cog_cli_instructio
   if(rc==COG_OK)rc=cog_instruction_snapshot_fingerprint(candidate,digest);
   if(rc==COG_OK && memcmp(digest,result->candidate.identity.sha256,32U)!=0)rc=COG_ERROR_PROTOCOL;
   if(rc==COG_OK && (m.catalog_generation!=result->candidate.identity.catalog_generation ||
-      m.snapshot_id!=result->candidate.identity.snapshot_id || !remote_delta(j,&old,&m)))rc=COG_ERROR_PROTOCOL;
-  if(rc==COG_OK && remote_identity(&identity,&result->candidate.identity)) {
-    r->remote_outcome=COG_CLI_INSTRUCTION_COMMIT_UNCHANGED;
-    cog_instruction_snapshot_free(candidate);return COG_OK;
+      m.snapshot_id!=result->candidate.identity.snapshot_id))rc=COG_ERROR_PROTOCOL;
+  /* The coordinator may return the same authenticated binding after resolving
+   * a different target with identical effective rules. */
+  if (rc == COG_OK && remote_identity(&identity, &result->candidate.identity) &&
+      (j->kind == JOB_SCOPE || remote_delta(j, &old, &m))) {
+    r->remote_outcome = COG_CLI_INSTRUCTION_COMMIT_UNCHANGED;
+    cog_instruction_snapshot_free(candidate);
+    return COG_OK;
   }
+  if (rc == COG_OK && !remote_delta(j, &old, &m)) rc = COG_ERROR_PROTOCOL;
   if(rc==COG_OK)rc=cli_runtime_instruction_prepare(&r->control_change,r,candidate,j->kind==JOB_SCOPE);
   cog_instruction_snapshot_free(candidate);
   if(rc!=COG_OK) {

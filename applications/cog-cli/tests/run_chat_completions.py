@@ -247,10 +247,18 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
             elif last.get("tool_call_id") == "current-scope-search":
                 assert "status=ok" in text and "launch-marker.txt" in text, text[:800]
                 delta = {"content": "Search launched"}
+            elif text == "Use the same instructions in two directories":
+                delta, finish = tool_answer("run_command", {"cwd":"plain", "command":"printf x >> ran"}, "plain-command")
+            elif last.get("tool_call_id") == "plain-command":
+                assert "status=ok" in text, text
+                delta, finish = tool_answer("read_file", {"path":"sample.txt"}, "back-to-root")
+            elif last.get("tool_call_id") == "back-to-root":
+                assert "status=ok" in text and "fixture history" in text, text
+                delta = {"content": "Same rules"}
             elif text == "Read the nested team file":
                 delta, finish = tool_answer("read_file", {"path": "team/sample.txt"}, "team-request")
             elif last.get("tool_call_id") == "team-request":
-                assert "instruction context changed" in text
+                assert "instruction context changed" in text and "team/AGENTS.md added" in text
                 assert "The team instruction." in req["messages"][0]["content"]
                 delta, finish = tool_answer("read_file", {"path": "team/sample.txt"}, "team-retry")
             elif last.get("tool_call_id") == "team-retry":
@@ -451,6 +459,13 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         (launch_scope / "launch-marker.txt").write_text("workspace launch marker")
         assert run("--profile", "pinned", *common, "--working-directory", "launch-scope", "--session", "tool-launch",
                    "--prompt", "Search from the current workspace") == "Search launched\n"
+
+        (root / "plain").mkdir()
+        before = len(requests)
+        assert run("--profile", "pinned", *common, "--session", "equivalent-scope",
+                   "--prompt", "Use the same instructions in two directories") == "Same rules\n"
+        assert len(requests) == before + 3
+        assert (root / "plain/ran").read_text() == "x"
 
         # The first workspace-owned source can be below a settings-only startup scope.
         assert run("--profile", "pinned", *common, "--session", "nested-scope",

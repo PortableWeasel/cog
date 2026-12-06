@@ -31,6 +31,9 @@ def main():
         skill_file.write_text('---\nname: check\ndescription: Check resource\n---\nPRIVATE_SKILL_BODY\n')
         (authority / 'AGENTS.md').write_text('WORKSPACE_STARTUP\n')
         (workspace / 'AGENTS.md').write_text('PROJECT_STARTUP\n')
+        (workspace / 'plain').mkdir()
+        (workspace / 'plain/marker.txt').write_text('SAME_SCOPE_READ\n')
+        (workspace / 'marker.txt').write_text('ROOT_SCOPE_READ\n')
         (workspace / 'nested').mkdir()
         (authority / 'nested').mkdir()
         (workspace / 'nested/AGENTS.md').write_text('PRIVATE_SCOPE\n')
@@ -83,18 +86,30 @@ def main():
                         elif number == 2:
                             assert 'PRIVATE_RESOURCE' in system, (kind, messages[-1])
                             assert 'status=ok' in messages[-1]['content']
+                            delta, finish = self.call('read_file', {'path': 'plain/marker.txt'}, 'plain-' + kind), 'tool_calls'
+                            sibling = self.call('read_file', {'path': 'marker.txt'}, 'plain-sibling-' + kind)['tool_calls'][0]
+                            sibling['index'] = 1
+                            delta['tool_calls'].append(sibling)
+                        elif number == 3:
+                            assert 'PRIVATE_SCOPE' not in system
+                            assert messages[-2]['tool_call_id'] == 'plain-' + kind
+                            assert 'SAME_SCOPE_READ' in messages[-2]['content']
+                            assert messages[-1]['tool_call_id'] == 'plain-sibling-' + kind
+                            assert 'ROOT_SCOPE_READ' in messages[-1]['content']
                             delta, finish = self.call('read_file', {'path': 'nested/file.txt'}, 'scope-' + kind), 'tool_calls'
                             sibling = self.call('read_file', {'path': 'nested/file.txt'}, 'sibling-' + kind)['tool_calls'][0]
                             sibling['index'] = 1
                             delta['tool_calls'].append(sibling)
-                        elif number == 3:
+                        elif number == 4:
                             assert 'PRIVATE_SCOPE' in system
                             for result, call_id in zip(messages[-2:], ('scope-' + kind, 'sibling-' + kind)):
                                 assert result['tool_call_id'] == call_id
                                 assert 'instruction context changed' in result['content']
                                 assert 'issue this call again if still needed' in result['content']
+                            assert 'nested/AGENTS.md added' in messages[-2]['content']
+                            assert 'See the preceding tool result' in messages[-1]['content']
                             delta, finish = self.call('read_file', {'path': 'nested/file.txt'}, 'read-' + kind), 'tool_calls'
-                        elif number == 4:
+                        elif number == 5:
                             assert 'PRIVATE_SCOPE' in system and 'PRIVATE_RESOURCE' in system
                             assert 'status=ok' in messages[-1]['content'] and 'READ_SUCCESS' in messages[-1]['content']
                             delta, finish = {'content': 'CHILD_DONE_' + kind}, 'stop'
@@ -136,7 +151,7 @@ def main():
                 str(root / 'worker.sock')], env=env, start_new_session=True)
             status = process.wait(timeout=75)
             assert status == 0, (status, errors, rounds)
-            assert rounds == {'local': 5, 'native': 5} and len(requests) == 12 and not errors, (rounds, len(requests), errors)
+            assert rounds == {'local': 6, 'native': 6} and len(requests) == 14 and not errors, (rounds, len(requests), errors)
         finally:
             if process is not None:
                 if process.returncode is None:

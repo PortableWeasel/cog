@@ -312,7 +312,12 @@ compile time, Cog uses the eligible pinned skill catalog, committed profile
 names and the current branch's pending reply IDs to describe relevant tool
 values. The reply tool is advertised while a child request is pending. Workspace
 descriptions show valid path syntax and defaults for omitted parameters. These projections are borrowed for request compilation. The pinned
-descriptors and the execution-time grants remain authoritative.
+descriptors and the execution-time grants remain authoritative. Each workspace
+call resolves its target through the admitted reader. If the target directory
+changes but its effective instruction sources, fragments and tool grants match,
+the runtime retains the current instruction binding and executes the original call.
+A change to effective instructions publishes a new binding. The tool result names
+the changed source so the model can reconsider pending proposals under that binding.
 
 Complete tool calls are admitted against the saved assistant proposal. Persist
 STARTED before running an effect and checkpoint its identified terminal result

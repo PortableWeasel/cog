@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 project(cog
-    VERSION 0.1.20
+    VERSION 0.1.21
     DESCRIPTION "Cog — an LLM harness and agent framework for structured coding workflows"
     LANGUAGES C)
 
