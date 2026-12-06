@@ -10,7 +10,7 @@ a.build_dir.mkdir(parents=True,exist_ok=True)
 flags=['-std=c11','-O3','-DNDEBUG','-Wall','-Wextra','-Wpedantic','-Wconversion','-Wsign-conversion','-Wshadow','-Wmissing-prototypes','-Wstrict-prototypes','-Wundef','-Wpointer-arith','-Wcast-align','-Wwrite-strings','-Wformat=2','-Werror','-fno-builtin-malloc','-fno-builtin-calloc','-fno-builtin-realloc','-fno-builtin-free']
 if 'clang' not in a.cc: flags+=['-Wlogical-op']
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer']
-incs=['-I'+str(root/'applications/cog-cli/src'),'-I'+str(root/'applications/cog-cli/include')]+['-I'+str(p) for p in sorted((root/'libraries').glob('*/include'))]
+incs=['-I'+str(root/'applications/cog-cli/tests/standalone/include'),'-I'+str(root/'applications/cog-cli/src'),'-I'+str(root/'applications/cog-cli/include')]+['-I'+str(p) for p in sorted((root/'libraries').glob('*/include'))]
 env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1:halt_on_error=1',UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
 source=root/'applications/cog-cli/src/configuration.c'
 for label in ['current','before-fix']:

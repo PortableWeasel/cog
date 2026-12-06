@@ -1,2 +1,5 @@
 /* This translation unit includes exactly one installed public contract. */
 #include <@header_name@>
+
+/* Macro-only headers also form valid smoke probes under -Wpedantic. */
+typedef int cog_public_header_probe_t;

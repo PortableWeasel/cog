@@ -2,8 +2,11 @@
 # type-use fixtures. Private implementation/vendor headers are not public TUs.
 file(GLOB public_include_dirs LIST_DIRECTORIES true
     "${PROJECT_SOURCE_DIR}/libraries/*/include")
-list(APPEND public_include_dirs
-    "${PROJECT_SOURCE_DIR}/applications/cog-cli/include")
+if(COG_BUILD_CLI)
+    list(APPEND public_include_dirs
+        "${PROJECT_SOURCE_DIR}/applications/cog-cli/include"
+        "${PROJECT_BINARY_DIR}/applications/cog-cli/include")
+endif()
 
 set(public_probes)
 foreach(public_include_dir IN LISTS public_include_dirs)

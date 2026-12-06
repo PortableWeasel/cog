@@ -32,7 +32,7 @@ def main():
         flags += ['-Wlogical-op']
     if args.sanitize:
         flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer']
-    includes = ['-I' + str(ROOT / 'applications/cog-cli/src'), '-I' + str(ROOT / 'applications/cog-cli/include')]
+    includes = ['-I' + str(HERE.parent / 'standalone/include'), '-I' + str(ROOT / 'applications/cog-cli/src'), '-I' + str(ROOT / 'applications/cog-cli/include')]
     includes += ['-I' + str(p) for p in sorted((ROOT / 'libraries').glob('*/include'))]
     objects = [str(args.build_dir / (name + '.o')) for name in
                ['control', 'control_receipt', 'projection_codec', 'child_context', 'app_display', 'cli', 'message']]

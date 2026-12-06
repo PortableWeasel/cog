@@ -10,12 +10,15 @@
 
 include(GNUInstallDirs)
 
+configure_file(version.h.in include/cog_cli/version.h @ONLY)
+
 # Configuration is independently buildable while H/K migrate the old app.
 add_library(cog-cli-config src/options.c)
 add_library(cog::cli-config ALIAS cog-cli-config)
 set_target_properties(cog-cli-config PROPERTIES EXPORT_NAME cli-config)
 target_compile_features(cog-cli-config PUBLIC c_std_11)
 target_include_directories(cog-cli-config PUBLIC
+ $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
@@ -75,6 +78,8 @@ install(TARGETS cog-cli-lib cog-cli-config
 
 install(DIRECTORY include/cog_cli
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/include/cog_cli/version.h"
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/cog_cli)
 
 install(EXPORT cog-cli-targets
     FILE cog-cli-targets.cmake

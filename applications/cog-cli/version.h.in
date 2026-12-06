@@ -1,0 +1,7 @@
+#ifndef COG_CLI_VERSION_H
+#define COG_CLI_VERSION_H
+
+/** Version string reported by --version. */
+#define COG_CLI_VERSION "@PROJECT_VERSION@"
+
+#endif

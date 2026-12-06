@@ -31,7 +31,7 @@ def main():
     flags = ['-std=c11', '-O3', '-DNDEBUG', '-ffunction-sections', '-fdata-sections'] + warnings
     if args.sanitize:
         flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer']
-    includes = ['-I' + str(ROOT / 'applications/cog-cli/src'), '-I' + str(ROOT / 'applications/cog-cli/include'), '-I' + str(ROOT / 'libraries/cog-ipc/private')]
+    includes = ['-I' + str(HERE.parent / 'standalone/include'), '-I' + str(ROOT / 'applications/cog-cli/src'), '-I' + str(ROOT / 'applications/cog-cli/include'), '-I' + str(ROOT / 'libraries/cog-ipc/private')]
     includes += ['-I' + str(p) for p in sorted((ROOT / 'libraries').glob('*/include'))]
     codecs = ['projection_codec', 'projection', 'host_client', 'control']
     sources = [ROOT / ('applications/cog-cli/src/' + p + '.c') for p in codecs]

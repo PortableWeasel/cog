@@ -10,7 +10,7 @@ out = root / 'build-worker-leaf'
 (out / 'tmp').mkdir(parents=True, exist_ok=True)
 env = dict(os.environ, TMPDIR=str(out / 'tmp'))
 includes = ['-I' + str(p) for p in (root / 'libraries').glob('*/include')]
-includes += ['-I' + str(root / 'applications/cog-cli/include'), '-I' + str(root / 'libraries/cog-ipc/private')]
+includes += ['-I' + str(joined / 'applications/cog-cli/include'), '-I' + str(root / 'applications/cog-cli/include'), '-I' + str(root / 'libraries/cog-ipc/private')]
 libraries = list(joined.glob('libraries/*/lib*.a')) + list((joined / 'applications/cog-cli').glob('lib*.a'))
 cache = (joined / 'CMakeCache.txt').read_text().splitlines()
 curl = next(Path(line.split('=', 1)[1]) for line in cache if line.startswith('CURL_LIBRARY:'))

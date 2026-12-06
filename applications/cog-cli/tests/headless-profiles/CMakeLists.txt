@@ -11,7 +11,8 @@ set(profile_sources "${COG_SOURCE_ROOT}/applications/cog-cli/src/options.c"
     "${COG_SOURCE_ROOT}/applications/cog-cli/src/configuration.c")
 set(host_source "${COG_SOURCE_ROOT}/applications/cog-cli/src/host_options.c")
 function(profile_target name)
-    target_include_directories(${name} PRIVATE "${COG_SOURCE_ROOT}/applications/cog-cli/src"
+    target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../standalone/include"
+        "${COG_SOURCE_ROOT}/applications/cog-cli/src"
         "${COG_SOURCE_ROOT}/applications/cog-cli/include")
     foreach(module core provider toolkit net obs ipc orchestrator config runtime instructions)
         target_include_directories(${name} PRIVATE "${COG_SOURCE_ROOT}/libraries/cog-${module}/include")

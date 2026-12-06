@@ -60,6 +60,7 @@
 #include <cog/session_store.h>
 
 #include "cog_cli/mock_provider.h"
+#include "cog_cli/version.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -68,9 +69,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/** Version string reported by --version. */
-#define COG_CLI_VERSION "0.1.15"
 
 /**
  * @brief Mock behaviour selected by --mock-mode.
