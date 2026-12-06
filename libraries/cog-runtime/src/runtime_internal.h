@@ -32,7 +32,7 @@ struct cog_runtime {
   runtime_snapshot_cache_t *snapshots;
   size_t snapshot_count, snapshot_capacity;
   bool snapshots_loaded, resume_profile;
-  const cog_instruction_snapshot_t *resume_source;
+  const cog_instruction_snapshot_t *requested_resume, *resume_source;
   cog_instruction_snapshot_t *resume_snapshot;
   cog_provider_prompt_compiler_t *compiler;
   cog_instruction_source_reader_t *reader;

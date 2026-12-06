@@ -274,11 +274,15 @@ static cog_result_t select_restored_snapshot(cog_runtime_t *r, cog_instruction_s
   if (rc != COG_OK) return rc;
   const cog_runtime_provider_config_t *provider = &r->config.provider;
   const cog_provider_prompt_template_t *templ = provider->prompt_template;
+  if (r->requested_resume) {
+    rc = cog_instruction_snapshot_view(r->requested_resume,&m);
+    if (rc != COG_OK) return rc;
+  }
   if (!m.provider_connection) return select_snapshot(r, saved);
   if (strcmp(m.provider_connection, provider->endpoint->name) ||
       !templ || strcmp(m.template_id, templ->id) || m.template_revision != templ->revision)
     return COG_ERROR_UNSUPPORTED;
-  if (!strcmp(m.model_id, provider->model_id) && m.max_output_tokens <= r->config.limits.max_output_tokens &&
+  if (!r->requested_resume && !strcmp(m.model_id, provider->model_id) && m.max_output_tokens <= r->config.limits.max_output_tokens &&
       m.max_context_bytes <= r->config.limits.max_context_bytes && m.max_tool_rounds <= r->config.limits.max_tool_rounds)
     return select_snapshot(r, saved);
   if (r->resume_source != saved) {
@@ -559,7 +563,8 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
   cog_runtime_t *r = calloc(1U, sizeof(*r));
   if (r == NULL) { cog_cli_configuration_free(supplied); return COG_ERROR_NOMEM; }
   r->config = *config;
-  r->resume_profile = resume_profile && config->mode == COG_RUNTIME_RESUME &&
+  r->requested_resume = installed ? installed->requested_resume : NULL;
+  r->resume_profile = (resume_profile || r->requested_resume) && config->mode == COG_RUNTIME_RESUME &&
       config->instruction_mode == COG_RUNTIME_INSTRUCTIONS_PINNED;
   if (config->session.working_directory != NULL && config->store.backend != &cog_store_null_backend)
     r->config.store.required_capabilities |= COG_STORE_CAP_WORKING_DIRECTORY;
@@ -783,6 +788,10 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
     if(rc!=COG_OK)goto fail;
   }
   r->app->runtime_owner = r;
+  if (installed && installed->validate_admission) {
+    rc = installed->validate_admission(installed->admission_context);
+    if (rc != COG_OK) goto fail;
+  }
   r->config.provider.model_id = r->app->opts.model_id;
   r->config.store.base_dir = r->app->opts.store_dir;
   r->config.session_id = cog_session_id(r->app->session);
@@ -821,6 +830,7 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
   }
   if (config->instruction_mode != COG_RUNTIME_INSTRUCTIONS_DISABLED) {
     rc = current_snapshot(r);
+    r->requested_resume = NULL;
     r->resume_profile = false; /* Subsequent forks select their own pinned route. */
     if (rc == COG_OK && config->mode == COG_RUNTIME_RESUME && r->instructions) {
       cog_instruction_manifest_t saved;

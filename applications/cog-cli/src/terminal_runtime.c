@@ -378,7 +378,7 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     }
     config.provider.prompt_template = endpoint.vtable == &cog_chat_completions_provider_vtable ?
         &cog_chat_completions_prompt_template : &cog_openrouter_prompt_template;
-    if (pinned && (fresh || adopt_legacy)) {
+    if (pinned && (fresh || adopt_legacy || saved->replace_session)) {
         const cog_runtime_settings_sources_t sources = {.directory = saved->directory,
             .system_prompt_file = saved->profile.system_prompt_file[0] ? saved->profile.system_prompt_file : NULL,
             .agent_file = legacy_agent ? saved->agent_file : NULL, .catalog_generation = 1U,
@@ -398,7 +398,7 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
             if (host) fputs("cog-cli: could not prepare saved instructions for headless session\n", stderr);
             goto done;
         }
-        config.instructions = snapshot;
+        if (fresh || adopt_legacy) config.instructions = snapshot;
     }
     /* Snapshots carry selected agent grants. The immutable host registry
      * describes the local operator ceiling used when restoring prior contexts. */
@@ -412,7 +412,9 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
         .kind = COG_CLI_EXECUTION_ROOT, .configuration = configuration, .observer = observer,
         .local_child_net = local_children ? &child_net : NULL};
     if (host) {
-        rc = cli_runtime_new_saved(&runtime, &config, NULL, saved->explicit_profile_model, host);
+        cog_cli_host_runtime_config_t installed = *host;
+        installed.requested_resume = saved->replace_session ? snapshot : NULL;
+        rc = cli_runtime_new_saved(&runtime, &config, NULL, saved->explicit_profile_model, &installed);
         if (rc != COG_OK) fputs("cog-cli: could not open pinned headless session or initialize workers\n", stderr);
     } else {
         rc = cli_runtime_new_saved(&runtime, &config, &admission, saved->explicit_profile_model, NULL);
@@ -447,20 +449,21 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     if (rc == COG_OK && host) {
         runtime->app->opts.prompt = options->prompt;
         runtime->app->opts.queue_text = options->queue_text;
-        if (editable && pinned) {
+        if (saved->profile.schema_version) {
+            char json[SESSION_SELECTION_BYTES];
+            editor.selection.revision = saved->session_revision ? saved->session_revision : 1U;
+            rc=cli_selection_from_profile(&editor.selection,saved);
+            if (rc==COG_OK) rc=cli_selection_json(&editor.selection,json,sizeof(json));
+            if (rc==COG_OK) rc=cli_configuration_set_selection(runtime->host->current_mirror,json);
+        }
+        if (rc == COG_OK && editable && pinned) {
             editor.runtime=runtime;
             editor.startup=options;
             editor.provider_limits=&provider_limits;
             editor.network=host->net_config;
             editor.reader_limits=&reader_limits;
             editor.policy=policy;
-            editor.selection.revision = saved->session_revision ? saved->session_revision : 1U;
-            rc = cli_selection_from_profile(&editor.selection,saved);
-            char json[SESSION_SELECTION_BYTES];
-            if (rc == COG_OK) rc = cli_selection_json(&editor.selection,json,sizeof(json));
-            if (rc == COG_OK) rc = cli_configuration_set_selection(runtime->host->current_mirror,json);
             if (rc == COG_OK && (editor.dir=cli_selection_dir(options->store_dir)) < 0) rc = COG_ERROR_IO;
-            if (rc == COG_OK && saved->replace_session) rc=apply_selection(&editor,&editor.selection);
             if (rc == COG_OK) rc = cli_selection_save(editor.dir,&editor.selection);
             if (rc == COG_OK) rc = cli_selection_listen(editor.dir,&editor.listener);
         }
