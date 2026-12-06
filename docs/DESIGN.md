@@ -258,6 +258,10 @@ across handoff. Only a parent with durable child-result retrieval offers
 The installed headless coordinator resolves each optional `delegate.tasks[].profile` at
 group reservation. Provider settings, credential, trust bundle and child prompt
 are pinned before STARTED. An omitted name inherits the active parent generation.
+An explicit aggregate child request ceiling reserves worst-case requests for
+each task's effective configuration. With the ceiling omitted, round, retry,
+deadline and concurrent child limits govern delegation. The parent receives the
+required and remaining request credit when its group exceeds the ceiling.
 Local and native children use the same configuration and restricted prompt.
 Workspace discovery, durable store defaults and Unix socket names belong to the
 installed CLI. The UI listener claims the configured address before creating the

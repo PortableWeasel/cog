@@ -85,7 +85,7 @@ typedef struct cog_cli_host_runtime_config {
     size_t children; /**< Aggregate admitted child attempts: default4, max16.
        Includes running, draining and retained unacknowledged terminal slots.
        Child delegation depth is ONE; child models cannot delegate recursively. */
-    uint64_t child_requests; /**< Finite aggregate request credit, default64.
+    uint64_t child_requests; /**< Optional aggregate request credit. Zero leaves each child bounded by its own limits.
        Reserve worst-case (rounds+1)*(retries+1) BEFORE child admission, checked
        arithmetic; no refund from unknown usage and no fan-out multiplication.
        Credit exhaustion refuses admission before STARTED/spawn, never truncates. */

@@ -107,6 +107,31 @@ static bool selection_object(delegation_json_t *p, const char **json, size_t *by
     return false;
 }
 
+static bool json_boolean(delegation_json_t *p, bool *value)
+{
+    json_space(p);
+    size_t left = p->length - p->at;
+    if (left >= 4U && !memcmp(p->input + p->at, "true", 4U)) {
+        p->at += 4U;
+        *value = true;
+        return true;
+    }
+    if (left >= 5U && !memcmp(p->input + p->at, "false", 5U)) {
+        p->at += 5U;
+        *value = false;
+        return true;
+    }
+    return false;
+}
+
+static const char *json_profile(delegation_json_t *p)
+{
+    size_t bytes;
+    const char *value = json_string(p, &bytes);
+    if (!value || !bytes || bytes > 64U || strchr(value, '\n')) return NULL;
+    return value;
+}
+
 static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *request,size_t length)
 {
     delegation_json_t p={(const unsigned char *)request,length,0U,(char *)h->arguments.data,h->arguments.capacity,0U,true};
@@ -115,17 +140,20 @@ static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *reque
         if(!json_token(&p,'}')) return COG_ERROR_INVALID_ARG;
     } else if(h->operation==CLI_DELEGATE) {
         bool have_tasks=false, have_background=false;
+        const char *group_profile=NULL;
+        const char *configs[CLI_HOST_MAX_CHILDREN]={0};
+        size_t config_bytes[CLI_HOST_MAX_CHILDREN]={0};
+        size_t task_background=0, task_foreground=0;
         for (;;) {
             size_t n=0U;
             const char *key=json_string(&p,&n);
             if (!key || !json_token(&p, ':')) return COG_ERROR_INVALID_ARG;
             if (key_is(key,n,"background") && !have_background) {
-                json_space(&p);
-                const size_t remaining = p.length - p.at;
-                if (remaining >= 4 && !memcmp(p.input+p.at,"true",4)) { h->background=true; p.at+=4; }
-                else if (remaining >= 5 && !memcmp(p.input+p.at,"false",5)) p.at+=5;
-                else return COG_ERROR_INVALID_ARG;
+                if (!json_boolean(&p,&h->background)) return COG_ERROR_INVALID_ARG;
                 have_background=true;
+            } else if (key_is(key,n,"profile") && !group_profile) {
+                group_profile=json_profile(&p);
+                if (!group_profile) return COG_ERROR_INVALID_ARG;
             } else if (key_is(key,n,"tasks") && !have_tasks) {
                 have_tasks=true;
                 if (!json_token(&p,'[')) return COG_ERROR_INVALID_ARG;
@@ -133,8 +161,7 @@ static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *reque
                     if(h->request.count==CLI_HOST_MAX_CHILDREN || !json_token(&p,'{')) return COG_ERROR_INVALID_ARG;
                     size_t i=h->request.count;
                     bool have_task=false,have_role=false,have_skills=false;
-                    const char *config=NULL;
-                    size_t config_bytes=0;
+                    bool have_task_background=false;
                     h->skill_offsets[i]=h->skill_used;
                     for(;;) {
                         key=json_string(&p,&n);
@@ -144,14 +171,21 @@ static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *reque
                             if(h->tasks[i]==NULL || h->task_lengths[i]==0U)return COG_ERROR_INVALID_ARG;
                             have_task=true;
                         } else if(key_is(key,n,"profile") && !h->profiles[i]) {
-                            h->profiles[i]=json_string(&p,&n);
-                            if(!h->profiles[i] || !n || n>64U || strchr(h->profiles[i],'\n'))return COG_ERROR_INVALID_ARG;
-                        } else if(key_is(key,n,"config") && !config) {
-                            if (!selection_object(&p,&config,&config_bytes)) return COG_ERROR_INVALID_ARG;
+                            h->profiles[i]=json_profile(&p);
+                            if(!h->profiles[i])return COG_ERROR_INVALID_ARG;
+                        } else if(key_is(key,n,"config") && !configs[i]) {
+                            if (!selection_object(&p,&configs[i],&config_bytes[i])) return COG_ERROR_INVALID_ARG;
                         } else if(key_is(key,n,"agent") && !have_role) {
-                            h->roles[i]=json_string(&p,&n);
-                            if(h->roles[i]==NULL || n==0U)return COG_ERROR_INVALID_ARG;
+                            const char *role=json_string(&p,&n);
+                            if (!role) return COG_ERROR_INVALID_ARG;
+                            h->roles[i]=n ? role : NULL;
                             have_role=true;
+                        } else if(key_is(key,n,"background") && !have_task_background) {
+                            bool value;
+                            if (!json_boolean(&p,&value)) return COG_ERROR_INVALID_ARG;
+                            if (value) ++task_background;
+                            else ++task_foreground;
+                            have_task_background=true;
                         } else if(key_is(key,n,"skills") && !have_skills) {
                             if(!json_token(&p,'['))return COG_ERROR_INVALID_ARG;
                             json_space(&p);
@@ -174,16 +208,6 @@ static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *reque
                         if(!json_token(&p,','))return COG_ERROR_INVALID_ARG;
                     }
                     if(!have_task)return COG_ERROR_INVALID_ARG;
-                    if (config) {
-                        const char *name=h->profiles[i] ? h->profiles[i] : "";
-                        size_t prefix=strlen(name);
-                        if (prefix+config_bytes+2U > sizeof(h->selections[i])) return COG_ERROR_LIMIT;
-                        memcpy(h->selections[i],name,prefix);
-                        h->selections[i][prefix]='\n';
-                        memcpy(h->selections[i]+prefix+1U,config,config_bytes);
-                        h->selections[i][prefix+1U+config_bytes]=0;
-                        h->profiles[i]=h->selections[i];
-                    }
                     h->request.count++;
                     json_space(&p);if(p.at<p.length && p.input[p.at]==']') { ++p.at;break; }
                     if(!json_token(&p,',')) return COG_ERROR_INVALID_ARG;
@@ -193,8 +217,28 @@ static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *reque
             if (p.at < p.length && p.input[p.at] == '}') break;
             if (!json_token(&p, ',')) return COG_ERROR_INVALID_ARG;
         }
-        if (!have_tasks) return COG_ERROR_INVALID_ARG;
-        if(!json_token(&p,'}')) return COG_ERROR_INVALID_ARG;
+        if (!have_tasks || !json_token(&p,'}')) return COG_ERROR_INVALID_ARG;
+        /* One delivery mode applies to the whole group. A member spelling is
+         * unambiguous for one child, or when the group agrees on that mode. */
+        if ((have_background && (h->background ? task_foreground : task_background)) ||
+            (!have_background && task_background && task_background != h->request.count)) {
+            if (h->context) snprintf(h->context->admission_reason, sizeof(h->context->admission_reason),
+                "Use one background mode for the whole group. Split tasks with different delivery modes into separate calls.");
+            return COG_ERROR_INVALID_ARG;
+        }
+        if (task_background) h->background=true;
+        for (size_t i=0; i<h->request.count; ++i) {
+            if (!h->profiles[i]) h->profiles[i]=group_profile;
+            if (!configs[i]) continue;
+            const char *name=h->profiles[i] ? h->profiles[i] : "";
+            size_t prefix=strlen(name);
+            if (prefix+config_bytes[i]+2U > sizeof(h->selections[i])) return COG_ERROR_LIMIT;
+            memcpy(h->selections[i],name,prefix);
+            h->selections[i][prefix]='\n';
+            memcpy(h->selections[i]+prefix+1U,configs[i],config_bytes[i]);
+            h->selections[i][prefix+1U+config_bytes[i]]=0;
+            h->profiles[i]=h->selections[i];
+        }
     } else {
         bool have_agent=false, have_message=false, have_wait=false;
         json_space(&p);
@@ -345,6 +389,7 @@ static cog_result_t tool_new(cog_core_t *core,const char *request,size_t length,
     h->skill_capacity=length/2U+1U;
     h->skills=calloc(h->skill_capacity,sizeof(*h->skills));
     if(h->skills==NULL){handle_storage_free(h);return COG_ERROR_NOMEM;}
+    context->admission_reason[0]=0;
     cog_result_t rc=arguments_parse(h,request,length);
     if(rc!=COG_OK) { handle_storage_free(h);return rc; }
     const cli_delegation_capabilities_t caps = app->headless->delegation_capabilities;
@@ -421,11 +466,12 @@ cog_result_t cog_cli_delegation_prepare(cog_cli_delegation_context_t *context,bo
     if(context==NULL || ready==NULL) return COG_ERROR_NULL_PTR;
     cli_delegation_handle_t *h=context->prepared;
     if(h==NULL || h->started || h->cancelled || h->done) return COG_ERROR_INVALID_STATE;
+    context->admission_reason[0]=0;
     if(context->app->now>=h->deadline_ms) return COG_ERROR_TIMEOUT;
     if(h->prepared) { *ready=true;return COG_OK; }
     cog_result_t rc=COG_OK;
     if(h->operation==CLI_DELEGATE) {
-        if(context->coordinator!=NULL) rc=cli_runtime_reserve(context->coordinator,&h->request,&h->reservation);
+        if(context->coordinator!=NULL) rc=cli_runtime_reserve(context->coordinator,&h->request,&h->reservation,context->admission_reason);
         else rc=cli_worker_delegation_step(context->worker,h);
     }
     if(rc==COG_OK && (h->operation!=CLI_DELEGATE || h->reservation!=0U)) h->prepared=true;
@@ -660,23 +706,35 @@ static const cog_tool_async_vtable_t receive_operations={receive_new,tool_start,
     "\"agents\":{\"type\":\"array\",\"maxItems\":16,\"items\":{\"type\":\"string\"}}},\"additionalProperties\":false},"
 #define DELEGATE_BACKGROUND "\"background\":{\"type\":\"boolean\"},"
 #define DELEGATE_DESCRIPTION "Run child tasks."
-#define DELEGATE_MODEL_HINT " Use profile to select a saved role profile. Omit agent unless " \
-    "you have the exact name of a workspace agent to select explicitly. A skill name cannot select an agent."
+#define DELEGATE_MODEL_HINT " Use {\"tasks\":[{\"task\":\"Inspect the file\"}]}. Omit agent to inherit, or use the exact workspace agent name."
+#define DELEGATE_PROFILE_HINT " Select a saved profile inside each task."
+#define DELEGATE_BACKGROUND_HINT " Set background:true beside tasks to monitor or redirect live children."
 #define DELEGATE_ASYNC_DESCRIPTION DELEGATE_DESCRIPTION " Set background to true to receive later parent messages and results."
-#define DELEGATE(description, background, profile) \
+#define DELEGATE_SHAPE(description, background, profile, agent_minimum, task_background) \
     {"delegate", description, "{\"type\":\"object\",\"properties\":{" background \
      "\"tasks\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":16,\"items\":{\"type\":\"object\",\"properties\":{" \
-     "\"task\":{\"type\":\"string\",\"minLength\":1}," profile "\"agent\":{\"type\":\"string\",\"minLength\":1}," \
+     "\"task\":{\"type\":\"string\",\"minLength\":1}," profile task_background "\"agent\":{\"type\":\"string\",\"minLength\":" agent_minimum "}," \
      "\"skills\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1}}}," \
      "\"required\":[\"task\"],\"additionalProperties\":false}}},\"required\":[\"tasks\"],\"additionalProperties\":false}", \
      NULL, &delegate_operations, COG_TOOL_SIDE_EFFECTING}
 
+#define DELEGATE(description, background, profile) \
+    DELEGATE_SHAPE(description, background, profile, "1", "")
+
+/* Keep model declarations and authenticated instruction descriptors canonical.
+ * The execution parser accepts equivalent field placements and checks agreement. */
+static const cog_tool_t delegate_execution = DELEGATE_SHAPE(DELEGATE_DESCRIPTION,
+    DELEGATE_BACKGROUND "\"profile\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64},",
+    DELEGATE_PROFILE, "0", DELEGATE_BACKGROUND);
+const cog_tool_table_t cli_runtime_delegate_execution = {&delegate_execution, 1U};
+
 const cog_tool_t *cli_delegation_declaration(cli_delegation_capabilities_t caps)
 {
     static const cog_tool_t declarations[2][2] = {
-        {DELEGATE(DELEGATE_DESCRIPTION DELEGATE_MODEL_HINT, "", ""), DELEGATE(DELEGATE_DESCRIPTION DELEGATE_MODEL_HINT, "", DELEGATE_PROFILE)},
-        {DELEGATE(DELEGATE_ASYNC_DESCRIPTION DELEGATE_MODEL_HINT, DELEGATE_BACKGROUND, ""),
-         DELEGATE(DELEGATE_ASYNC_DESCRIPTION DELEGATE_MODEL_HINT, DELEGATE_BACKGROUND, DELEGATE_PROFILE)}
+        {DELEGATE(DELEGATE_DESCRIPTION DELEGATE_MODEL_HINT, "", ""),
+         DELEGATE(DELEGATE_DESCRIPTION DELEGATE_MODEL_HINT DELEGATE_PROFILE_HINT, "", DELEGATE_PROFILE)},
+        {DELEGATE(DELEGATE_DESCRIPTION DELEGATE_MODEL_HINT DELEGATE_BACKGROUND_HINT, DELEGATE_BACKGROUND, ""),
+         DELEGATE(DELEGATE_DESCRIPTION DELEGATE_MODEL_HINT DELEGATE_BACKGROUND_HINT DELEGATE_PROFILE_HINT, DELEGATE_BACKGROUND, DELEGATE_PROFILE)}
     };
     return &declarations[caps.background][caps.named_profiles];
 }

@@ -352,7 +352,7 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
             workers = (cog_runtime_workers_t){.executable = host->executable, .socket_path = host->worker_socket,
                 .workspace_root = options->workspace_root, .net_config = host->net_config,
                 .workers = host->workers, .children = host->children ? host->children : 4U,
-                .request_budget = host->child_requests ? host->child_requests : 64U,
+                .request_budget = host->child_requests,
                 .tool_mask = host->child_profile.tools, .shutdown_ms = 3000U,
                 .frame_bytes = 8U * 1024U * 1024U + 512U, .instruction_bytes = pinned ? INSTRUCTION_BYTES : 0U};
             config.workers = &workers;

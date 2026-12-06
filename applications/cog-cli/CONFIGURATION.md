@@ -475,7 +475,11 @@ list. For a read-only child, include `read_file` in the parent's grants and
 pass `--child-tools read`. The default child workspace tool set is empty.
 Children run noninteractively, so an effective `ask` policy denies the tool
 call. `--children` limits admitted child attempts and `--child-requests`
-sets their aggregate provider request budget.
+optionally sets an aggregate provider request budget. With the option omitted or
+zero, each child uses its own round, retry and time limits. A positive value
+reserves the group's worst-case provider requests before launch, using each
+task's selected limits. Starting a group commits its reservation for the
+lifetime of the coordinator.
 ## Headless coordinator, controller and watcher
 
 In terminal A, start an offline UI-only coordinator:
