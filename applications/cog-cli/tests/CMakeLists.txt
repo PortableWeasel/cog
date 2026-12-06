@@ -693,3 +693,6 @@ add_executable(test_session_selection_guard test_session_selection_guard.c)
 target_link_libraries(test_session_selection_guard PRIVATE cog::cli)
 target_enable_warnings(test_session_selection_guard)
 add_test(NAME cli-session-selection-guard COMMAND test_session_selection_guard)
+
+add_test(NAME cli-terminal-media COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/run_terminal_media.py $<TARGET_FILE:cog-cli>)

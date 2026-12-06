@@ -99,6 +99,15 @@ if(BUILD_SHARED_LIBS)
         set_target_properties(${_cog_target} PROPERTIES
             OUTPUT_NAME "${_cog_target}-${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}")
     endforeach()
+    if(COG_BUILD_CLI)
+        install(TARGETS ${_cog_sdk_targets}
+            LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT cog-cli-runtime EXCLUDE_FROM_ALL)
+        if(COG_USE_VENDORED_LIBS)
+            install(DIRECTORY "${_vendor_prefix}/lib/" DESTINATION ${CMAKE_INSTALL_LIBDIR}
+                USE_SOURCE_PERMISSIONS COMPONENT cog-cli-runtime EXCLUDE_FROM_ALL
+                FILES_MATCHING PATTERN "*.so" PATTERN "*.so.*")
+        endif()
+    endif()
 endif()
 
 # Shared Cog libraries reside together in the package and must find one
