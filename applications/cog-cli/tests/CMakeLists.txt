@@ -681,3 +681,12 @@ add_test(NAME cli-starter-role-skills COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/run_starter_roles.py $<TARGET_FILE:cog-cli>
     ${PROJECT_SOURCE_DIR}/docs/configuration/starter ${PROJECT_BINARY_DIR})
 set_tests_properties(cli-starter-role-skills PROPERTIES TIMEOUT 60 LABELS "scenario")
+
+add_test(NAME cli-session-config COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/run_session_config.py $<TARGET_FILE:cog-cli> ${CMAKE_BINARY_DIR})
+set_tests_properties(cli-session-config PROPERTIES TIMEOUT 35 LABELS "scenario;project")
+
+add_executable(test_session_selection_guard test_session_selection_guard.c)
+target_link_libraries(test_session_selection_guard PRIVATE cog::cli)
+target_enable_warnings(test_session_selection_guard)
+add_test(NAME cli-session-selection-guard COMMAND test_session_selection_guard)

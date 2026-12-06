@@ -166,7 +166,7 @@ cog_result_t cli_selection_save(int dir, const cli_session_selection_t *s)
  * the runtime durably published that binding even if the process died before
  * publishing the convenient JSON projection. */
 cog_result_t cli_selection_stage(int dir, const cli_session_selection_t *s,
-                                 const cog_instruction_snapshot_t *snapshot)
+                                 const cog_instruction_snapshot_t *snapshot, bool deferred)
 {
     char json[SESSION_SELECTION_BYTES];
     cog_instruction_manifest_t m;
@@ -182,21 +182,26 @@ cog_result_t cli_selection_stage(int dir, const cli_session_selection_t *s,
     memcpy(bytes,json,prefix-1);
     bytes[prefix-1]='\n';
     rc=cog_instruction_manifest_encode(&m,(unsigned char *)bytes+prefix,n,&n);
-    if (rc==COG_OK) rc=write_record(dir,"selection.intent",bytes,prefix+n);
+    if (rc==COG_OK) rc=write_record(dir,deferred ? "selection.resume" : "selection.intent",bytes,prefix+n);
     free(bytes);
     return rc;
 }
 
-cog_result_t cli_selection_read(int dir, cog_project_t *project, const char *id, cli_session_selection_t *out)
+/* Return the journal entry and whether its exact context was published. For
+ * an unconsumed deferred preset, optionally restore the pinned bytes against
+ * the current role descriptor ceiling. */
+static cog_result_t read_journal(int dir, const char *name, cog_project_t *project, const char *id,
+    cli_session_selection_t *entry, bool *published, uint64_t expected,
+    const cog_runtime_config_t *config, cog_instruction_snapshot_t **snapshot)
 {
-    int fd=openat(dir,"selection.intent",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
-    if (fd<0) return errno==ENOENT ? selection_record(dir,out) : COG_ERROR_IO;
+    int fd=openat(dir,name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0) return errno==ENOENT ? COG_ERROR_NOT_FOUND : COG_ERROR_IO;
     struct stat st;
     FILE *f=fdopen(fd,"rb");
     if (!f) { close(fd); return COG_ERROR_IO; }
     cog_result_t rc=COG_ERROR_INVALID_ARG;
     char *data=NULL;
-    bool published=false;
+    *published=false;
     cog_session_t *session=NULL;
     if (fstat(fd,&st)<0 || !S_ISREG(st.st_mode) || st.st_size<=0 ||
         st.st_size>CLI_HOST_INSTRUCTION_BYTES+SESSION_SELECTION_BYTES) goto done;
@@ -208,6 +213,7 @@ cog_result_t cli_selection_read(int dir, cog_project_t *project, const char *id,
     if (!sep) goto done;
     cli_session_selection_t pending={0};
     rc=cli_selection_parse(data,(size_t)(sep-data),&pending,true);
+    if (rc==COG_OK && expected && pending.revision!=expected) goto done;
     cog_store_load_report_t report;
     if (rc==COG_OK) rc=cog_project_history_load(project,id,&session,&report);
     cog_session_snapshot_t state;
@@ -220,17 +226,41 @@ cog_result_t cli_selection_read(int dir, cog_project_t *project, const char *id,
                 strcmp(c->namespace_id,COG_INSTRUCTION_CONTEXT_NAMESPACE) ||
                 c->data_bytes!=len || memcmp(c->data,sep+1,len)) continue;
             for (size_t j=0;j<state.context_binding_count;++j)
-                if (state.context_bindings[j].context_id==c->context_id) published=true;
+                if (state.context_bindings[j].context_id==c->context_id) *published=true;
             break;
         }
-        if (published) *out=pending;
-        else rc=selection_record(dir,out);
+        *entry=pending;
+        if (!*published && snapshot) rc=cog_instruction_snapshot_decode(snapshot,
+            &config->instruction_limits,(const unsigned char *)sep+1,len,COG_INSTRUCTION_EXECUTE,
+            config->tools.bindings,config->tools.binding_count);
     }
 done:
     cog_session_free(session);
     free(data);
     fclose(f);
     return rc;
+}
+
+cog_result_t cli_selection_read(int dir, cog_project_t *project, const char *id, cli_session_selection_t *out)
+{
+    bool published=false;
+    cli_session_selection_t pending={0};
+    cog_result_t rc=read_journal(dir,"selection.intent",project,id,&pending,&published,0,NULL,NULL);
+    if (rc==COG_OK && published) { *out=pending; return COG_OK; }
+    return rc==COG_OK || rc==COG_ERROR_NOT_FOUND ? selection_record(dir,out) : rc;
+}
+
+cog_result_t cli_selection_deferred(cog_project_t *project, const char *store, uint64_t revision,
+                                    const cog_runtime_config_t *config, cog_instruction_snapshot_t **snapshot)
+{
+    int dir=cli_selection_dir(store);
+    if (dir<0) return COG_ERROR_IO;
+    cli_session_selection_t entry={0};
+    bool published=false;
+    cog_result_t rc=read_journal(dir,"selection.resume",project,config->session_id,&entry,
+                                 &published,revision,config,snapshot);
+    close(dir);
+    return rc==COG_ERROR_NOT_FOUND ? COG_OK : rc;
 }
 
 cog_result_t cli_selection_check_guard(void *context)
