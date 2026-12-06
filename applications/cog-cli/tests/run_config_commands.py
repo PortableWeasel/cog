@@ -163,7 +163,8 @@ with tempfile.TemporaryDirectory(dir=build, prefix="settings-test-") as work:
         server.status = 200
         server.payload = json.dumps({"data": [
             {"id": "local", "max_model_len": 17, "max_output_tokens": 12},
-            {"id": "org/one", "max_model_len": 131072},
+            {"id": "org/one", "max_model_len": 131072, "architecture": {
+                "input_modalities": ["text", "image", "audio", "video", "file"], "output_modalities": ["audio"]}},
             {"id": "org/two", "context_length": 65536, "top_provider": {"max_completion_tokens": 3072}},
             {"id": "org/small", "max_model_len": 512}
         ]}).encode()
@@ -172,6 +173,10 @@ with tempfile.TemporaryDirectory(dir=build, prefix="settings-test-") as work:
         fields = {
             "schema-version": "1",
             "models.local.service-id": "org/default",
+            "models.local.input-modalities": '["text","video"]',
+            "models.local.output-modalities": '["text","image","video"]',
+            "providers.one.models.local.input-modalities": '["audio"]',
+            "providers.two.models.local.output-modalities": '[]',
             "models.local.context-window-tokens": "196608",
             "models.local.max-output-tokens": "8192",
             "models.small.service-id": "org/small",
@@ -204,6 +209,10 @@ with tempfile.TemporaryDirectory(dir=build, prefix="settings-test-") as work:
         config.write_text("limits.max-output-tokens=9000\nlimits.max-tool-rounds=12\n")
         result = limits("--config", str(config), "--relay-max-request-bytes", "4194304",
                         "--relay-timeout-ms", "300000")
+        assert result["input_modalities"] == ["audio"]
+        assert result["output_modalities"] == ["text", "image", "video"]
+        assert result["discovery"]["input_modalities"] == ["text", "image", "audio", "video"]
+        assert result["discovery"]["output_modalities"] == ["audio"]
         assert result["version"] == 1 and result["profile"] == "first"
         assert result["model"] == "local" and result["service_id"] == "org/one"
         assert result["discovery"]["freshness"] == "live" and result["discovery"]["observed_at"] > 0
@@ -235,6 +244,9 @@ with tempfile.TemporaryDirectory(dir=build, prefix="settings-test-") as work:
         assert explicit["provider-request-bytes"]["source"] == "relay"
         assert explicit["provider-request-bytes"]["runtime"] == 4194303
         second = limits("--profile", "second")
+        assert second["input_modalities"] == ["text", "video"]
+        assert second["output_modalities"] == []
+        assert second["discovery"]["output_modalities"] is None
         assert second["provider"] == "two" and second["service_id"] == "org/two"
         assert second["limits"]["context-window-tokens"]["runtime"] == 96000
         assert second["limits"]["context-window-tokens"]["effective"] == 65536
@@ -249,7 +261,13 @@ with tempfile.TemporaryDirectory(dir=build, prefix="settings-test-") as work:
         assert offline["discovery"]["status"] == "offline" and offline["discovery"]["observed_at"] is None
         assert offline["limits"]["context-window-tokens"]["effective"] is None
         assert offline["limits"]["relay-max-request-bytes"]["effective"] is None
-        for catalog, status in [([], "not-found"), ([{"id":"org/one","max_model_len":-1}], "malformed"),
+        for bad in ('["image","image"]', '["images"]'):
+            v1("set", "models.local.input-modalities", bad)
+            v1("commit", success=False)
+            v1("revert")
+        for catalog, status in [([], "not-found"),
+                                ([{"id":"org/one","architecture":{"input_modalities":"image"}}], "malformed"),
+                                ([{"id":"org/one","architecture":{"output_modalities":[42]}}], "malformed"), ([{"id":"org/one","max_model_len":-1}], "malformed"),
                                 ([{"id":"org/one"},{"id":"org/one"}], "malformed")]:
             server.payload = json.dumps({"data":catalog}).encode()
             failed = limits()

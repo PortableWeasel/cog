@@ -73,7 +73,7 @@ static cog_result_t print_model(void *user, const char *name)
 }
 
 static cog_result_t read_catalog(cog_net_ctx_t *net, cog_request_id_t id, char *body,
-    const char *selected, cog_model_catalog_limits_t *limits)
+    const char *selected, cog_model_catalog_limits_t *limits, uint32_t *modalities)
 {
     size_t used = 0;
     uint64_t start = 0;
@@ -105,7 +105,7 @@ static cog_result_t read_catalog(cog_net_ctx_t *net, cog_request_id_t id, char *
         if (item.is_complete) {
             void *scratch = malloc(PARSER_BYTES);
             if (!scratch) return COG_ERROR_NOMEM;
-            rc = selected ? cog_model_catalog_limits(body, used, scratch, PARSER_BYTES, selected, limits)
+            rc = selected ? cog_model_catalog_details(body, used, scratch, PARSER_BYTES, selected, limits, modalities)
                           : cog_model_catalog_decode(body, used, scratch, PARSER_BYTES, print_model, NULL);
             free(scratch);
             return rc;
@@ -130,7 +130,7 @@ static cog_result_t expand_path(const char *prefix, const char *suffix, char *pa
 }
 
 cog_result_t cog_cli_fetch_catalog(const char *directory, const cog_settings_profile_t *connection,
-    const char *selected, cog_model_catalog_limits_t *limits)
+    const char *selected, cog_model_catalog_limits_t *limits, uint32_t *modalities)
 {
     cog_result_t rc;
     const char *token = NULL;
@@ -164,7 +164,7 @@ cog_result_t cog_cli_fetch_catalog(const char *directory, const cog_settings_pro
         connection->base_url, token, &id);
     if (rc == COG_OK) {
         char *body = malloc(CATALOG_BYTES);
-        rc = body ? read_catalog(net, id, body, selected, limits) : COG_ERROR_NOMEM;
+        rc = body ? read_catalog(net, id, body, selected, limits, modalities) : COG_ERROR_NOMEM;
         free(body);
         cog_result_t released = cog_net_request_release(net, id);
         if (rc == COG_OK) rc = released;
@@ -202,7 +202,7 @@ int cog_cli_settings_command(int argc, char **argv)
         cog_result_t rc = settings_directory(dir, directory);
         cog_settings_profile_t connection;
         if (rc == COG_OK) rc = cog_settings_resolve_provider(directory, argv[2], &connection);
-        if (rc == COG_OK) rc = cog_cli_fetch_catalog(directory, &connection, NULL, NULL);
+        if (rc == COG_OK) rc = cog_cli_fetch_catalog(directory, &connection, NULL, NULL, NULL);
         if (rc == COG_OK && fflush(stdout)) rc = COG_ERROR_IO;
         if (rc == COG_OK) return 0;
         const char *reason = "catalog unavailable";
@@ -354,6 +354,9 @@ cog_result_t cog_cli_load_overrides(const char *name, const char *agent, const c
     options->base_url = profile->base_url;
     options->credential_ref = *profile->credential_ref ? profile->credential_ref : NULL;
     options->allow_unauthenticated = profile->schema_version && options->credential_ref == NULL;
+    options->model_modalities = profile->model_modalities;
+    if (profile->model_modalities) options->explicit_options |= COG_CLI_OPT_MODEL_MODALITIES;
+    else options->explicit_options &= ~(uint32_t)COG_CLI_OPT_MODEL_MODALITIES;
     options->parallel_tool_calls_set = profile->parallel_tool_calls_set;
     options->parallel_tool_calls = profile->parallel_tool_calls;
     if (profile->schema_version) {
