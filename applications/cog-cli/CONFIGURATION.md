@@ -707,3 +707,15 @@ first and last covered node IDs and cumulative message count. IDs and attempt
 are decimal strings. Unavailable IDs are null. The assistant's durable
 `diagnostics[node].compaction_event` records a fold for that turn, while
 `diagnostics[node].compaction` identifies the summary used in its model request.
+
+## Workspace skills
+
+A saved session with a pinned prompt discovers portable skill packages at
+`.agents/skills/<name>/SKILL.md` in its workspace root. The first model request
+includes skill names and descriptions. Models can call `activate_skill` with
+the catalog's exact name to load the body, then `read_skill_resource` with
+the active skill and a package-relative path. The committed instruction
+snapshot records the activated skill and loaded resources.
+
+The [starter roles](../../docs/configuration/starter/README.md) provide four
+skills and example profiles for local and hosted sessions.

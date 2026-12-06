@@ -161,7 +161,7 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     char root[4096], directory[4096], owner_directory[4096];
     const cog_instruction_source_root_t workspace = {config.workspace_root_id, root};
     const cog_instruction_source_config_t reader = {&workspace, 1U, reader_limits};
-    cog_prompt_tool_binding_t bindings[9];
+    cog_prompt_tool_binding_t bindings[11];
     cog_runtime_scope_binding_t scopes[5];
     cog_result_t rc = COG_OK;
     const cog_prompt_tool_policy_t policy = options->tool_policy == COG_CLI_TOOL_POLICY_ALLOW ?
@@ -234,6 +234,11 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
             config.workers = &workers;
             config.session.max_payload_bytes = context * 16U;
         }
+    }
+    if (pinned && options->workspace_root && !options->model_tools_disabled) {
+        config.tools.bindings = bindings;
+        bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_runtime_activate_skill_tool, policy};
+        bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_runtime_read_skill_resource_tool, policy};
     }
     rc = cog_cli_configuration_clone_new(&configuration, startup, net);
     if (rc == COG_OK)
