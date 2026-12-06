@@ -1130,6 +1130,36 @@ static cog_result_t view_commit(cli_executor_slot_t *slot,const cog_cli_control_
     if(rc==COG_OK) { lane->retired_through=lane->pending_wire;lane->pending_valid=false; }
     return rc;
 }
+static cog_result_t child_input(cog_cli_worker_host_t *worker, cli_executor_slot_t *slot,
+    const cog_cli_control_message_t *message, size_t original_length)
+{
+    if (message->lane != COG_CLI_LANE_COMMAND || !slot->agent || message->reply_to || !message->payload_len)
+        return COG_ERROR_PROTOCOL;
+    const unsigned char *body = message->payload;
+    cli_child_action_t action = (cli_child_action_t)body[0];
+    const char *text = (const char *)body + 1U;
+    size_t bytes = message->payload_len - 1U;
+    if (action < CLI_CHILD_QUEUE || action > CLI_CHILD_INTERRUPT ||
+        (action == CLI_CHILD_INTERRUPT) != (bytes == 0U) || (bytes && !cli_wire_utf8(text, bytes)))
+        return COG_ERROR_PROTOCOL;
+    cli_control_lane_t *in = &slot->inbound[COG_CLI_LANE_COMMAND - 1U];
+    cli_control_lane_t *out = &slot->outbound[COG_CLI_LANE_COMMAND - 1U];
+    if (original_length > in->final_original.capacity || in->final_reply.capacity < 256U ||
+        !out->next_wire || out->next_wire > UINT64_MAX - 8U) return COG_ERROR_LIMIT;
+    cog_result_t rc = worker->now_ms >= slot->deadline_ms ? COG_ERROR_TIMEOUT :
+        cli_executor_child_input(slot, action, text, bytes);
+    if (rc == COG_ERROR_AGAIN) return rc;
+    uint64_t wait_wire = 0U;
+    if (rc == COG_OK && action != CLI_CHILD_QUEUE && slot->app->headless->delegation) {
+        cli_delegation_handle_t *h = slot->app->headless->delegation->prepared;
+        if (h && h->wait_for_reply && !h->done) wait_wire = h->request_wire;
+    }
+    unsigned char result[12]; cli_wire_writer_t w = {result, 0U, true};
+    cli_wire_put(&w, (uint32_t)rc, 4U); cli_wire_put(&w, wait_wire, 8U);
+    return lane_reply(worker, slot, message, COG_CLI_CONTROL_CHILD_INPUT_RESULT,
+        result, sizeof(result), original_length);
+}
+
 static cog_result_t executor_command(cog_cli_worker_host_t *worker,cli_executor_slot_t *slot,
     const cog_cli_control_message_t *message,size_t original_length)
 {
@@ -1256,6 +1286,7 @@ typedef cog_result_t (*worker_handler_t)(cog_cli_worker_host_t *,cli_executor_sl
 static const struct { cog_cli_control_kind_t kind;worker_handler_t handler; } worker_dispatch[]={
     {COG_CLI_CONTROL_RESOURCE_RESULT,worker_resource_receive},
     {COG_CLI_CONTROL_RESOURCE_READY,worker_resource_receive},
+    {COG_CLI_CONTROL_CHILD_INPUT,child_input},
     {COG_CLI_CONTROL_CHILD_START,child_start},{COG_CLI_CONTROL_CHILD_CANCEL,dispatch_cancel},
     {COG_CLI_CONTROL_UPDATE_RECEIPT,update_receipt},{COG_CLI_CONTROL_VIEW_COMMIT,dispatch_view},
     {COG_CLI_CONTROL_EXECUTOR_COMMAND,executor_command},{COG_CLI_CONTROL_HANDOFF,handoff_receive},
@@ -1297,6 +1328,9 @@ static cog_result_t application_receive(cog_cli_worker_host_t *worker,size_t len
            receipt.wire_id!=message.reply_to) return COG_ERROR_PROTOCOL;
         return COG_ERROR_AGAIN;
     }
+    if (slot == NULL && message.kind == COG_CLI_CONTROL_CHILD_INPUT && message.agent_id != 0U &&
+        message.agent_id <= worker->opened_agent_high_watermark)
+        return COG_ERROR_AGAIN; /* The terminal receipt has already retired this exact attempt. */
     if(slot==NULL && message.kind==COG_CLI_CONTROL_CHILD_CANCEL) {
         rc=open_attempt(worker,&message,&slot);if(rc!=COG_OK) return rc;
     }
@@ -1492,7 +1526,8 @@ cog_result_t cog_cli_worker_host_step(cog_cli_worker_host_t *worker,cog_cli_host
             rc=publish_view(worker,slot);if(rc!=COG_OK && rc!=COG_ERROR_AGAIN) (void)retain_error(worker,rc);
             rc=publish_policy(worker,slot);if(rc!=COG_OK && rc!=COG_ERROR_AGAIN) (void)retain_error(worker,rc);
         }
-        if(slot->local_done && slot->agent!=0U && slot->terminal_acked && slot->phase!=CLI_SLOT_DISPOSING) {
+        if(slot->local_done && slot->agent!=0U && slot->terminal_acked && slot->phase!=CLI_SLOT_DISPOSING &&
+           !slot->inbound[COG_CLI_LANE_COMMAND-1U].pending_valid) {
             slot->phase=CLI_SLOT_DISPOSING;
             rc=dispose_execution(slot);
             if(rc==COG_OK) {

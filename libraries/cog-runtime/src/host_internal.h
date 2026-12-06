@@ -242,6 +242,10 @@ typedef struct cli_executor_slot {
     cog_endpoint_t local_endpoint; /**< Child adapter with the saved provider name. */
     cog_session_t *borrowed_session; /**< Exact local registry lease, never owned. */
     bool borrow_live, started, cancel_latched, effects_uncertain;
+    bool parent_interrupted, parent_terminated;
+    uint64_t parent_control_id, cancelled_wait_wire;
+    cog_result_t parent_control_result;
+    bool parent_control_pending;
     bool first_admission_sent; /**< First profile/CANCEL send OK, NOT mere queue intent. */
     bool local_done, terminal_copied, terminal_acked, parent_result_saved;
     uint64_t deadline_ms, drain_deadline_ms;
@@ -271,6 +275,8 @@ typedef enum cli_child_action {
  * outstanding operation. Repeating the same ID retrieves its receipt. */
 cog_result_t cli_host_child_input(cog_cli_host_runtime_t *host, cli_executor_slot_t *slot,
     cli_child_action_t action, const char *text, size_t bytes, uint64_t operation_id);
+cog_result_t cli_executor_child_input(cli_executor_slot_t *slot, cli_child_action_t action,
+    const char *text, size_t bytes);
 /** Native metadata is READ ONLY copied from orchestrator; no invented heartbeat
  * count or PID. Reserved slots are coordinator-local placement accounting. */
 typedef struct cli_worker_record {
