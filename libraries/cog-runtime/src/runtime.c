@@ -783,6 +783,7 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
     cog_cli_host_runtime_config_t host={.headless=true,.runtime_config=&r->config,.runtime_owner=r,.signal_fd=-1,.projection_bytes=config->limits.max_view_bytes};
     if (installed) {
       host = *installed;
+      host.durable_child_results = true;
       host.runtime_config = &r->config;
       host.runtime_owner = r;
     } else if (local_root) {

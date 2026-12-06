@@ -137,7 +137,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
             if last.get("content") in ("Delegate a long reply", "Headless long reply"):
                 headless = last["content"] == "Headless long reply"
                 names = {t["function"]["name"] for t in req["tools"]}
-                assert ("read_child_result" in names) == (not headless)
+                assert "read_child_result" in names
                 assert ("profile" in delegate_fields(req, background=headless)) == headless
                 delta = {"tool_calls": [{"index": 0, "id": "delegate_long", "type": "function",
                          "function": {"name": "delegate", "arguments":
@@ -147,8 +147,11 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                     delta["tool_calls"][0]["id"] = "headless_long"
             if last.get("tool_call_id") == "headless_long":
                 member = json.loads(last["content"].split("\n", 1)[1])["members"][0]
-                assert member["status"] != 2 and "exceeds negotiated capture" in member["result"], member
-                delta["content"] = "Headless capture limit"
+                assert member["status"] == 2 and "read_child_result" in member["result"], member
+                delta, finish = tool_answer("read_child_result", {"session_id": member["session"]}, "headless-page")
+            if last.get("tool_call_id") == "headless-page":
+                assert "status=ok" in last["content"] and durable_reply[:100] in last["content"]
+                delta["content"] = "Headless reply recovered"
             if last.get("content") == "Give the durable fixture reply":
                 assert "read_child_result" not in {entry["function"]["name"] for entry in req.get("tools", [])}
                 delta["content"] = durable_reply
@@ -608,7 +611,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
             return host.pid
 
         headless_turn(["--headless", "--socket", ui, *retrieval, "--session", "headless-long"],
-                      "Headless long reply", "Headless capture limit")
+                      "Headless long reply", "Headless reply recovered")
         for prompt, expected, arguments, session in (
                 ("Coordinate callbacks", "Parent confirmed the color", ["--headless", "--socket", ui, *common], "callbacks-local"),
                 ("Coordinate callbacks", "Parent confirmed the color", native, "callbacks-native"),

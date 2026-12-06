@@ -606,6 +606,12 @@ static cog_result_t child_start(cog_cli_worker_host_t *worker,cli_executor_slot_
         if(members[i]==0U || (i!=0U && members[i]<=members[i-1U])) return COG_ERROR_PROTOCOL;
         if(members[i]==slot->agent) self=true;
     }
+    /* Older hosts omit the optional durable-readback capability. */
+    bool durable_result_lookup = false;
+    if (r.valid && r.used < r.length) {
+        if (cli_wire_get(&r,1U) != 1U) return COG_ERROR_PROTOCOL;
+        durable_result_lookup = true;
+    }
     if(!r.valid || r.used!=r.length || !self || !cli_wire_session(parent,parent_length) ||
        node==0U || ordinal>=16U || call_length==0U || call_length>255U || task_length==0U ||
        generation==0U || deadline==0U || group==0U || status_bytes==0U || result_bytes==0U)
@@ -627,6 +633,7 @@ static cog_result_t child_start(cog_cli_worker_host_t *worker,cli_executor_slot_
         memcpy(slot->parent_call,call,call_length);slot->parent_call[call_length]='\0';
         memcpy(slot->task.data,task,task_length);slot->task.data[task_length]='\0';slot->task.length=task_length;
         slot->parent_node=node;slot->parent_ordinal=ordinal;slot->group=group;slot->deadline_ms=deadline;
+        slot->durable_result_lookup = durable_result_lookup;
         slot->member_count=count;memcpy(slot->members,members,count*sizeof(*members));
         /* Actual negotiated whole result bound, not the larger physical arena. */
         slot->result.length=result_bytes;slot->status.length=status_bytes;
@@ -871,8 +878,14 @@ static void capture_result(cli_executor_slot_t *slot)
         slot->primary==COG_ERROR_ABORTED?COG_AGENT_STATUS_CANCELLED:
         slot->primary==COG_ERROR_TIMEOUT?COG_AGENT_STATUS_TIMEOUT:COG_AGENT_STATUS_FAILED;
     if(length>=limit || length>=slot->result.capacity) {
-        text="child result exceeds negotiated delivery bound";length=strlen(text);
-        slot->factual_status=COG_AGENT_STATUS_FAILED;slot->factual_outcome=COG_ERROR_LIMIT;
+        if (slot->durable_result_lookup)
+            text = "Reply stored in the durable child session. Use read_child_result with this member's session ID.";
+        else {
+            text = "child result exceeds negotiated delivery bound";
+            slot->factual_status = COG_AGENT_STATUS_FAILED;
+            slot->factual_outcome = COG_ERROR_LIMIT;
+        }
+        length=strlen(text);
         if(length>=limit || length>=slot->result.capacity) { text="";length=0U; }
     }
     if(length!=0U) memcpy(slot->result.data,text,length);
