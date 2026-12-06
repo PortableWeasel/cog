@@ -245,7 +245,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 assert "side_effects_possible=false" in text
                 delta, finish = tool_answer("search", {"pattern": "workspace launch marker"}, "current-scope-search")
             elif last.get("tool_call_id") == "current-scope-search":
-                assert "status=ok" in text and "launch-marker.txt" in text
+                assert "status=ok" in text and "launch-marker.txt" in text, text[:800]
                 delta = {"content": "Search launched"}
             elif text == "Read the nested team file":
                 delta, finish = tool_answer("read_file", {"path": "team/sample.txt"}, "team-request")
@@ -373,7 +373,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         assert first["max_tokens"] == 650 and local["max_completion_tokens"] == 500
         assert first["tools"] == local["tools"]
         functions = {tool["function"]["name"]: tool["function"] for tool in first["tools"]}
-        assert functions["read_file"]["description"] == "Read bounded text from a workspace file."
+        assert "nonempty relative path" in functions["read_file"]["description"]
         assert functions["read_file"]["parameters"]["type"] == "object"
         assert first["model"] == "router/model.v1" and first["reasoning"] == {"enabled": False}
         assert local["model"] == "local/model.v1" and local["parallel_tool_calls"] is False
@@ -446,8 +446,10 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         assert "unavailable" in replies["unsolicited_edit"] or "policy denied" in replies["unsolicited_edit"]
         assert sample.read_text() == "team fixture"
 
-        (root / "launch-marker.txt").write_text("workspace launch marker")
-        assert run("--profile", "pinned", *common, "--session", "tool-launch",
+        launch_scope = root / "launch-scope"
+        launch_scope.mkdir()
+        (launch_scope / "launch-marker.txt").write_text("workspace launch marker")
+        assert run("--profile", "pinned", *common, "--working-directory", "launch-scope", "--session", "tool-launch",
                    "--prompt", "Search from the current workspace") == "Search launched\n"
 
         # The first workspace-owned source can be below a settings-only startup scope.
