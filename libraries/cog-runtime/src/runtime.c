@@ -1080,7 +1080,7 @@ cog_result_t cog_runtime_submit(cog_runtime_t *r, const char *text,
     if (rc != COG_OK) return rc;
     if (high > ordinal) ordinal = high;
     if (ordinal == UINT64_MAX) return COG_ERROR_LIMIT;
-    cog_turn_event_t event = {COG_TURN_USER, 0, ordinal + 1U, text, bytes};
+    cog_turn_event_t event = {.kind=COG_TURN_USER, .source_id=0, .ordinal=ordinal + 1U, .text=text, .text_bytes=bytes};
     uint64_t sequence;
     return cli_runtime_admit_event(r, r->app->turn_branch, &event, &sequence);
   }

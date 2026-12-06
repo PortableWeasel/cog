@@ -73,6 +73,23 @@ static cog_result_t copy_request(mock *p, const cog_provider_request_t *r)
         const cog_message_t *m = &r->messages[i];
         messages[i] = *m;
         cog_message_t *v = &messages[i];
+        if (m->part_count) {
+            if (m->part_count > MOCK_REQUEST_BYTES / sizeof(*m->parts)) return COG_ERROR_LIMIT;
+            cog_message_part_t *parts = reserve(p, m->part_count * sizeof(*parts));
+            if (!parts) return COG_ERROR_LIMIT;
+            for (size_t j = 0; j < m->part_count; ++j) {
+                parts[j] = m->parts[j];
+                if (parts[j].text) {
+                    parts[j].text = copy(p, parts[j].text, parts[j].text_len, true);
+                    if (!parts[j].text) return COG_ERROR_LIMIT;
+                } else {
+                    parts[j].asset_id = copy_str(p, parts[j].asset_id);
+                    parts[j].mime_type = copy_str(p, parts[j].mime_type);
+                    if (!parts[j].asset_id || !parts[j].mime_type) return COG_ERROR_LIMIT;
+                }
+            }
+            v->parts = parts;
+        }
         if (m->content != NULL)
         {
             v->content = copy(p, m->content, m->content_len, true);

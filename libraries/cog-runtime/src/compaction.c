@@ -39,6 +39,7 @@ bool cli_chat_compactable(const cog_cli_app_t *app)
 }
 static bool protected_message(const cog_message_t *m)
 {
+    if (m->part_count) return true;
     if (m->status != COG_MESSAGE_COMPLETE || m->role == COG_MESSAGE_ROLE_SYSTEM) return true;
     if (m->role != COG_MESSAGE_ROLE_USER || !m->name) return false;
     /* Terminal notifications and jobs have a durable result. A child message

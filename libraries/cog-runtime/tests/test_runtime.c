@@ -206,13 +206,13 @@ static void resume_inbox_dispatch(bool started)
     cog_store_t *store = NULL;
     assert(cog_store_new(&store, &c.store) == COG_OK);
     assert(cog_session_new(&session, &c.session) == COG_OK);
-    cog_turn_event_t event = {COG_TURN_USER, 0, 1, "sealed", 6};
+    cog_turn_event_t event = {.kind=COG_TURN_USER, .source_id=0, .ordinal=1, .text="sealed", .text_bytes=6};
     uint64_t seq;
     size_t count;
     assert(cog_session_admit_turn_event(session, 0, &event, &seq) == COG_OK);
     assert(cog_session_commit_ready_turn_events(session, 0, NULL, &count) == COG_OK && count == 1);
     if (started) assert(cog_session_start_turn_request(session) == COG_OK);
-    event = (cog_turn_event_t){COG_TURN_CHILD_MESSAGE, 2, 1, "later", 5};
+    event = (cog_turn_event_t){.kind=COG_TURN_CHILD_MESSAGE, .source_id=2, .ordinal=1, .text="later", .text_bytes=5};
     assert(cog_session_admit_turn_event(session, 0, &event, &seq) == COG_OK);
     assert(cog_store_save(store, session) == COG_OK);
     cog_store_free(store);

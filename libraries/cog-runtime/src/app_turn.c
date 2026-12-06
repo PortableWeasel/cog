@@ -35,6 +35,13 @@ cog_result_t cli_history_bytes_check(const cog_message_t *messages, size_t count
     if (size > limit) return COG_ERROR_LIMIT;
     for (size_t i = 0U; i < count; i++) {
         const cog_message_t *m = &messages[i];
+        for (size_t j = 0; j < m->part_count; ++j) {
+            const cog_message_part_t *part = &m->parts[j];
+            if (!add_bytes(&size, part->text_len, limit) ||
+                (part->asset_id && !add_bytes(&size, strlen(part->asset_id), limit)) ||
+                (part->mime_type && !add_bytes(&size, strlen(part->mime_type), limit)))
+                return COG_ERROR_LIMIT;
+        }
         if (!add_bytes(&size, m->content_len, limit)) return COG_ERROR_LIMIT;
         if (m->name != NULL && !add_bytes(&size, strlen(m->name), limit)) return COG_ERROR_LIMIT;
         if (m->tool_call_id != NULL && !add_bytes(&size, strlen(m->tool_call_id), limit)) return COG_ERROR_LIMIT;
@@ -518,7 +525,7 @@ cog_result_t cli_append_ready_inputs(cog_cli_app_t *app, cli_input_t *wake, size
     if (count == 0U) return COG_OK;
     for (size_t i = 0U; i < count; ++i) {
         const cli_input_t *slot = slots[i];
-        batch[i] = (cog_turn_event_t){COG_TURN_USER, 0U, slot->order, slot->text, slot->length};
+        batch[i] = (cog_turn_event_t){.kind=COG_TURN_USER, .source_id=0U, .ordinal=slot->order, .text=slot->text, .text_bytes=slot->length};
     }
     cog_result_t rc = cog_session_append_turn_events(app->session, batch, count);
     if (rc != COG_OK) return rc;

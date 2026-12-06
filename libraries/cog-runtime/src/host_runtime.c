@@ -461,7 +461,7 @@ static cog_result_t parent_event(cog_cli_host_runtime_t *r, cli_group_record_t *
         return COG_ERROR_INVALID_STATE;
     /* The parent history node, call index and task index survive host restart. */
     uint64_t source = child_source(group->parent_node,group->ordinal,member);
-    cog_turn_event_t event = {kind, source, ordinal, text, bytes};
+    cog_turn_event_t event = {.kind=kind, .source_id=source, .ordinal=ordinal, .text=text, .text_bytes=bytes};
     uint64_t sequence;
     return cli_runtime_admit_event(owner,group->parent_branch,&event,&sequence);
 }

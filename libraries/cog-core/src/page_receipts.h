@@ -9,6 +9,7 @@ typedef struct page_receipts {
     uint64_t high, user;
 } page_receipts_t;
 cog_result_t page_receipts_read(const cog_session_context_t *contexts, size_t count, size_t rows, page_receipts_t *out);
+bool page_event_content_equal(const cog_turn_event_t *a, const cog_turn_event_t *b);
 uint64_t page_receipt_at(const page_receipts_t *map, size_t index);
 cog_result_t page_receipts_install(const cog_session_snapshot_t *source, const cog_session_t *live,
                                    cog_session_snapshot_t *next, cog_session_context_t **records, unsigned char **bytes);

@@ -141,10 +141,44 @@ static void usage(wire_t *w, cog_usage_t *u)
     boolean(w, &u->reasoning_tokens_known); u64(w, &u->reasoning_tokens);
     boolean(w, &u->cost_known); number(w, &u->cost); string(w, &u->currency);
 }
+/* The extension bit versions the individual record. Legacy readers reject
+ * the unknown role before attempting to parse any following fields. Keeping
+ * the tag local lets earlier text records share a journal with new records. */
+#define ORDERED_PARTS_TAG (UINT64_C(1) << 63)
+
+static void ordered_parts(wire_t *w, const cog_message_part_t **parts, size_t *length, uint32_t *outputs)
+{
+    uint64_t requested = *outputs;
+    u64(w, &requested);
+    if (requested > UINT32_MAX) { w->error = COG_ERROR_PROTOCOL; return; }
+    *outputs = (uint32_t)requested;
+    count(w, length);
+    if (w->error != COG_OK) return;
+    if (!*length || (!w->input && !*parts)) { w->error = COG_ERROR_PROTOCOL; return; }
+    cog_message_part_t *decoded = w->input ? array(w, *length, sizeof(*decoded)) : NULL;
+    if (w->input) *parts = decoded;
+    for (size_t i = 0; i < *length && w->error == COG_OK; ++i) {
+        cog_message_part_t part = w->input ? (cog_message_part_t){0} : (*parts)[i];
+        uint64_t kind = (uint64_t)part.kind;
+        u64(w, &kind);
+        if (kind > COG_PART_VIDEO) { w->error = COG_ERROR_PROTOCOL; return; }
+        part.kind = (cog_part_kind_t)kind;
+        if (part.kind == COG_PART_TEXT) text(w, &part.text, &part.text_len);
+        else {
+            string(w, &part.asset_id);
+            string(w, &part.mime_type);
+            u64(w, &part.byte_size);
+        }
+        if (decoded) decoded[i] = part;
+    }
+}
 static void message(wire_t *w, cog_message_t *m)
 {
     uint64_t role = (uint64_t)m->role, status = (uint64_t)m->status;
+    if (!w->input && m->part_count) role |= ORDERED_PARTS_TAG;
     u64(w, &role); u64(w, &status);
+    bool extended = (role & ORDERED_PARTS_TAG) != 0;
+    role &= ~ORDERED_PARTS_TAG;
     if (role > COG_MESSAGE_ROLE_TOOL || status > COG_MESSAGE_FAILED) { w->error = COG_ERROR_PROTOCOL; return; }
     m->role = (cog_message_role_t)role; m->status = (cog_message_status_t)status;
     text(w, &m->content, &m->content_len); string(w, &m->name); string(w, &m->tool_call_id);
@@ -169,6 +203,7 @@ static void message(wire_t *w, cog_message_t *m)
         string(w, &o.namespace_id); string(w, &o.format); blob(w, &o.data, &o.size);
         if (w->input != NULL) opaque[k] = o;
     }
+    if (extended && w->error == COG_OK) ordered_parts(w, &m->parts, &m->part_count, &m->requested_outputs);
     if (w->error == COG_OK && cog_message_validate(m) != COG_OK) w->error = COG_ERROR_PROTOCOL;
 }
 
@@ -304,11 +339,16 @@ static void binding_record(wire_t *w, cog_session_context_binding_t *b)
 static void admission_record(wire_t *w, cog_turn_admission_t *row)
 {
     uint64_t kind = (uint64_t)row->event.kind;
+    if (!w->input && row->event.part_count) kind |= ORDERED_PARTS_TAG;
     u64(w, &row->branch_id); u64(w, &row->node_id); u64(w, &kind);
+    bool extended = (kind & ORDERED_PARTS_TAG) != 0;
+    kind &= ~ORDERED_PARTS_TAG;
     if (kind > COG_TURN_CHILD_RESULT) { w->error = COG_ERROR_PROTOCOL; return; }
     row->event.kind = (cog_turn_event_kind_t)kind;
     u64(w, &row->event.source_id); u64(w, &row->event.ordinal);
     text(w, &row->event.text, &row->event.text_bytes);
+    if (extended && w->error == COG_OK)
+        ordered_parts(w, &row->event.parts, &row->event.part_count, &row->event.requested_outputs);
 }
 
 static void snapshot(wire_t *w, cog_session_snapshot_t *s, bool early_inbox)

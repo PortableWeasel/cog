@@ -42,6 +42,11 @@ typedef struct cog_turn_event {
     uint64_t ordinal;
     const char *text;
     size_t text_bytes;
+    /** A USER admission can instead carry ordered content. The session copies
+     * all referenced metadata and the output selection before returning. */
+    const cog_message_part_t *parts;
+    size_t part_count;
+    uint32_t requested_outputs;
 } cog_turn_event_t;
 
 /** @brief Project one event as a USER message. Human input is unnamed.

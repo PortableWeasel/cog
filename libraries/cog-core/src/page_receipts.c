@@ -2,6 +2,20 @@
 #include "page_receipts.h"
 #include <stdlib.h>
 #include <string.h>
+bool page_event_content_equal(const cog_turn_event_t *a, const cog_turn_event_t *b)
+{
+    if (a->part_count != b->part_count || a->requested_outputs != b->requested_outputs ||
+        a->text_bytes != b->text_bytes || (a->text_bytes && memcmp(a->text, b->text, a->text_bytes)))
+        return false;
+    for (size_t i = 0; i < a->part_count; ++i) {
+        const cog_message_part_t *x = &a->parts[i], *y = &b->parts[i];
+        if (x->kind != y->kind || x->byte_size != y->byte_size || x->text_len != y->text_len) return false;
+        if (x->kind == COG_PART_TEXT) {
+            if (memcmp(x->text, y->text, x->text_len)) return false;
+        } else if (strcmp(x->mime_type, y->mime_type) || strcmp(x->asset_id, y->asset_id)) return false;
+    }
+    return true;
+}
 static uint64_t read64(const unsigned char *p)
 {
     uint64_t n = 0;
