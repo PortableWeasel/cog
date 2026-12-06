@@ -417,8 +417,11 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
     if (app->policy_decision == COG_TOOLKIT_POLICY_DENY) denied = true;
     cog_runtime_t *runtime=app->runtime_owner;
     const cog_tool_t *descriptor=NULL;
-    const cog_tool_table_t *execution_table = table == &cog_cli_delegation_tools &&
-        strcmp(call->name,cli_runtime_send_tool.name) == 0 ? &cli_runtime_send_tools : table;
+    const cog_tool_table_t *execution_table = table;
+    if (table == &cog_cli_delegation_tools) {
+        if (!strcmp(call->name, "delegate")) execution_table = &cli_runtime_delegate_execution;
+        else if (!strcmp(call->name, cli_runtime_send_tool.name)) execution_table = &cli_runtime_send_tools;
+    }
     bool background_conflict = false, configuration_conflict = false;
     bool launch=binding==COG_OK && table==cli_runtime_job_table(&cog_workspace_start_background_tool);
     if(!denied && runtime!=NULL && runtime->validator!=NULL){
@@ -435,7 +438,7 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
         if (runtime->background_id && !(launch && app->execution)) {
             bool concurrent_child = false;
             if (runtime->config.session.max_turn_events && table == &cog_cli_delegation_tools &&
-                descriptor == &cog_runtime_delegation_tools.tools[0]) {
+                execution_table == &cli_runtime_delegate_execution) {
                 size_t tasks;
                 valid = cli_delegation_arguments(call->arguments,call->arguments_len,&tasks,&concurrent_child);
                 if (valid != COG_OK) concurrent_child = false;
@@ -539,6 +542,8 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
             config.max_output_bytes=runtime->config.session.max_tool_job_output_bytes;
             config.timeout_ms=runtime->config.background_job_timeout_ms;
         }
+        if (execution_table == &cli_runtime_delegate_execution)
+            app->headless->delegation->admission_reason[0] = 0;
         cog_result_t rc = cog_toolkit_execution_new(&app->execution, app->core, execution_table,
             call->id, call->name, call->arguments, call->arguments_len, &config);
         if (rc != COG_OK) {
@@ -546,6 +551,8 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
             if (rc == COG_ERROR_NOMEM || rc == COG_ERROR_IO || rc == COG_ERROR_INDETERMINATE)
                 return rc;
             const char *why = cog_cli_result_name(rc);
+            if (execution_table == &cli_runtime_delegate_execution && app->headless->delegation->admission_reason[0])
+                why = app->headless->delegation->admission_reason;
             return record_result(app, rc, why, strlen(why), false, false, false, 0,
                 COG_TOOL_EXECUTION_PROPOSED);
         }
@@ -572,7 +579,8 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
                 cog_result_t released = cog_toolkit_execution_free(app->execution);
                 if (released != COG_OK) return released;
                 app->execution = NULL;
-                const char *why = cog_cli_result_name(rc);
+                const char *why = app->headless->delegation->admission_reason;
+                if (!*why) why = cog_cli_result_name(rc);
                 rc = record_result(app, rc, why, strlen(why), false, false, false, 0, COG_TOOL_EXECUTION_PROPOSED);
                 return rc == COG_OK ? cli_execution_barrier(app, CLI_AFTER_TOOL_SAVE, CLI_POLICY, next) : rc;
             }

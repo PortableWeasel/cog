@@ -18,6 +18,7 @@ typedef enum cli_group_phase {
     CLI_GROUP_FREE = 0, CLI_GROUP_GRANTED, CLI_GROUP_ADMITTING,
     CLI_GROUP_RUNNING, CLI_GROUP_ROLLBACK, CLI_GROUP_RESULT, CLI_GROUP_SAVED
 } cli_group_phase_t;
+#define CLI_ADMISSION_REASON_BYTES 256U
 /** Already authenticated request, byte views borrowed only through reserve.
  * Only a committed profile name may select a child connection; owner must compare this entire
  * tuple, names and task bytes for duplicate reserve/start, never IDs alone. */
@@ -165,6 +166,7 @@ struct cog_cli_delegation_context {
     cog_agent_id_t agent;
     uint64_t group;
     size_t mailbox_entries, mailbox_bytes, live_handles;
+    char admission_reason[CLI_ADMISSION_REASON_BYTES];
     cli_delegation_handle_t *prepared; /**< Current K serial call, not an owner. */
 };
 /** Explicit async new_ allocation: immutable validated args, full output/schema
@@ -240,7 +242,7 @@ struct cog_cli_handoff {
  * Full reservation/output escaping proof before mutation; no child execution.
  */
 cog_result_t cli_runtime_reserve(cog_cli_host_runtime_t *runtime,
-    const cli_group_request_t *request, uint64_t *reservation);
+    const cli_group_request_t *request, uint64_t *reservation, char reason[CLI_ADMISSION_REASON_BYTES]);
 /** @brief host_runtime.c start an exact granted group AFTER durable STARTED.
  * @param[in,out] runtime Owner. @param[in] reservation Exact grant.
  * @param[in] checkpoint Actual parent's saved STARTED token.

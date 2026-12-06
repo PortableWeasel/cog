@@ -159,6 +159,8 @@ static size_t workspace_call_index(const cog_tool_t *tool)
 
 const char *cli_runtime_tool_call_help(const cog_tool_t *tool)
 {
+  if (tool == cli_runtime_delegate_execution.tools)
+    return "Use {\"tasks\":[{\"task\":\"Inspect the file\"}]}. When advertised, put profile inside each task and background beside tasks. Omit unused fields, including an empty agent.";
   size_t index = workspace_call_index(tool);
   return index < CLI_WORKSPACE_PROMPT_TOOLS ? workspace_call_help[index] :
       "Use the advertised tool and send one JSON object with the required fields and types.";
@@ -444,7 +446,7 @@ static cog_result_t validate_config(const cog_runtime_config_t *c, const cog_cli
     const cog_runtime_workers_t *w=c->workers;
     if(c->store.backend!=NULL && c->store.backend!=&cog_store_file_backend)return COG_ERROR_UNSUPPORTED;
     if(w->workers==0U || w->workers>8U || w->children==0U || w->children>16U ||
-        w->request_budget==0U || w->shutdown_ms==0U || w->frame_bytes==0U ||
+        w->shutdown_ms==0U || w->frame_bytes==0U ||
         (w->tool_mask&~15U)!=0U || w->executable==NULL || w->socket_path==NULL ||
         w->executable[0]!='/' || w->net_config==NULL)
       return COG_ERROR_INVALID_ARG;

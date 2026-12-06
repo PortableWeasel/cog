@@ -208,7 +208,7 @@ typedef struct cog_runtime_workers {
        accounts every candidate/retained/codec copy multiplied by all slots. */
     size_t workers; /**< 1..8 physical slots, no automatic failover/replay. */
     size_t children; /**< 1..16 including retained terminal attempts. */
-    uint64_t request_budget; /**< Finite aggregate worst-case request credit. */
+    uint64_t request_budget; /**< Optional aggregate child request ceiling. Zero uses the per-child round, retry and time limits alone. A positive ceiling reserves worst-case requests before dispatch. */
     uint32_t tool_mask; /**< read/search/edit/command bits 1/2/4/8; intersect parent. */
     uint32_t shutdown_ms; /**< Finite; timeout is not proof effects undone. */
 } cog_runtime_workers_t;

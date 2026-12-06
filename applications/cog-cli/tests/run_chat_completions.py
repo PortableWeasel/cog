@@ -229,6 +229,47 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                           "function": {"name": "start_background", "arguments": json.dumps(arguments)}}]}
                 finish = "tool_calls"
             text = last.get("content") or ""
+            if text == "Dispatch short children in sequence":
+                # A group default after tasks must still apply. The second child
+                # selects its own profile, and an empty agent inherits each role.
+                delta, finish = tool_answer("delegate", {"tasks": [
+                    {"task": "Credit fixture A", "agent": ""},
+                    {"task": "Credit fixture B", "profile": "short-child"}],
+                    "profile": "router-prompt"}, "budget-group")
+            elif text == "Try a limited dispatch":
+                delta, finish = tool_answer("delegate", {"tasks": [{"task": "Credit fixture A"},
+                    {"task": "Credit fixture B"}]}, "budget-group")
+            elif text in ("Credit fixture A", "Credit fixture B", "Credit fixture C"):
+                if text == "Credit fixture A":
+                    assert req["model"] == "router/model.v1", req["model"]
+                elif text == "Credit fixture B":
+                    assert req["model"] == "local/model.v1", req["model"]
+                delta = {"content": text + " finished"}
+            elif last.get("tool_call_id") == "budget-group":
+                if any(m.get("content") == "Try a limited dispatch" for m in req["messages"]):
+                    assert "status=limit" in text and "side_effects_possible=false" in text, text
+                    assert "590 worst-case requests for 2 task(s), with 64 remaining" in text, text
+                    # A profile with one tool round fits the explicit budget.
+                    delta, finish = tool_answer("delegate", {"profile": "short-child",
+                        "tasks": [{"task": "Credit fixture C"}]}, "budget-next")
+                else:
+                    members = json.loads(text.split("\n", 1)[1])["members"]
+                    assert [m["result"] for m in members] == ["Credit fixture A finished", "Credit fixture B finished"], members
+                    delta, finish = tool_answer("delegate", {"tasks": [
+                        {"task": "Credit fixture conflict", "background": True}], "background": False}, "conflict-mode")
+            elif last.get("tool_call_id") == "conflict-mode":
+                assert "side_effects_possible=false" in text and "one background mode" in text, text
+                delta, finish = tool_answer("delegate", {"tasks": [
+                    {"task": "Credit fixture C", "background": True}]}, "budget-async")
+            elif last.get("tool_call_id") == "budget-next":
+                member, = json.loads(text.split("\n", 1)[1])["members"]
+                assert member["result"] == "Credit fixture C finished", member
+                delta = {"content": "Final child finished"}
+            elif any(m.get("tool_call_id") == "budget-async" for m in req["messages"]):
+                receipt = next(m for m in req["messages"] if m.get("tool_call_id") == "budget-async")
+                assert json.loads(receipt["content"].split("\n", 1)[1])["state"] == "accepted"
+                if (last.get("name") or "").endswith("-result") and "Credit fixture C finished" in text:
+                    delta = {"content": "Final child finished"}
             if text == "Reply while the job is live":
                 delta, finish = tool_answer("edit_file", {"path": "sample.txt", "old": "fixture history",
                                                           "new": "unexpected change"}, "blocked-edit")
@@ -424,6 +465,8 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         system.write_text("The pinned host rule.\n")
         (settings / "child.md").write_text("The selected child rule.\n")
         for path, value in {
+            "profiles.short-child.provider": "local", "profiles.short-child.model": "coder",
+            "profiles.short-child.limits.max-tool-rounds": "1",
             "profiles.router-prompt.provider": "router", "profiles.router-prompt.model": "coder",
             "profiles.router-prompt.system-prompt": "child", "prompts.child.file": "child.md",
             "profiles.pinned.provider": "local", "profiles.pinned.model": "coder",
@@ -606,6 +649,20 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                     if prompt == "Unknown dispatch":
                         assert b"unknown child profile" in diagnostic
             return host.pid
+
+        # Reproduce the round limit used by the failed live parent sessions.
+        large = ["--headless", "--socket", ui, *common, "--profile", "pinned",
+                 "--max-tool-rounds", "294", "--max-retries", "0"]
+        for prompt, args, session, expected_children in [
+            ("Dispatch short children in sequence", [], "no-child-budget", ["A", "B", "C"]),
+            ("Try a limited dispatch", ["--child-requests", "64"], "child-budget", ["C"]),
+        ]:
+            start = len(requests)
+            headless_turn([*large, *args, "--session", session], prompt, "Final child finished")
+            children = [req["messages"][-1]["content"] for req, _, _ in requests[start:]
+                        if req["messages"][-1].get("role") == "user" and
+                        req["messages"][-1]["content"].startswith("Credit fixture")]
+            assert sorted(children) == ["Credit fixture " + name for name in expected_children], children
 
         headless_turn(["--headless", "--socket", ui, *retrieval, "--session", "headless-long"],
                       "Headless long reply", "Headless capture limit")

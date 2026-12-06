@@ -95,6 +95,7 @@ struct cog_runtime {
  * contains a delegate result naming that child. No child execution or writes. */
 extern const cog_tool_t cli_runtime_send_tool;
 extern const cog_tool_table_t cli_runtime_send_tools;
+extern const cog_tool_table_t cli_runtime_delegate_execution;
 extern const cog_tool_t cli_runtime_reply_tool;
 extern const cog_tool_table_t cli_runtime_reply_tools;
 extern const cog_tool_t cli_runtime_child_result_tool;

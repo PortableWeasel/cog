@@ -1711,13 +1711,22 @@ cog_result_t cli_worker_delegation_step(cog_cli_worker_host_t *worker,cli_delega
         if(rc!=COG_OK) return rc;
         if(m.reply_to!=h->request_wire) return COG_ERROR_PROTOCOL;
         if(kind==COG_CLI_CONTROL_DELEGATE_RESERVE) {
-            if(m.kind!=COG_CLI_CONTROL_DELEGATE_RESERVATION || m.payload_len!=20U) return COG_ERROR_PROTOCOL;
+            if(m.kind!=COG_CLI_CONTROL_DELEGATE_RESERVATION || m.payload_len<20U ||
+               m.payload_len-20U>=CLI_ADMISSION_REASON_BYTES) return COG_ERROR_PROTOCOL;
             cli_wire_reader_t r={m.payload,m.payload_len,0U,true};
             cog_result_t outcome=cli_wire_signed(cli_wire_get(&r,4U));
             uint64_t reservation=cli_wire_get(&r,8U),deadline=cli_wire_get(&r,8U);
             if(!cli_wire_result(outcome) || (outcome==COG_OK && (reservation==0U || deadline>h->deadline_ms || deadline==0U)) ||
                (outcome!=COG_OK && reservation!=0U)) return COG_ERROR_PROTOCOL;
-            if(outcome!=COG_OK) return outcome;
+            size_t detail = m.payload_len - r.used;
+            const char *message = (const char *)m.payload + r.used;
+            if (detail && (outcome == COG_OK || memchr(message, 0, detail) ||
+                !cli_wire_utf8(message, detail))) return COG_ERROR_PROTOCOL;
+            if (outcome != COG_OK) {
+                memcpy(h->context->admission_reason, message, detail);
+                h->context->admission_reason[detail] = 0;
+                return outcome;
+            }
             h->reservation=reservation;h->deadline_ms=deadline;h->prepared=true;
             h->pending.length=0U;h->reply.length=0U;h->codec.length=0U;
             if(h->cancelled) return cli_worker_delegation_step(worker,h);

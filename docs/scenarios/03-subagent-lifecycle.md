@@ -84,6 +84,18 @@ sequenceDiagram
 - `cog_agent_status` only queries. A result envelope is not permission for an application to mutate a private record.
 - Cancellation is cooperative and late results must be correlated to the still-current child attempt. A child with unresolved tool intent is not restarted automatically.
 
+## High-round parent delegation
+
+The installed chat fixture launches a coordinator with 294 tool rounds and
+zero retries. It dispatches two short children and then a third in the same
+parent turn. The fixture counts each child's provider request and checks its
+reply. With an explicit 64-request aggregate ceiling, the same two-child call
+gets one matched refusal before effects. The parent can still dispatch a child
+with a smaller preset that fits the remaining credit. The execution parser
+keeps the original call and its ID when a group supplies a default profile,
+a task supplies an unambiguous background mode, or an empty agent is omitted
+during role selection. See `cli-chat-completions-history`.
+
 ## Gap assessment
 
 Owner peer, attempt epoch and sequence distinguish a child update from a stale or duplicate delivery.

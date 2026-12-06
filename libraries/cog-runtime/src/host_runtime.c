@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <string.h>
@@ -181,17 +182,65 @@ static void release_selections(cli_group_record_t *group)
     }
 }
 
+/* A positive aggregate ceiling buys the worst case for each selected child.
+ * Accounting must match the narrowing in cli_configuration_selected_child_new. */
+static cog_result_t group_request_credit(const cog_cli_host_runtime_t *r,
+    const cog_cli_options_t *parent, const cli_group_record_t *group, size_t count,
+    uint64_t per_task[CLI_HOST_MAX_CHILDREN], uint64_t *credit, char reason[CLI_ADMISSION_REASON_BYTES])
+{
+    *credit = 0U;
+    uint64_t ceiling = r->fixed.child_requests;
+    if (!ceiling) return COG_OK;
+    for (size_t i = 0; i < count; ++i) {
+        uint64_t rounds = parent->max_tool_rounds, retries = parent->max_retries;
+        const cog_cli_child_profile_t *cap = &r->fixed.child_profile;
+        /* An embedded local child with no named selection clones the parent's
+         * configuration. Reserve that full bound before a placement is known. */
+        if (!r->fixed.runtime_config || group->members[i].selection) {
+            if (cap->max_tool_rounds && rounds > cap->max_tool_rounds) rounds = cap->max_tool_rounds;
+            if (retries > cap->max_retries) retries = cap->max_retries;
+        }
+        if (group->members[i].selection) {
+            const cog_cli_options_t *selected = cog_cli_configuration_options(group->members[i].selection);
+            if (rounds > selected->max_tool_rounds) rounds = selected->max_tool_rounds;
+            if (retries > selected->max_retries) retries = selected->max_retries;
+        }
+        ++rounds;
+        ++retries;
+        if (rounds > (UINT64_MAX - *credit) / retries) {
+            snprintf(reason, CLI_ADMISSION_REASON_BYTES, "The selected children's worst-case requests exceed the representable request budget. Reduce the group size or child limits.");
+            return COG_ERROR_LIMIT;
+        }
+        per_task[i] = rounds * retries;
+        *credit += per_task[i];
+    }
+    if (r->request_credit_used > ceiling || r->request_credit_held > ceiling - r->request_credit_used)
+        return COG_ERROR_INVALID_STATE;
+    uint64_t remaining = ceiling - r->request_credit_used - r->request_credit_held;
+    if (*credit <= remaining) return COG_OK;
+    snprintf(reason, CLI_ADMISSION_REASON_BYTES, "Child request budget needs %" PRIu64
+        " worst-case requests for %zu task(s), with %" PRIu64 " remaining. Use fewer tasks or a profile with lower round and retry limits.",
+        *credit, count, remaining);
+    return COG_ERROR_LIMIT;
+}
+
 /** Reserve the complete immutable group before any durable STARTED/effect. */
 cog_result_t cli_runtime_reserve(cog_cli_host_runtime_t *r,
-    const cli_group_request_t *q, uint64_t *reservation)
+    const cli_group_request_t *q, uint64_t *reservation, char reason[CLI_ADMISSION_REASON_BYTES])
 {
-    if (r == NULL || q == NULL || reservation == NULL || q->parent_session == NULL ||
+    if (r == NULL || q == NULL || reservation == NULL || reason == NULL || q->parent_session == NULL ||
         q->call_id == NULL || q->tasks == NULL || q->task_lengths == NULL) return COG_ERROR_NULL_PTR;
+    reason[0] = 0;
     size_t sid, call;
     if (!cli_wire_cstr(q->parent_session, 127U, &sid) || !cli_wire_session(q->parent_session, sid) ||
         !cli_wire_cstr(q->call_id, 255U, &call) || call == 0U || q->ordinal >= 16U ||
-        q->parent_node == 0U || q->count == 0U || q->count > r->bounds.children)
+        q->parent_node == 0U || q->count == 0U)
         return COG_ERROR_INVALID_ARG;
+    if (q->count > r->bounds.children) {
+        snprintf(reason, CLI_ADMISSION_REASON_BYTES, "Requested %zu children. Submit at most %zu tasks in one group.",
+            q->count, r->bounds.children);
+        return COG_ERROR_LIMIT;
+    }
     size_t bytes = 0U;
     for (size_t i = 0U; i < q->count; ++i) {
         if (q->tasks[i] == NULL) return COG_ERROR_NULL_PTR;
@@ -222,24 +271,16 @@ cog_result_t cli_runtime_reserve(cog_cli_host_runtime_t *r,
     if (options == NULL || (r->fixed.runtime_config == NULL &&
         (options->backend != COG_CLI_BACKEND_REAL || options->workspace_root == NULL)))
         return COG_ERROR_UNSUPPORTED;
-    uint64_t rounds = options->max_tool_rounds;
-    if (r->fixed.child_profile.max_tool_rounds != 0U && r->fixed.child_profile.max_tool_rounds < rounds)
-        rounds = r->fixed.child_profile.max_tool_rounds;
-    uint64_t retries = options->max_retries;
-    if (r->fixed.child_profile.max_retries < retries) retries = r->fixed.child_profile.max_retries;
-    ++rounds; ++retries;
-    if (rounds > UINT64_MAX / retries || rounds * retries > UINT64_MAX / q->count)
-        return COG_ERROR_LIMIT;
-    uint64_t credit = rounds * retries * q->count;
-    uint64_t ceiling = r->fixed.child_requests == 0U ? 64U : r->fixed.child_requests;
     size_t slots[CLI_HOST_MAX_CHILDREN], available = 0U;
     for (size_t i = 2U; i < r->bounds.executors && available < q->count; ++i)
         if (r->executors[i].phase == CLI_SLOT_FREE) slots[available++] = i;
     size_t overhead = 128U + 1024U * q->count;
-    if (free_group == NULL || available < q->count || bytes > free_group->tasks.capacity ||
-        r->request_credit_used > ceiling || r->request_credit_held > ceiling - r->request_credit_used ||
-        credit > ceiling - r->request_credit_used - r->request_credit_held ||
-        options->max_tool_output_bytes <= overhead ||
+    if (!free_group || available < q->count) {
+        snprintf(reason, CLI_ADMISSION_REASON_BYTES, "Child capacity is busy. %zu of %zu requested slots are available. Check current children and retry after they finish.",
+            free_group ? available : 0U, q->count);
+        return COG_ERROR_LIMIT;
+    }
+    if (bytes > free_group->tasks.capacity || options->max_tool_output_bytes <= overhead ||
         options->max_tool_output_bytes > free_group->output.capacity ||
         r->next_group == 0U || r->next_group == UINT64_MAX ||
         r->next_reservation == 0U || r->next_reservation == UINT64_MAX) return COG_ERROR_LIMIT;
@@ -277,6 +318,12 @@ cog_result_t cli_runtime_reserve(cog_cli_host_runtime_t *r,
         }
         memcpy(member->profile_name, name, length + 1U);
     }
+    uint64_t credit, per_task[CLI_HOST_MAX_CHILDREN] = {0};
+    cog_result_t budget = group_request_credit(r, options, g, q->count, per_task, &credit, reason);
+    if (budget != COG_OK) {
+        release_selections(g);
+        return budget;
+    }
     if (r->instruction_owner && r->instruction_owner->config.session.max_turn_events)
         g->parent_branch = r->instruction_owner->app->turn_branch;
     if (q->background) {
@@ -312,6 +359,7 @@ cog_result_t cli_runtime_reserve(cog_cli_host_runtime_t *r,
         g->members[i].slot = slots[i];
         r->executors[slots[i]].phase = CLI_SLOT_RESERVED;
         r->executors[slots[i]].group = g->id;
+        r->executors[slots[i]].turn_request_credit = per_task[i];
     }
     r->request_credit_held += credit;
     *reservation = g->reservation;
@@ -3622,11 +3670,13 @@ static cog_result_t host_remote_delegate(cog_cli_host_runtime_t *r, cli_executor
     if (!reader.valid || reader.used != reader.length || !host_owner_equal(request.owner, slot->owner))
         return COG_ERROR_PROTOCOL;
     if (!start) {
-        rc = cli_runtime_reserve(r, &request, &reservation);
-        unsigned char body[20]; cli_wire_writer_t writer = {body, 0U, true};
+        char reason[CLI_ADMISSION_REASON_BYTES] = "";
+        rc = cli_runtime_reserve(r, &request, &reservation, reason);
+        unsigned char body[20 + CLI_ADMISSION_REASON_BYTES]; cli_wire_writer_t writer = {body, 0U, true};
         cli_wire_put(&writer, (uint32_t)rc, 4U); cli_wire_put(&writer, rc == COG_OK ? reservation : 0U, 8U);
         cli_wire_put(&writer, request.deadline_ms, 8U);
-        return host_request_finish(r, slot, m->lane, COG_CLI_CONTROL_DELEGATE_RESERVATION, body, sizeof(body));
+        cli_wire_bytes(&writer, reason, strlen(reason));
+        return host_request_finish(r, slot, m->lane, COG_CLI_CONTROL_DELEGATE_RESERVATION, body, writer.used);
     }
     cli_group_record_t *group = host_group(r, reservation);
     if (group == NULL || !host_same_request(group, &request) || group->parent_node != request.parent_node ||

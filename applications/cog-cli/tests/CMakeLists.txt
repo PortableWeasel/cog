@@ -652,7 +652,7 @@ set_tests_properties(cli-retained-tool-output PROPERTIES TIMEOUT 60 LABELS "scen
 
 add_test(NAME cli-chat-completions-history COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/run_chat_completions.py ${PROJECT_BINARY_DIR})
-set_tests_properties(cli-chat-completions-history PROPERTIES TIMEOUT 90 LABELS "scenario"
+set_tests_properties(cli-chat-completions-history PROPERTIES TIMEOUT 150 LABELS "scenario"
     RESOURCE_LOCK cog-native-scenarios)
 
 add_test(NAME scenario-R11-detached-jobs COMMAND ${Python3_EXECUTABLE}
