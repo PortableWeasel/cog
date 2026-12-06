@@ -152,7 +152,7 @@ struct cog_cli_worker_host {
 };
 
 typedef enum cli_delegation_operation {
-    CLI_DELEGATE = 1, CLI_SEND_MESSAGE, CLI_RECEIVE_MESSAGES, CLI_REPLY_TO_CHILD
+    CLI_DELEGATE = 1, CLI_SEND_MESSAGE, CLI_RECEIVE_MESSAGES, CLI_REPLY_TO_CHILD, CLI_CHILD_STATUS, CLI_CONTROL_CHILD
 } cli_delegation_operation_t;
 typedef struct cli_delegation_handle cli_delegation_handle_t;
 /** App owns installed context; toolkit handles borrow until destroy. Exactly one
@@ -194,6 +194,7 @@ struct cli_delegation_handle {
        another handle/app clock as this history. Original deadline_ms remains
        independent and cannot be extended by poll/cancel/retry. */
     cog_agent_id_t destination;
+    cli_child_action_t child_action;
     const char *message; /**< Borrow into this handle's copied argument arena. */
     size_t message_length;
     const char *reply_id;

@@ -205,6 +205,11 @@ static void restrict_prompt_tools(cog_runtime_t *r, cog_prompt_bundle_t *prompt,
   if (project && caps.background && delegation && delegation->coordinator &&
       child_result_policy != COG_PROMPT_TOOL_DENY) {
     const char *ids[CLI_HOST_MAX_CHILDREN];
+    if (cli_host_has_children(delegation->coordinator,r->app)) {
+      for (size_t j = 0; j < cli_runtime_child_management_tools.count; ++j)
+        r->prompt_bindings[count++] = (cog_prompt_tool_binding_t){
+            &cli_runtime_child_management_tools.tools[j], child_result_policy};
+    }
     size_t n = cli_host_waiting_requests(delegation->coordinator, r->app, ids, CLI_HOST_MAX_CHILDREN);
     if (n) {
       const cog_tool_t *reply = project_enum(&cli_runtime_reply_tool,
@@ -754,7 +759,7 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
         config->tools.bindings[i].descriptor == &cog_runtime_activate_skill_tool ||
         config->tools.bindings[i].descriptor == &cog_runtime_read_skill_resource_tool) project_tool_schemas = true;
   if (project_tool_schemas || (config->mutable_tool_availability && config->tools.binding_count)) {
-    r->prompt_bindings = calloc(config->tools.binding_count + 2U, sizeof(*r->prompt_bindings));
+    r->prompt_bindings = calloc(config->tools.binding_count + 2U + cli_runtime_child_management_tools.count, sizeof(*r->prompt_bindings));
     if (r->prompt_bindings == NULL) { rc = COG_ERROR_NOMEM; goto fail; }
   }
   for(size_t i=0U;override==NULL && i<config->tools.binding_count;i++)

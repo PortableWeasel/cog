@@ -40,6 +40,8 @@ enum { CLI_HOST_INSTRUCTION_BYTES = 256U * 1024U };
 size_t cli_host_waiting_requests(cog_cli_host_runtime_t *host, const cog_cli_app_t *app,
     const char **ids, size_t capacity);
 
+bool cli_host_has_children(cog_cli_host_runtime_t *host, const cog_cli_app_t *app);
+
 typedef struct cog_cli_host_runtime_config {
     /** Optional installed CLI startup configuration. Constructor takes ownership
      * by clearing the caller's slot. Used only for instruction-free roots. */

@@ -62,7 +62,7 @@ static cog_result_t query_new(cog_core_t *core, const char *arguments, size_t by
 static bool branch_mentions_child(const cog_session_t *parent, const char *id)
 {
     char field[CHILD_ID_BYTES + 32];
-    int length = snprintf(field, sizeof(field), ",\"session\":\"%s\",\"result\":", id);
+    int length = snprintf(field, sizeof(field), ",\"session\":\"%s\"", id);
     if (length <= 0 || (size_t)length >= sizeof(field)) return false;
     for (const cog_session_node_t *node = cog_session_active(parent); node != NULL; node = cog_node_parent(node)) {
         const cog_message_t *message = cog_node_data(node)->message;
@@ -78,7 +78,9 @@ static bool branch_mentions_child(const cog_session_t *parent, const char *id)
         /* This is the coordinator's canonical member field. Literal quotes in
          * child-authored result text are escaped and cannot match it. */
         for (size_t i = 0U; (size_t)length <= remaining - i; ++i)
-            if (body[i] == ',' && memcmp(body + i, field, (size_t)length) == 0) return true;
+            if (body[i] == ',' && (size_t)length < remaining - i &&
+                memcmp(body + i, field, (size_t)length) == 0 &&
+                (body[i + (size_t)length] == ',' || body[i + (size_t)length] == '}')) return true;
     }
     return false;
 }

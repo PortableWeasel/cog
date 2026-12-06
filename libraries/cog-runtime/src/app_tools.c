@@ -25,7 +25,7 @@ static cog_prompt_tool_policy_t runtime_policy(const cog_cli_app_t *app,
     const char *name)
 {
     cog_runtime_t *r=app->runtime_owner;
-    if (strcmp(name, cli_runtime_reply_tool.name) == 0) {
+    if ((strcmp(name, cli_runtime_reply_tool.name) == 0 || cli_child_management_name(name))) {
         if (!r || !app->headless || !app->headless->delegation_capabilities.background ||
             !app->headless->delegation || !app->headless->delegation->coordinator ||
             cli_runtime_tool_disabled(r, &cog_runtime_delegation_tools.tools[0])) return COG_PROMPT_TOOL_DENY;
@@ -57,10 +57,10 @@ cog_result_t cli_tools_binding(const cog_cli_app_t *app, const char *name,
 {
     if (app == NULL || name == NULL || table == NULL) return COG_ERROR_NULL_PTR;
     if(app->runtime_resolved){
-        if (strcmp(name, cli_runtime_reply_tool.name) == 0) {
+        if ((strcmp(name, cli_runtime_reply_tool.name) == 0 || cli_child_management_name(name))) {
             if (runtime_policy(app, name) == COG_PROMPT_TOOL_DENY) return COG_ERROR_NOT_FOUND;
             if (user) *user=app->headless->delegation;
-            *table=&cli_runtime_reply_tools;
+            *table=cli_child_management_name(name) ? &cli_runtime_child_management_tools : &cli_runtime_reply_tools;
             return COG_OK;
         }
         if (strcmp(name, cli_runtime_child_result_tool.name) == 0) {
@@ -177,6 +177,8 @@ cog_result_t cli_runtime_tools_json(cog_cli_app_t *app,
         if (b->descriptor == &cog_runtime_delegation_tools.tools[0] && app->headless &&
             app->headless->delegation_capabilities.background) {
             rc = append_tool(app, &used, &cli_runtime_reply_tool);
+            for (size_t j = 0; rc == COG_OK && j < cli_runtime_child_management_tools.count; ++j)
+                rc = append_tool(app, &used, &cli_runtime_child_management_tools.tools[j]);
             if (rc != COG_OK) return rc;
         }
         if (b->descriptor == &cog_runtime_delegation_tools.tools[0] && app->headless &&
@@ -212,7 +214,7 @@ static cog_result_t notify_saved(cog_cli_app_t *app)
     const char *name = app->call_views[app->tool_index].name;
     const cog_tool_table_t *table = NULL;
     cog_result_t rc = cli_tools_binding(app, name, &table, NULL);
-    if (rc != COG_OK || (table != &cog_cli_delegation_tools && table != &cli_runtime_reply_tools)) return COG_OK;
+    if (rc != COG_OK || (table != &cog_cli_delegation_tools && table != &cli_runtime_reply_tools && table != &cli_runtime_child_management_tools)) return COG_OK;
     cog_store_owner_t owner; cog_store_checkpoint_t token;
     rc = cog_store_owner_read(app->store, cog_session_id(app->session), &owner, &token);
     if (rc != COG_OK) return rc;
@@ -433,7 +435,7 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
             return saved==COG_OK?cli_execution_barrier(app,CLI_AFTER_TOOL_SAVE,CLI_POLICY,next):saved;
         }
         if (runtime->background_id && !(launch && app->execution)) {
-            bool concurrent_child = false;
+            bool concurrent_child = table == &cli_runtime_reply_tools || table == &cli_runtime_child_management_tools;
             if (runtime->config.session.max_turn_events && table == &cog_cli_delegation_tools &&
                 descriptor == &cog_runtime_delegation_tools.tools[0]) {
                 size_t tasks;
@@ -564,7 +566,7 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
     cog_result_t rc = cog_session_tool_state(app->session, app->assistant, call->id, &state);
     if (rc != COG_OK) return rc;
     if (state == COG_TOOL_EXECUTION_PROPOSED) {
-        if (app->headless != NULL && (table == &cog_cli_delegation_tools || table == &cli_runtime_reply_tools)) {
+        if (app->headless != NULL && (table == &cog_cli_delegation_tools || table == &cli_runtime_reply_tools || table == &cli_runtime_child_management_tools)) {
             bool ready = false;
             rc = cog_cli_delegation_prepare(app->headless->delegation, &ready);
             if (rc == COG_ERROR_AGAIN || (rc == COG_OK && !ready)) { *next = CLI_PREPARE; return COG_ERROR_AGAIN; }

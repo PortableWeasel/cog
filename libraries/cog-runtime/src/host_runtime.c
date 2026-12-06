@@ -287,7 +287,7 @@ cog_result_t cli_runtime_reserve(cog_cli_host_runtime_t *r,
         }
         for (size_t i = 0; i < q->count; ++i) {
             cog_result_t reserved = cog_session_reserve_child_result(owner->app->session,owner->app->turn_branch,
-                child_source(q->parent_node,q->ordinal,i),payload + 128U);
+                child_source(q->parent_node,q->ordinal,i),payload + CLI_HOST_SESSION_BYTES + 128U);
             if (reserved != COG_OK) {
                 while (i) cog_session_release_child_result(owner->app->session,owner->app->turn_branch,
                     child_source(q->parent_node,q->ordinal,--i));
@@ -448,6 +448,116 @@ size_t cli_host_waiting_requests(cog_cli_host_runtime_t *r, const cog_cli_app_t 
     return count;
 }
 
+/* Access follows the launching conversation branch, exactly as for parent replies. */
+static bool visible_child(cog_cli_host_runtime_t *r, const cog_cli_app_t *app,
+    const cli_executor_slot_t *slot)
+{
+    if (!slot->agent || slot->phase == CLI_SLOT_FREE) return false;
+    const cli_group_record_t *group = host_slot_group(r,slot);
+    return group && group->background && group->parent_branch == app->turn_branch &&
+        !strcmp(group->parent_session,cog_session_id(app->session));
+}
+
+bool cli_host_has_children(cog_cli_host_runtime_t *r, const cog_cli_app_t *app)
+{
+    for (size_t i = 2U; i < r->bounds.executors; ++i)
+        if (visible_child(r,app,&r->executors[i])) return true;
+    return false;
+}
+
+static const char *child_state(const cog_cli_host_runtime_t *r, const cli_executor_slot_t *slot)
+{
+    switch (slot->accepted_status) {
+    case COG_AGENT_STATUS_COMPLETED: return "completed";
+    case COG_AGENT_STATUS_FAILED: return "failed";
+    case COG_AGENT_STATUS_CANCELLED: return "cancelled";
+    case COG_AGENT_STATUS_TIMEOUT: return "timed_out";
+    default: break;
+    }
+    if (slot->cancel_latched) return "stopping";
+    if (slot->parent_interrupted) return "interrupted";
+    if (waiting_request(r,slot) && !slot->parent_answer[0]) return "waiting_for_reply";
+    return slot->started ? "running" : "starting";
+}
+
+static void json_literal(cli_wire_writer_t *w, const char *text)
+{
+    cli_wire_bytes(w,text,strlen(text));
+}
+
+static void json_tail(cli_wire_writer_t *w, const char *text, size_t length, size_t budget)
+{
+    size_t start = length > budget ? length - budget : 0U;
+    while (start < length && ((unsigned char)text[start] & 0xc0U) == 0x80U) ++start;
+    host_json_string(w,(const unsigned char *)text + start,length - start);
+}
+
+static void child_status_json(cog_cli_host_runtime_t *r, cli_delegation_handle_t *h,
+    cli_wire_writer_t *w, size_t tail_bytes)
+{
+    json_literal(w,"{\"children\":[");
+    bool first = true;
+    for (size_t i = 2U; i < r->bounds.executors; ++i) {
+        cli_executor_slot_t *slot = &r->executors[i];
+        if ((h->destination && h->destination != slot->agent) || !visible_child(r,h->context->app,slot)) continue;
+        if (!first) json_literal(w,",");
+        first = false;
+        char id[21];
+        snprintf(id,sizeof(id),"%llu",(unsigned long long)slot->agent);
+        json_literal(w,"{\"agent_id\":"); host_json_string(w,(const unsigned char *)id,strlen(id));
+        json_literal(w,",\"session\":"); host_json_string(w,(const unsigned char *)slot->session,strlen(slot->session));
+        const char *state = child_state(r,slot);
+        json_literal(w,",\"state\":"); host_json_string(w,(const unsigned char *)state,strlen(state));
+        if (h->destination) {
+            json_literal(w,",\"last_assistant\":");
+            if (slot->accepted_status == COG_AGENT_STATUS_COMPLETED && slot->result.length)
+                json_tail(w,(const char *)slot->result.data,slot->result.length,tail_bytes);
+            else json_tail(w,slot->last_assistant,strlen(slot->last_assistant),tail_bytes);
+            json_literal(w,",\"last_tool\":"); json_tail(w,slot->last_tool,strlen(slot->last_tool),tail_bytes);
+        }
+        json_literal(w,"}");
+    }
+    json_literal(w,"]}");
+}
+
+static cog_result_t manage_child(cog_cli_host_runtime_t *r, cli_delegation_handle_t *h)
+{
+    if (h->context->agent || !r->instruction_owner || h->context->app != r->instruction_owner->app)
+        return COG_ERROR_DENIED;
+    cli_executor_slot_t *slot = host_agent(r,h->destination);
+    if (h->destination && (!slot || !visible_child(r,h->context->app,slot)))
+        return message_result(h,"This child is no longer live on this branch. Check its completion message or use read_child_result with its session ID.",COG_ERROR_NOT_FOUND);
+    if (h->operation == CLI_CHILD_STATUS) {
+        cli_wire_writer_t measure;
+        size_t tail = CLI_HOST_STATUS_BYTES;
+        do {
+            measure = (cli_wire_writer_t){NULL,0U,true};
+            child_status_json(r,h,&measure,tail);
+            if (measure.valid && measure.used < h->output.capacity) break;
+            if (!h->destination || !tail) return COG_ERROR_LIMIT;
+            tail /= 2U;
+        } while (true);
+        cli_wire_writer_t writer = {h->output.data,0U,true};
+        child_status_json(r,h,&writer,tail);
+        h->output.data[writer.used] = 0;
+        host_mailbox_result(h,writer.used);
+        return COG_OK;
+    }
+    if (!slot || h->request.ordinal >= 16U || h->request.parent_node > UINT64_MAX / 16U)
+        return COG_ERROR_INVALID_ARG;
+    static const char *const receipts[] = {NULL,"{\"accepted\":true,\"action\":\"queue\"}",
+        "{\"accepted\":true,\"action\":\"steer\"}","{\"accepted\":true,\"action\":\"interrupt\"}",
+        "{\"accepted\":true,\"action\":\"terminate\"}"};
+    if (h->child_action < CLI_CHILD_QUEUE || h->child_action > CLI_CHILD_TERMINATE) return COG_ERROR_INVALID_ARG;
+    if (strlen(receipts[h->child_action]) >= h->output.capacity) return COG_ERROR_LIMIT;
+    cog_result_t rc = cli_host_child_input(r,slot,h->child_action,h->message,h->message_length,
+        h->request.parent_node * 16U + h->request.ordinal);
+    if (rc == COG_OK) return message_result(h,receipts[h->child_action],rc);
+    if (rc == COG_ERROR_INVALID_STATE || rc == COG_ERROR_NOT_FOUND)
+        return message_result(h,"Child cannot accept this command in its current state. Call child_status for its latest state.",rc);
+    return rc;
+}
+
 static cog_result_t parent_reply(cog_cli_host_runtime_t *r, cli_delegation_handle_t *h)
 {
     if (h->context->agent || !r->instruction_owner || h->context->app != r->instruction_owner->app ||
@@ -529,6 +639,7 @@ cog_result_t cli_runtime_mailbox_step(cog_cli_host_runtime_t *r,
     if (h->context->coordinator != r || !h->started) return COG_ERROR_INVALID_STATE;
     if (h->output_cached) return COG_OK;
     if (h->operation == CLI_REPLY_TO_CHILD) return parent_reply(r,h);
+    if (h->operation == CLI_CHILD_STATUS || h->operation == CLI_CONTROL_CHILD) return manage_child(r,h);
     cli_executor_slot_t *source = host_agent(r, h->context->agent);
     if (source == NULL) return COG_ERROR_NOT_FOUND;
     if (source->group == 0U || source->group != h->context->group || source->cancel_latched ||
@@ -2114,7 +2225,7 @@ static cog_result_t host_local_admit(cog_cli_host_runtime_t *r, cli_executor_slo
     } else {
         rc=cog_cli_execution_new(&slot->app,&admission);if(rc!=COG_OK)return rc;
     }
-    if (!r->fixed.headless) slot->app->runtime_config.stream_tool_output = true;
+    if (!r->fixed.headless || group->background) slot->app->runtime_config.stream_tool_output = true;
     cog_cli_delegation_context_t *context;
     rc = cog_cli_delegation_context_new(&context, slot->app, r, NULL, slot->agent, slot->group,
         r->bounds.mailbox_entries, r->bounds.mailbox_bytes); if (rc != COG_OK) return rc;
@@ -2123,6 +2234,22 @@ static cog_result_t host_local_admit(cog_cli_host_runtime_t *r, cli_executor_slo
     slot->factual_status = COG_AGENT_STATUS_RUNNING; slot->factual_outcome = COG_OK;
     return COG_OK;
 }
+/* Preserve each preview independently when the worker switches from text to a tool.
+ * The negotiated status budget bounds both copies, including native updates. */
+static void remember_preview(cli_executor_slot_t *slot)
+{
+    const char *text = (const char *)slot->status.data;
+    size_t bytes = slot->status.length, prefix;
+    char *destination;
+    if (bytes > 11U && !memcmp(text,"Assistant: ",11U)) { destination = slot->last_assistant; prefix = 11U; }
+    else if (bytes > 6U && !memcmp(text,"Tool: ",6U)) { destination = slot->last_tool; prefix = 6U; }
+    else return;
+    size_t length = bytes - prefix;
+    if (length >= CLI_HOST_STATUS_BYTES) return;
+    memcpy(destination,text + prefix,length);
+    destination[length] = 0;
+}
+
 static cog_result_t host_local_update(cog_cli_host_runtime_t *r, cli_executor_slot_t *slot,
     cog_agent_status_t status, cog_result_t outcome, const char *text, size_t length)
 {
@@ -2137,6 +2264,7 @@ static cog_result_t host_local_update(cog_cli_host_runtime_t *r, cli_executor_sl
         (char *)destination->data, destination->capacity, &required);
     if (rc != COG_OK) return rc;
     destination->length = update.data_len;
+    if (status == COG_AGENT_STATUS_RUNNING) remember_preview(slot);
     slot->accepted_status = update.status; slot->accepted_outcome = update.outcome;
     slot->accepted_sequence = update.sequence;
     rc = cog_agent_ack_update(r->control_core, slot->agent, slot->attempt, update.sequence);
@@ -2157,7 +2285,16 @@ size_t cli_child_progress(const cog_cli_app_t *app, char *status, size_t capacit
         prefix = "Assistant: ";
         text = app->text;
         bytes = app->text_len;
-    } else return 0U;
+    } else {
+        const cog_session_node_t *leaf = cog_session_active(app->session);
+        const cog_message_t *last = leaf ? cog_node_data(leaf)->message : NULL;
+        if (!last || !last->content_len) return 0U;
+        if (last->role == COG_MESSAGE_ROLE_ASSISTANT) prefix = "Assistant: ";
+        else if (last->role == COG_MESSAGE_ROLE_TOOL) prefix = "Tool: ";
+        else return 0U;
+        text = last->content;
+        bytes = last->content_len;
+    }
     size_t prefix_len = strlen(prefix);
     if (capacity <= prefix_len + 1U) return 0U;
     size_t budget = capacity - prefix_len - 1U;
@@ -2179,7 +2316,8 @@ static cog_result_t host_publish_child_result(cog_cli_host_runtime_t *r,
     cli_executor_slot_t *slot = &r->executors[member->slot];
     size_t length = member->present ? slot->result.length : 0U;
     int prefix = snprintf((char *)group->output.data, group->output.capacity,
-        "status=%d outcome=%d side_effects_possible=%u\n", (int)member->status,
+        "agent_id=%llu session=%s status=%d outcome=%d side_effects_possible=%u\n",
+        (unsigned long long)member->agent,member->present ? slot->session : "",(int)member->status,
         (int)member->outcome,(unsigned)member->effects_uncertain);
     if (prefix < 0 || (size_t)prefix >= group->output.capacity ||
         length > group->output.capacity - (size_t)prefix) return COG_ERROR_LIMIT;
@@ -2462,6 +2600,7 @@ static cog_result_t host_remote_update(cog_cli_host_runtime_t *r, cli_executor_s
                 (char *)storage->data, storage->capacity, &required);
             if (rc != COG_OK) return rc;
             storage->length = update.data_len;
+            if (update.status == COG_AGENT_STATUS_RUNNING) remember_preview(slot);
             slot->accepted_sequence = update.sequence; slot->accepted_status = update.status;
             slot->accepted_outcome = update.outcome;
             rc = cog_agent_ack_update(r->control_core, slot->agent, slot->attempt, update.sequence);
@@ -2636,7 +2775,9 @@ static cog_result_t host_group_slice(cog_cli_host_runtime_t *r, cli_group_record
     if (group->phase == CLI_GROUP_RESULT) return COG_ERROR_AGAIN;
     bool failure = group->phase == CLI_GROUP_ROLLBACK || r->now_ms >= group->deadline_ms;
     for (size_t i = 0U; i < group->submitted; ++i)
-        if (group->members[i].terminal && group->members[i].outcome != COG_OK) failure = true;
+        if (group->members[i].terminal && group->members[i].outcome != COG_OK &&
+            !(group->background && group->members[i].present &&
+              r->executors[group->members[i].slot].parent_terminated)) failure = true;
     if (failure) {
         group->gate_open = false; group->phase = CLI_GROUP_ROLLBACK;
         for (size_t i = 0U; i < group->submitted; ++i) {
@@ -4095,7 +4236,7 @@ cog_result_t cog_cli_host_runtime_step(cog_cli_host_runtime_t *r,
             if (primary && !r->fixed.headless) host_fail(r, host_project_local(r, slot));
             else if (!primary && slot->accepted_sequence == 0U && !slot->cancel_latched)
                 host_fail(r, host_local_update(r, slot, COG_AGENT_STATUS_RUNNING, COG_OK, "running", 7U));
-            else if (!primary && !r->fixed.headless && !slot->cancel_latched) {
+            else if (!primary && !slot->cancel_latched) {
                 char preview[CLI_HOST_STATUS_BYTES];
                 size_t bytes = cli_child_progress(slot->app, preview, sizeof(preview));
                 if (bytes && (slot->status.length != bytes || memcmp(slot->status.data, preview, bytes)))
