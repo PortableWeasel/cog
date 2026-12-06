@@ -335,6 +335,7 @@ static cog_provider_delta_t pending(mock *p)
 static size_t required_bytes(const cog_provider_delta_t *d)
 {
     size_t n = d->data != NULL ? d->data_len + 1U : 0U;
+    if (d->media_type) n += strlen(d->media_type) + 1U;
     if (d->tool_call_id != NULL)
         n += strlen(d->tool_call_id) + 1U;
     if (d->tool_name != NULL)
@@ -453,6 +454,7 @@ static cog_result_t next_mock(cog_provider_t *base, cog_provider_delta_t *out,
     } while (0)
     COPY(tool_call_id);
     COPY(tool_name);
+    COPY(media_type);
     if (d.data != NULL)
     {
         memcpy(b, d.data, d.data_len);
@@ -597,7 +599,9 @@ cog_result_t cog_mock_provider_new_deltas(const cog_provider_delta_t *deltas,
     {
         const cog_provider_delta_t *d = &deltas[i];
         if (d->kind < COG_PROVIDER_DELTA_TEXT ||
-            d->kind > COG_PROVIDER_DELTA_FINISH ||
+            d->kind > COG_PROVIDER_DELTA_MEDIA ||
+            (d->kind == COG_PROVIDER_DELTA_MEDIA && (!d->media_type || !d->data_len)) ||
+            (d->kind != COG_PROVIDER_DELTA_MEDIA && d->media_type) ||
             (d->data == NULL && d->data_len != 0U) || d->data_len == SIZE_MAX ||
             (d->opaque.namespace_id != NULL && d->opaque.format == NULL) ||
             (d->opaque.data == NULL && d->opaque.size != 0U) ||

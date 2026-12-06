@@ -36,7 +36,11 @@ typedef struct cli_call {
     char *arguments;
     bool begun, ended, resumed_closed;
 } cli_call_t;
+#define CLI_MEDIA_PARTS 32U
 typedef struct cli_input {
+    cog_message_part_t parts[CLI_MEDIA_PARTS];
+    size_t part_count;
+    uint32_t requested_outputs;
     char *text;
     size_t length;
     uint64_t order;
@@ -77,7 +81,10 @@ struct cog_cli_app {
     cog_session_t *session;
     cog_provider_t *provider;
     cog_obs_t *obs;
-    cog_store_t *store;
+    cog_store_t *store, *transient_media;
+    cog_message_part_t output_parts[CLI_MEDIA_PARTS];
+    char output_ids[CLI_MEDIA_PARTS][COG_STORE_MEDIA_ID_BYTES];
+    size_t output_count, media_text_end;
     cog_store_owner_guard_t *guard;
     cog_core_t *core;
     cog_ipc_endpoint_t *ipc;
@@ -135,6 +142,12 @@ struct cog_cli_app {
     char line[4096];
     size_t line_length;
 };
+cog_result_t cli_media_check(cog_cli_app_t *app, const cog_message_t *message);
+cog_result_t cli_media_request(cog_cli_app_t *app, cog_provider_request_t *request);
+cog_result_t cli_media_delta(cog_cli_app_t *app, const cog_provider_delta_t *delta);
+cog_result_t cli_media_text_end(cog_cli_app_t *app);
+cog_result_t cli_preflight_idle_message(cog_cli_app_t *app, const cog_message_t *input);
+cog_result_t cli_submit_message(cog_cli_app_t *app, const cog_message_t *input, bool queue);
 cog_result_t cli_append_ready_inputs(cog_cli_app_t *app, cli_input_t *wake, size_t *appended);
 const cog_dispatch_entry_t *cog_cli_dispatch_table(size_t *count);
 cog_result_t cog_cli_service(void *arg, uint64_t now, uint64_t *deadline);

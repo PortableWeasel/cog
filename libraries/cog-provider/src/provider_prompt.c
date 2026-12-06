@@ -297,7 +297,8 @@ static cog_result_t validate_output(cog_provider_prompt_compiler_t *c,
         !in_range(&a, out->messages, out->message_count * sizeof(*out->messages), alignof(cog_message_t)) ||
         !output_string(&a, out->model_id, &sum) || out->model_id == NULL ||
         !output_blob(&a, out->tools_json, out->tools_json_len, &sum)) return COG_ERROR_PROTOCOL;
-    if (!same_string(out->model_id, in->request.model_id) || out->stream != in->request.stream ||
+    if (out->media_read != in->request.media_read || out->media_context != in->request.media_context ||
+        out->requested_outputs != in->request.requested_outputs || !same_string(out->model_id, in->request.model_id) || out->stream != in->request.stream ||
         out->temperature != in->request.temperature || out->max_tokens != in->request.max_tokens ||
         out->configuration_generation != in->request.configuration_generation) return COG_ERROR_PROTOCOL;
     const size_t prefix = out->message_count - in->request.message_count;

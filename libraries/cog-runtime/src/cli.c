@@ -415,6 +415,7 @@ cog_result_t cli_app_dispose(cog_cli_app_t **owner, cog_result_t primary)
         if (primary == COG_OK) primary = released;
     }
     if (app->obs != NULL) cog_obs_free(app->obs);
+    cog_store_free(app->transient_media);
     if (app->store != NULL) cog_store_free(app->store);
     if (app->session != NULL && (app->headless == NULL || !app->headless->session_borrowed)) cog_session_free(app->session);
     if (app->ipc != NULL) { cog_result_t released = cog_ipc_endpoint_free(app->ipc); if (primary == COG_OK) primary = released; }
@@ -497,39 +498,78 @@ void cog_cli_app_stop(cog_cli_app_t *app)
         cog_core_stop(app->core);
     }
 }
-static cog_result_t input_add(cog_cli_app_t *app, const char *text, size_t length, bool queue)
+static cog_result_t copy_input(cli_input_t *slot, const cog_message_t *input, size_t capacity)
 {
-    if (app == NULL || text == NULL) return COG_ERROR_NULL_PTR;
+    char *cursor = slot->text;
+    for (size_t i = 0; i < input->part_count; ++i) {
+        cog_message_part_t p = input->parts[i];
+        if (p.kind == COG_PART_TEXT) {
+            if (p.text_len >= capacity) return COG_ERROR_LIMIT;
+            memcpy(cursor, p.text, p.text_len);
+            cursor[p.text_len] = 0;
+            p.text = cursor;
+            cursor += p.text_len + 1U;
+            capacity -= p.text_len + 1U;
+        } else {
+            size_t id = strlen(p.asset_id) + 1U, mime = strlen(p.mime_type) + 1U;
+            if (id + mime > capacity) return COG_ERROR_LIMIT;
+            memcpy(cursor, p.asset_id, id); p.asset_id = cursor; cursor += id;
+            memcpy(cursor, p.mime_type, mime); p.mime_type = cursor; cursor += mime;
+            capacity -= id + mime;
+        }
+        slot->parts[i] = p;
+    }
+    if (!input->part_count) {
+        memcpy(slot->text, input->content, input->content_len);
+        slot->text[input->content_len] = 0;
+    }
+    slot->part_count = input->part_count;
+    slot->requested_outputs = input->requested_outputs;
+    slot->length = input->content_len;
+    return COG_OK;
+}
+cog_result_t cli_submit_message(cog_cli_app_t *app, const cog_message_t *input, bool queue)
+{
+    if (!app || !input) return COG_ERROR_NULL_PTR;
     if (cog_cli_metadata(app)) return COG_ERROR_INVALID_STATE;
     if (app->reload_in_progress) return COG_ERROR_INVALID_STATE;
     if (app->reload_cleanup_error != COG_OK) return COG_ERROR_INDETERMINATE;
     if (app->observation_error != COG_OK) return COG_ERROR_INDETERMINATE;
-    if (length > app->opts.max_context_bytes) return COG_ERROR_LIMIT;
-    if (!cog_cli_text_valid(text, length)) return COG_ERROR_INVALID_ARG;
+    if (input->content_len > app->opts.max_context_bytes || input->part_count > CLI_MEDIA_PARTS)
+        return COG_ERROR_LIMIT;
+    cog_result_t valid = cog_message_validate(input);
+    if (valid != COG_OK) return valid;
     if (app->assistant_pending) return app->assistant_error;
     if (app->recovery) return COG_ERROR_INDETERMINATE;
-    if (app->runtime_owner && app->runtime_owner->config.session.max_turn_events)
-        return cog_runtime_submit(app->runtime_owner, text, length, queue);
     cog_result_t paged = cli_page_idle_history(app);
     if (paged != COG_OK) return paged;
-    cog_result_t preflight = cli_preflight_idle_input(app, text, length);
+    cog_result_t preflight = cli_preflight_idle_message(app, input);
     if (preflight != COG_OK) return preflight;
     if (app->input_order == UINT64_MAX) return COG_ERROR_LIMIT;
     for (size_t i = 0U; i < CLI_INPUTS; i++) if (!app->inputs[i].used) {
         cli_input_t *slot = &app->inputs[i];
-        memcpy(slot->text, text, length); slot->text[length] = '\0';
-        slot->length = length; slot->used = true; slot->queued = queue;
+        cog_result_t copied = copy_input(slot, input, app->opts.max_context_bytes + 1U);
+        if (copied != COG_OK) return copied;
+        slot->used = true; slot->queued = queue;
         slot->continuation_authorized = !queue && !app->active && app->continuation_required;
         slot->parent_followup = false; slot->steering = false;
         slot->order = ++app->input_order;
         if (queue) return COG_OK;
         cog_event_t event = {.id = COG_EVENT_USER_INPUT, .kind = COG_EVENT_USER_INPUT,
-            .payload = slot->text, .payload_len = length};
+            .payload = slot->text, .payload_len = slot->length};
         cog_result_t rc = cog_core_enqueue(app->core, &event);
         if (rc != COG_OK) slot->used = false;
         return rc;
     }
     return COG_ERROR_OVERFLOW;
+}
+static cog_result_t input_add(cog_cli_app_t *app, const char *text, size_t length, bool queue)
+{
+    if (!app || !text) return COG_ERROR_NULL_PTR;
+    if (app->runtime_owner && app->runtime_owner->config.session.max_turn_events)
+        return cog_runtime_submit(app->runtime_owner, text, length, queue);
+    cog_message_t message = {.role=COG_MESSAGE_ROLE_USER, .content=text, .content_len=length};
+    return cli_submit_message(app, &message, queue);
 }
 cog_result_t cog_cli_app_submit(cog_cli_app_t *app, const char *text, size_t length)
 { return input_add(app, text, length, false); }

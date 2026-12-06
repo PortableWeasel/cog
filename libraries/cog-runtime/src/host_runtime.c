@@ -3200,6 +3200,7 @@ cog_result_t cli_executor_child_input(cli_executor_slot_t *slot, cli_child_actio
     }
     if (input) {
         memcpy(input->text, text, bytes); input->text[bytes] = '\0';
+        input->part_count = 0; input->requested_outputs = 0;
         input->length = bytes; input->order = ++app->input_order;
         input->queued = input->used = input->parent_followup = true;
         input->steering = action == CLI_CHILD_STEER;

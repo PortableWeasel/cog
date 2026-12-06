@@ -755,6 +755,20 @@ void cog_cli_app_stop(cog_cli_app_t *app);
 /* Event injection (scenario harness)                                  */
 /* ------------------------------------------------------------------ */
 
+/** @brief Submit ordered content. Up to 32 parts; metadata is copied before
+ * return. Asset IDs must refer to finalized assets in this session. Zero
+ * requested_outputs uses the default. The queue flag follows text submission. */
+cog_result_t cog_cli_app_submit_parts(cog_cli_app_t *app, const cog_message_part_t *parts,
+    size_t part_count, uint32_t requested_outputs, bool queue);
+/** @brief Stage a bounded upload scoped to the current session. Finish and
+ * release the writer before closing the app. Disabled persistence uses a
+ * transient store with the same read/write semantics. */
+cog_result_t cog_cli_app_media_begin(cog_cli_app_t *app, const char *mime_type,
+    size_t max_bytes, cog_media_writer_t **out);
+/** @brief Read immutable media scoped to the current session using byte ranges. */
+cog_result_t cog_cli_app_media_read(cog_cli_app_t *app, const char *asset_id,
+    size_t offset, void *buffer, size_t capacity, size_t *written, size_t *total);
+
 /**
  * @brief Submit a user prompt as a @c COG_EVENT_USER_INPUT.
  *

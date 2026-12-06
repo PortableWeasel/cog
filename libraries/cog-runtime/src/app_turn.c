@@ -13,6 +13,7 @@
 
 static void reset_turn(cog_cli_app_t *app)
 {
+    app->output_count = 0; app->media_text_end = 0;
     app->text_len = 0U; app->text[0] = '\0';
     app->stream_flush_at = 0U; app->stream_flushed = 0U;
     app->opaque_count = 0U; app->opaque_used = 0U;
@@ -90,7 +91,7 @@ static cog_result_t prepare_request(cog_cli_app_t *app, const cog_session_node_t
 /* An idle submission has a stable parent and complete prospective history.
  * Reject it before persisting an input the socket client could otherwise
  * only recover from by forking. Busy/queued turns are checked at dispatch. */
-cog_result_t cli_preflight_idle_input(cog_cli_app_t *app, const char *text, size_t bytes)
+cog_result_t cli_preflight_idle_message(cog_cli_app_t *app, const cog_message_t *input)
 {
     if (!app->provider || (app->provider->vtable != &cog_openrouter_provider_vtable &&
         app->provider->vtable != &cog_chat_completions_provider_vtable) ||
@@ -98,15 +99,20 @@ cog_result_t cli_preflight_idle_input(cog_cli_app_t *app, const char *text, size
         app->future_provider || (app->runtime_owner && app->runtime_owner->future_selection))
         return COG_OK;
     for (size_t i = 0; i < CLI_INPUTS; ++i) if (app->inputs[i].used) return COG_OK;
-    cog_message_t input = {.role = COG_MESSAGE_ROLE_USER, .content = text, .content_len = bytes};
     cog_provider_request_t request;
     cog_session_summary_t previous;
     bool can_fold = false;
-    cog_result_t rc = prepare_request(app, app->fork_parent, &input, false, &request, &previous, &can_fold);
+    cog_result_t rc = prepare_request(app, app->fork_parent, input, false, &request, &previous, &can_fold);
     if (rc == COG_OK) rc = cog_provider_preflight(app->provider, &request, COG_PROVIDER_PREFLIGHT_COMPLETE);
     if (rc != COG_ERROR_LIMIT || !can_fold) return rc;
-    rc = prepare_request(app, app->fork_parent, &input, true, &request, &previous, &can_fold);
+    rc = prepare_request(app, app->fork_parent, input, true, &request, &previous, &can_fold);
     return rc == COG_OK ? cog_provider_preflight(app->provider, &request, COG_PROVIDER_PREFLIGHT_COMPLETE) : rc;
+}
+
+cog_result_t cli_preflight_idle_input(cog_cli_app_t *app, const char *text, size_t bytes)
+{
+    const cog_message_t input = {.role = COG_MESSAGE_ROLE_USER, .content = text, .content_len = bytes};
+    return cli_preflight_idle_message(app, &input);
 }
 
 static cog_turn_failure_t failure_evidence(const cog_provider_error_t *e)
@@ -221,6 +227,12 @@ static cog_result_t append_turn(cog_cli_app_t *app, cog_message_status_t status,
         .content = app->text, .content_len = app->text_len, .status = status,
         .opaque = app->opaque_count == 0U ? NULL : app->opaque,
         .opaque_count = app->opaque_count, .usage = app->usage};
+    if (app->output_count) {
+        cog_result_t rc = cli_media_text_end(app);
+        if (rc != COG_OK) return rc;
+        message.content = NULL; message.content_len = 0;
+        message.parts = app->output_parts; message.part_count = app->output_count;
+    }
     if (calls) {
         for (size_t i = 0U; i < app->call_count; i++) app->call_views[i] = app->calls[i].view;
         message.tool_calls = app->call_views; message.tool_call_count = app->call_count;
@@ -469,6 +481,7 @@ static cog_result_t accept_delta(cog_cli_app_t *app, cog_state_t *next)
             app->frontend->text(app,d->data,d->data_len) != COG_OK) return COG_ERROR_IO;
         return cli_execution_barrier(app, CLI_AFTER_TEXT, CLI_MODEL, next);
     }
+    if (d->kind == COG_PROVIDER_DELTA_MEDIA) return cli_media_delta(app, d);
     if (d->kind == COG_PROVIDER_DELTA_OPAQUE) return copy_opaque(app, &d->opaque);
     if (d->tool_index >= CLI_CALLS) return COG_ERROR_LIMIT;
     cli_call_t *call = &app->calls[d->tool_index];
@@ -525,7 +538,10 @@ cog_result_t cli_append_ready_inputs(cog_cli_app_t *app, cli_input_t *wake, size
     if (count == 0U) return COG_OK;
     for (size_t i = 0U; i < count; ++i) {
         const cli_input_t *slot = slots[i];
-        batch[i] = (cog_turn_event_t){.kind=COG_TURN_USER, .source_id=0U, .ordinal=slot->order, .text=slot->text, .text_bytes=slot->length};
+        batch[i] = (cog_turn_event_t){.kind=COG_TURN_USER, .source_id=0U, .ordinal=slot->order,
+            .text=slot->part_count ? NULL : slot->text, .text_bytes=slot->part_count ? 0 : slot->length,
+            .parts=slot->part_count ? slot->parts : NULL, .part_count=slot->part_count,
+            .requested_outputs=slot->requested_outputs};
     }
     cog_result_t rc = cog_session_append_turn_events(app->session, batch, count);
     if (rc != COG_OK) return rc;
@@ -565,6 +581,11 @@ static cog_handler_result_t input(cog_core_t *core, const cog_event_t *event)
     cog_message_t message = {.role = COG_MESSAGE_ROLE_USER, .content = event->payload,
         .content_len = event->payload_len};
     cog_session_node_t *active = cog_session_active(app->session);
+    if (slot && slot->part_count) {
+        message.content = NULL; message.content_len = 0;
+        message.parts = slot->parts; message.part_count = slot->part_count;
+        message.requested_outputs = slot->requested_outputs;
+    }
     if (inbox) {
         if (app->continuation_required) return r;
         if (app->turn_prepared) app->turn_prepared = false;

@@ -927,6 +927,8 @@ cog_result_t cli_runtime_app_close(cog_cli_app_t **app,cog_result_t primary) {
 }
 cog_result_t cli_runtime_compile(cog_cli_app_t *app,
                                  cog_provider_request_t *request) {
+  cog_result_t media = cli_media_request(app, request);
+  if (media != COG_OK) return media;
   if (app->runtime_owner == NULL)
     return COG_OK;
   cog_runtime_t *r = app->runtime_owner;
@@ -1046,9 +1048,9 @@ cog_result_t cli_runtime_admit_event(cog_runtime_t *r, uint64_t branch,
   return COG_OK;
 }
 
-cog_result_t cog_runtime_submit(cog_runtime_t *r, const char *text,
-                                size_t bytes, bool queue) {
-  if (r == NULL || text == NULL)
+static cog_result_t submit_message(cog_runtime_t *r, const cog_message_t *message,
+                                   size_t bytes, bool queue) {
+  if (!r || !message)
     return COG_ERROR_NULL_PTR;
   if (!r->begun || r->shutdown || r->offline)
     return COG_ERROR_INVALID_STATE;
@@ -1064,8 +1066,7 @@ cog_result_t cog_runtime_submit(cog_runtime_t *r, const char *text,
     if (paged != COG_OK) return paged;
     if (r->app->ready_turn_events >= r->config.limits.max_queued_inputs &&
         !(r->app->continuation_required && !queue)) return COG_ERROR_OVERFLOW;
-    if (!cog_cli_text_valid(text, bytes)) return COG_ERROR_INVALID_ARG;
-    cog_result_t preflight = cli_preflight_idle_input(r->app, text, bytes);
+    cog_result_t preflight = cli_preflight_idle_message(r->app, message);
     if (preflight != COG_OK) return preflight;
     if (r->app->continuation_required && !queue) {
       cog_session_node_t *leaf = cog_session_active(r->app->session);
@@ -1080,7 +1081,10 @@ cog_result_t cog_runtime_submit(cog_runtime_t *r, const char *text,
     if (rc != COG_OK) return rc;
     if (high > ordinal) ordinal = high;
     if (ordinal == UINT64_MAX) return COG_ERROR_LIMIT;
-    cog_turn_event_t event = {.kind=COG_TURN_USER, .source_id=0, .ordinal=ordinal + 1U, .text=text, .text_bytes=bytes};
+    cog_turn_event_t event = {.kind=COG_TURN_USER, .ordinal=ordinal + 1U,
+        .text=message->content, .text_bytes=message->content_len,
+        .parts=message->parts, .part_count=message->part_count,
+        .requested_outputs=message->requested_outputs};
     uint64_t sequence;
     return cli_runtime_admit_event(r, r->app->turn_branch, &event, &sequence);
   }
@@ -1092,8 +1096,35 @@ cog_result_t cog_runtime_submit(cog_runtime_t *r, const char *text,
   if (used >= r->config.limits.max_queued_inputs)
     return COG_ERROR_OVERFLOW;
   if (!r->app->continuation_required && (used != 0U || r->app->active)) queue = true;
-  return queue ? cog_cli_app_queue(r->app, text, bytes)
-               : cog_cli_app_submit(r->app, text, bytes);
+  return cli_submit_message(r->app, message, queue);
+}
+cog_result_t cog_runtime_submit(cog_runtime_t *r, const char *text, size_t bytes, bool queue)
+{
+    if (!r || !text) return COG_ERROR_NULL_PTR;
+    if (bytes > r->config.limits.max_input_bytes) return COG_ERROR_LIMIT;
+    cog_message_t message = {.role=COG_MESSAGE_ROLE_USER, .content=text, .content_len=bytes};
+    cog_result_t rc = cog_message_validate(&message);
+    return rc == COG_OK ? submit_message(r, &message, bytes, queue) : rc;
+}
+cog_result_t cog_runtime_submit_parts(cog_runtime_t *r, const cog_message_part_t *parts,
+    size_t count, uint32_t outputs, bool queue)
+{
+    if (!r || !parts) return COG_ERROR_NULL_PTR;
+    if (!count) return COG_ERROR_INVALID_ARG;
+    if (!r->begun || r->offline || r->shutdown || r->app->recovery) return COG_ERROR_INVALID_STATE;
+    if (count > CLI_MEDIA_PARTS) return COG_ERROR_LIMIT;
+    size_t bytes = count * sizeof(*parts);
+    const size_t limit = r->config.limits.max_input_bytes;
+    if (bytes > limit) return COG_ERROR_LIMIT;
+    for (size_t i = 0; i < count; ++i) {
+        if (parts[i].text_len > limit - bytes) return COG_ERROR_LIMIT;
+        bytes += parts[i].text_len;
+    }
+    cog_message_t message = {.role=COG_MESSAGE_ROLE_USER, .parts=parts, .part_count=count,
+        .requested_outputs=outputs};
+    cog_result_t rc = cog_message_validate(&message);
+    if (rc == COG_OK) rc = cli_media_check(r->app, &message);
+    return rc == COG_OK ? submit_message(r, &message, bytes, queue) : rc;
 }
 cog_result_t cog_runtime_cancel(cog_runtime_t *r) {
   if (r == NULL)
