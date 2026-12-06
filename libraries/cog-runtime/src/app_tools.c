@@ -373,7 +373,12 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
         app->tool_index++;
     if (app->tool_index == app->call_count) {
         if (app->cancelling || app->shutdown) {
-            app->active = false; *next = CLI_IDLE; return COG_OK;
+            *next = CLI_IDLE;
+            if (!app->shutdown && app->headless && app->headless->socket_conversation &&
+                cli_tool_round_limit_reached(app))
+                return cli_finish_tool_round_limit(app);
+            app->active = false;
+            return COG_OK;
         }
         cog_result_t rc = COG_OK;
         if (app->runtime_owner) rc = cli_runtime_select_for_continuation(app->runtime_owner);
@@ -474,8 +479,11 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
         return cli_execution_barrier(app, CLI_AFTER_CONTROL, CLI_POLICY, next);
     }
     if (denied) {
+        const bool round_limit = cli_tool_round_limit_reached(app);
         const char *text = "Tool was not executed: session policy denied the call. Choose an allowed action.";
-        if (app->cancelling || app->shutdown)
+        if (round_limit)
+            text = "Tool was not executed: the turn reached its tool-round limit.";
+        else if (app->cancelling || app->shutdown)
             text = "Tool was not executed: the turn was cancelled or is shutting down.";
         else if (binding != COG_OK)
             text = "Tool was not executed: this tool is unavailable here. Use a tool advertised for this request.";
@@ -495,7 +503,8 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
             if (rc != COG_OK) return rc;
             app->execution = NULL;
         }
-        rc = record_result(app, COG_ERROR_DENIED, text, strlen(text), false, false, false, 0, state);
+        rc = record_result(app, round_limit ? COG_ERROR_LIMIT : COG_ERROR_DENIED,
+            text, strlen(text), false, false, false, 0, state);
         return rc == COG_OK ? cli_execution_barrier(app, CLI_AFTER_TOOL_SAVE, CLI_POLICY, next) : rc;
     }
     cog_result_t scoped=cli_runtime_scope(app,call);

@@ -146,6 +146,8 @@ cog_result_t cli_preflight_idle_input(cog_cli_app_t *app, const char *text, size
 cog_result_t cli_history_bytes_check(const cog_message_t *messages, size_t count, size_t initial, size_t limit);
 cog_result_t cog_cli_context_check(cog_cli_app_t *app, size_t count);
 cog_result_t cog_cli_finish_partial(cog_cli_app_t *app, cog_result_t reason);
+bool cli_tool_round_limit_reached(const cog_cli_app_t *app);
+cog_result_t cli_finish_tool_round_limit(cog_cli_app_t *app);
 /** Initial ASK prompt must write/flush successfully before policy_prompt is
  * published. Failure returns IO before execution construction/STARTED; ordinary
  * drain denies the still-PROPOSED call without executing it. */

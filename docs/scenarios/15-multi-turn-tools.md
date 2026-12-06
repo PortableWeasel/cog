@@ -112,6 +112,12 @@ receives its own result under both local and native execution.
 
 ## R17: Context, token, turn, output and tool-round limits
 
+A socket conversation closes each call beyond the round limit with a matching
+tool result and no effects. It then publishes a distinct incomplete reply with
+the limit and stays attached for an explicit continuation. The workbench's
+long-session fixture triggers the limit, checks the durable leaf and verifies a
+follow-up on the same running process with no repeat of earlier commands.
+
 - Finite nonzero max_tokens and explicit context/turn/tool bounds are admission conditions. Explicit zero is invalid, not a default when present. Limit exhaustion cannot silently prune history or switch model.
 - Token-limit/content-filter finish retains display text but does not authorize partially assembled tools; successful wire FINISH outcome and semantic finish reason are both examined.
 - Max_tool_rounds counts completed model->tool rounds per user turn; retry budget never resets max_turn_ms. Tool output limits are capture bounds, not output-buffer resize instructions.

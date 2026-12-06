@@ -259,6 +259,24 @@ cog_result_t cog_cli_finish_partial(cog_cli_app_t *app, cog_result_t reason)
     }
     return rc;
 }
+bool cli_tool_round_limit_reached(const cog_cli_app_t *app)
+{
+    return app->deferred_error == COG_ERROR_LIMIT && app->rounds > app->opts.max_tool_rounds;
+}
+
+cog_result_t cli_finish_tool_round_limit(cog_cli_app_t *app)
+{
+    /* The over-limit proposal has its matching results durable. Close the
+       current turn with a distinct leaf the controller can explicitly continue. */
+    reset_turn(app);
+    (void)snprintf(app->text, app->opts.max_context_bytes + 1U, "Tool-round limit reached (%u). "
+        "Review the completed results and continue when ready.", app->opts.max_tool_rounds);
+    app->text_len = strlen(app->text);
+    app->diagnostic = (cog_turn_diagnostic_t){0};
+    cog_result_t rc = cog_cli_finish_partial(app, COG_ERROR_LIMIT);
+    if (rc == COG_OK) app->deferred_error = COG_OK;
+    return rc;
+}
 static cog_result_t process_finish(cog_cli_app_t *app, cog_state_t *next)
 {
     const cog_provider_delta_t *delta = &app->delta;
