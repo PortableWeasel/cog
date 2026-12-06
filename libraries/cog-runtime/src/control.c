@@ -9,8 +9,11 @@ static bool message_valid(const cog_cli_control_message_t *m, size_t sid)
         m->sender_incarnation == 0U || m->wire_id == 0U ||
         ((m->worker.incarnation == 0U) != (m->worker.number == 0U)) ||
         ((m->agent_id == 0U) != (m->execution_epoch == 0U))) return false;
-    if ((m->kind >= COG_CLI_CONTROL_RESOURCE_REQUEST) !=
+    if ((m->kind >= COG_CLI_CONTROL_RESOURCE_REQUEST && m->kind <= COG_CLI_CONTROL_RESOURCE_READY) !=
         (m->lane == COG_CLI_LANE_RESOURCE)) return false;
+    if (m->kind >= COG_CLI_CONTROL_CHILD_INPUT &&
+        (m->lane != COG_CLI_LANE_COMMAND || m->agent_id == 0U ||
+         (m->kind == COG_CLI_CONTROL_CHILD_INPUT_RESULT) != (m->reply_to != 0U))) return false;
     if (m->worker.incarnation == 0U) {
         if (m->owner_peer != 0U || m->agent_id != 0U) return false;
     } else if (m->owner_peer == 0U) return false;
