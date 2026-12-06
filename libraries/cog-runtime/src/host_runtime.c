@@ -3526,6 +3526,7 @@ static cog_result_t host_remote_child_slice(cog_cli_host_runtime_t *r, cli_execu
         cli_wire_put(&w, slot->group, 8U); cli_wire_put(&w, r->bounds.status_bytes, 4U);
         cli_wire_put(&w, group->result_payload_cap + 1U, 4U); cli_wire_put(&w, slot->member_count, 2U);
         for (size_t i = 0U; i < slot->member_count; ++i) cli_wire_put(&w, slot->members[i], 8U);
+        if (r->delegation_capabilities.durable_results) cli_wire_put(&w,1U,1U);
         const void *start_body=w.bytes;size_t start_bytes=w.used;
         const cog_cli_instruction_capsule_t *capsule=cli_configuration_instruction_capsule(slot->pending_profile);
         if(capsule!=NULL && capsule->length!=0U) {

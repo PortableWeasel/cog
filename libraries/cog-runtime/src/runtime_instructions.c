@@ -1037,7 +1037,8 @@ cog_result_t cli_runtime_scope(cog_cli_app_t *app,
     return COG_OK;
   if ((!strcmp(call->name, cli_runtime_reply_tool.name) || cli_child_management_name(call->name)) && app->headless &&
       app->headless->delegation_capabilities.background) return COG_OK;
-  if (r->coordinated_root != NULL && strcmp(call->name, cli_runtime_child_result_tool.name) == 0)
+  if (app->headless && app->headless->delegation_capabilities.durable_results &&
+      !strcmp(call->name, cli_runtime_child_result_tool.name))
     return COG_OK;
   const cog_tool_t *descriptor = NULL;
   for (size_t i = 0U; i < r->config.tools.binding_count; i++)
