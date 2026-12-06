@@ -233,6 +233,23 @@ done:
     return rc;
 }
 
+cog_result_t cli_selection_check_guard(void *context)
+{
+    const cli_selection_guard_t *guard=context;
+    int dir=cli_selection_dir(guard->binding->store);
+    if (dir<0) return COG_ERROR_IO;
+    cli_session_selection_t observed={0};
+    cog_result_t rc=cli_selection_read(dir,guard->project,guard->binding->session_id,&observed);
+    close(dir);
+    if (rc==COG_ERROR_NOT_FOUND) return guard->expected.revision ? COG_ERROR_INVALID_STATE : COG_OK;
+    if (rc!=COG_OK) return rc;
+    const cli_session_selection_t *expected=&guard->expected;
+    if (observed.revision!=expected->revision || strcmp(observed.preset,expected->preset) ||
+        strcmp(observed.provider,expected->provider) || strcmp(observed.model,expected->model) ||
+        strcmp(observed.prompt,expected->prompt) || strcmp(observed.agents,expected->agents)) return COG_ERROR_INVALID_STATE;
+    return COG_OK;
+}
+
 static void socket_address(int dir, struct sockaddr_un *addr)
 {
     addr->sun_family = AF_UNIX;
@@ -327,7 +344,7 @@ int cog_cli_session_config(int argc, char **argv)
         *dest=argv[i];
     }
     if (!id || !*id || (set==NULL)!=(revision==NULL) || (path && *path != '/') ||
-        (incarnation && (!*incarnation || !strcmp(incarnation,"0") || strlen(incarnation)>20 || strspn(incarnation,"0123456789")!=strlen(incarnation))) ||
+        (incarnation && (!*incarnation || *incarnation=='0' || strlen(incarnation)>20 || strspn(incarnation,"0123456789")!=strlen(incarnation))) ||
         (revision && (!*revision || strlen(revision)>20 || strspn(revision,"0123456789")!=strlen(revision)))) goto usage;
     cog_project_t *project = NULL;
     cog_project_session_t binding;

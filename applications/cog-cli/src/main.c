@@ -155,6 +155,7 @@ int main(int argc, char **argv)
     options = host_options.application;
     cog_cli_saved_selection_t selection = {0};
     cli_session_selection_t stored = {0};
+    cli_selection_guard_t guard = {0};
     if (launch.project && options.session_action == COG_CLI_SESSION_RESUME) {
         rc = cog_project_session_prepare(launch.project,options.source_session_id,host_options.folder_id,true,&launch.binding);
         if (rc != COG_OK) goto done;
@@ -163,6 +164,9 @@ int main(int argc, char **argv)
         rc = cli_selection_read(dir,launch.project,options.source_session_id,&stored);
         close(dir);
         if (rc != COG_OK && rc != COG_ERROR_NOT_FOUND) goto done;
+        guard = (cli_selection_guard_t){launch.project,&launch.binding,stored};
+        host_options.runtime.validate_admission = cli_selection_check_guard;
+        host_options.runtime.admission_context = &guard;
         rc = COG_OK;
     }
     if (stored.revision && !explicit_selection) {

@@ -14,6 +14,12 @@ cog_result_t cli_selection_json(const cli_session_selection_t *selection, char *
 cog_result_t cli_selection_from_profile(cli_session_selection_t *selection, const cog_cli_saved_selection_t *saved);
 cog_result_t cli_selection_load(const cli_session_selection_t *selection, cog_cli_options_t *options, cog_cli_saved_selection_t *saved);
 cog_result_t cli_selection_read(int dir, cog_project_t *project, const char *id, cli_session_selection_t *selection);
+typedef struct cli_selection_guard {
+    cog_project_t *project;
+    const cog_project_session_t *binding;
+    cli_session_selection_t expected;
+} cli_selection_guard_t;
+cog_result_t cli_selection_check_guard(void *context);
 cog_result_t cli_selection_stage(int dir, const cli_session_selection_t *s, const cog_instruction_snapshot_t *snapshot);
 int cli_selection_dir(const char *store);
 cog_result_t cli_selection_listen(int dir, int *listener);

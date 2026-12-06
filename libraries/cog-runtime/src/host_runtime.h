@@ -69,6 +69,9 @@ typedef struct cog_cli_host_runtime_config {
     bool headless; /**< Explicit embedded host: no UI endpoint or automatic root-view ACK. */
     const cog_runtime_config_t *runtime_config; /**< Borrowed constructor override for resolved root admission; NULL for legacy host. */
     cog_project_t *project; /**< Optional CLI project; borrowed through host close. */
+    const cog_instruction_snapshot_t *requested_resume; /**< Constructor-only explicit project preset selection. */
+    cog_result_t (*validate_admission)(void *context); /**< CLI resume selection CAS after root guard acquisition. */
+    void *admission_context;
     const char *settings_directory; /**< Optional borrowed committed profile catalog, through host close. */
     const char *project_profile; /**< Effective committed name or empty, borrowed through begin. */
     const char *ui_socket; /**< Required unless headless, then must be NULL. Copied local Unix path. One UI endpoint
