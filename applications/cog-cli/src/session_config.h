@@ -20,7 +20,9 @@ typedef struct cli_selection_guard {
     cli_session_selection_t expected;
 } cli_selection_guard_t;
 cog_result_t cli_selection_check_guard(void *context);
-cog_result_t cli_selection_stage(int dir, const cli_session_selection_t *s, const cog_instruction_snapshot_t *snapshot);
+cog_result_t cli_selection_stage(int dir, const cli_session_selection_t *s, const cog_instruction_snapshot_t *snapshot, bool deferred);
+cog_result_t cli_selection_deferred(cog_project_t *project, const char *store, uint64_t revision,
+                                    const cog_runtime_config_t *config, cog_instruction_snapshot_t **snapshot);
 int cli_selection_dir(const char *store);
 cog_result_t cli_selection_listen(int dir, int *listener);
 typedef cog_result_t (*cli_selection_apply_fn)(void *, const cli_session_selection_t *);

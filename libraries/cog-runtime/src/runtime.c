@@ -1832,7 +1832,7 @@ cog_result_t cli_runtime_operator_selection(cog_runtime_t *r, const cog_runtime_
 {
   if (!r || !r->host || !r->host->fixed.project || !r->instructions || !instructions)
     return COG_ERROR_UNSUPPORTED;
-  if (r->app->active || r->app->provider_active || r->app->execution ||
+  if (r->app->active || r->app->provider_active || r->app->execution || r->app->continuation_required ||
       r->app->headless->publication_pending || r->background_id || r->instruction_job ||
       r->source_lease || r->control_change) return COG_ERROR_AGAIN;
   cog_runtime_limits_t old = r->config.limits;

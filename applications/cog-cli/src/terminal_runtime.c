@@ -186,7 +186,7 @@ static cog_result_t apply_selection(void *context, const cli_session_selection_t
             .max_context_bytes=selected_limits.max_context_bytes,.max_output_tokens=selected_limits.max_output_tokens,
             .max_tool_rounds=selected_limits.max_tool_rounds,.bindings=bindings,.binding_count=count};
         rc = cog_runtime_settings_snapshot_new(&snapshot,&sources,&r->config.instruction_limits,&selection);
-        if (rc == COG_OK) rc = cli_selection_stage(editor->dir,next,snapshot);
+        if (rc == COG_OK) rc = cli_selection_stage(editor->dir,next,snapshot,false);
         if (rc == COG_OK) rc = cli_runtime_operator_selection(r,&provider,snapshot,&selected_limits);
     }
     cog_instruction_snapshot_free(snapshot);
@@ -413,7 +413,11 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
         .local_child_net = local_children ? &child_net : NULL};
     if (host) {
         cog_cli_host_runtime_config_t installed = *host;
-        installed.requested_resume = saved->replace_session ? snapshot : NULL;
+        if (editable && !fresh && !saved->replace_session && saved->session_revision) {
+            rc=cli_selection_deferred(host->project,options->store_dir,saved->session_revision,&config,&snapshot);
+            if (rc!=COG_OK) goto done;
+        }
+        installed.requested_resume = !fresh && !adopt_legacy ? snapshot : NULL;
         rc = cli_runtime_new_saved(&runtime, &config, NULL, saved->explicit_profile_model, &installed);
         if (rc != COG_OK) fputs("cog-cli: could not open pinned headless session or initialize workers\n", stderr);
     } else {
@@ -464,6 +468,8 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
             editor.reader_limits=&reader_limits;
             editor.policy=policy;
             if (rc == COG_OK && (editor.dir=cli_selection_dir(options->store_dir)) < 0) rc = COG_ERROR_IO;
+            if (rc == COG_OK && runtime->resume_snapshot)
+                rc=cli_selection_stage(editor.dir,&editor.selection,runtime->resume_snapshot,true);
             if (rc == COG_OK) rc = cli_selection_save(editor.dir,&editor.selection);
             if (rc == COG_OK) rc = cli_selection_listen(editor.dir,&editor.listener);
         }

@@ -60,5 +60,5 @@ committed selection can be read without a live owner.
 For a delegated task, omit `profile` to inherit the session or name a saved
 preset. The optional `config` object overrides any of `provider`, `model`,
 `prompt` and `agents` for that child within its granted tool ceiling.
-The `cli-chat-completions-history` scenario checks the next provider request
+The `cli-session-config` scenario checks the next provider request
 and child request after a live edit, stale updates, and resume.
