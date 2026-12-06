@@ -2992,7 +2992,7 @@ cog_result_t cli_executor_child_input(cli_executor_slot_t *slot, cli_child_actio
     if (!app || !slot->agent || !slot->started || slot->local_done || slot->cancel_latched ||
         slot->phase != CLI_SLOT_STARTED || app->shutdown || app->recovery ||
         app->headless->drive != CLI_DRIVE_BEGUN) return COG_ERROR_INVALID_STATE;
-    if (action == CLI_CHILD_TERMINATE) return COG_ERROR_INVALID_ARG;
+    if (action < CLI_CHILD_QUEUE || action > CLI_CHILD_INTERRUPT) return COG_ERROR_INVALID_ARG;
     cli_input_t *input = NULL;
     if (action != CLI_CHILD_INTERRUPT) {
         if (bytes > app->opts.max_context_bytes || app->input_order == UINT64_MAX) return COG_ERROR_LIMIT;
@@ -3339,6 +3339,10 @@ static cog_result_t host_remote_child_slice(cog_cli_host_runtime_t *r, cli_execu
             lane->pending_valid = true;
         }
         return host_lane_send(r, slot->worker, lane, &lane->pending, true);
+    }
+    if (slot->parent_control_pending) {
+        cli_control_lane_t *lane = &slot->outbound[COG_CLI_LANE_COMMAND - 1U];
+        return host_lane_send(r, slot->worker, lane, &lane->pending, false);
     }
     if (slot->phase != CLI_SLOT_PROFILE) return COG_ERROR_AGAIN;
     cli_group_record_t *group = host_slot_group(r, slot);
