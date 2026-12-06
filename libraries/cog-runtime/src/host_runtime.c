@@ -2045,10 +2045,12 @@ static cog_result_t host_local_admit(cog_cli_host_runtime_t *r, cli_executor_slo
         .configuration_generation = slot->configuration_generation,
         .absolute_deadline_ms = slot->deadline_ms, .observer = slot->observer};
     slot->pending_profile = NULL;
-    if (cli_configuration_instruction_capsule(slot->selection)) {
+    /* A named selection owns the connection even when its prompt is unpinned. */
+    if (slot->selection) {
         rc = cli_profile_execution(r->bounds.instruction_bytes, &slot->app, &admission);
         if (rc != COG_OK) return rc;
-        if (r->instruction_owner) slot->app->runtime_owner->source_owner = r->instruction_owner;
+        if (slot->app->runtime_owner && r->instruction_owner)
+            slot->app->runtime_owner->source_owner = r->instruction_owner;
     } else if(resolved) {
         cog_cli_app_t *parent=r->executors[r->primary_slot].app;
         if(parent==NULL || parent->runtime_owner==NULL)return COG_ERROR_INVALID_STATE;

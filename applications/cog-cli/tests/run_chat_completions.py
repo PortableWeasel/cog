@@ -202,6 +202,14 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 delta = {"tool_calls": [{"index": 0, "id": "dispatch_1", "type": "function",
                          "function": {"name": "delegate", "arguments": json.dumps({"tasks": tasks})}}]}
                 finish = "tool_calls"
+            elif last.get("content") == "Dispatch unpinned profiles":
+                tasks = [{"task": "Unpinned " + child, "profile": "remote"} for child in ("first", "second")]
+                delta = {"tool_calls": [{"index": 0, "id": "dispatch_1", "type": "function",
+                         "function": {"name": "delegate", "arguments": json.dumps({"tasks": tasks})}}]}
+                finish = "tool_calls"
+            elif last.get("content") in ("Unpinned first", "Unpinned second"):
+                child_senders[last["content"]] = provider_sender(self.client_address[1], self.server.coordinator_pid)
+                delta = {"content": "Ran " + last["content"]}
             elif last.get("content") in ("first child", "second child"):
                 child_senders[last["content"]] = provider_sender(self.client_address[1], self.server.coordinator_pid)
                 if last["content"] == "second child":
@@ -777,6 +785,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 "main": {"provider": "lab", "model": "base", "system-prompt": "house",
                          "agents": ["second", "first"], "limits": {"max-output-tokens": 60}},
                 "remote": {"provider": "gateway", "model": "base"},
+                "plain": {"provider": "lab", "model": "base"},
             },
             "prompts": {"house": {"file": "prompt.md"}},
             "agents": {
@@ -793,6 +802,20 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         (versioned / "settings.json").write_text(json.dumps(schema))
         assert run("config", "models", "discover", "lab") == "router/model.v1\n"
         assert run("config", "models", "discover", "gateway") == "router/model.v1\n"
+        # Both child placements must carry the explicitly selected provider/model
+        # even when neither profile has files to pin in an instruction capsule.
+        before = len(requests)
+        coordinator = headless_turn(["--headless", "--socket", ui, "--worker-socket", str(root / "plain-worker"),
+                                     "--workers", "1", "--session", "plain-parent", "--profile", "plain"],
+                                    "Dispatch unpinned profiles", "Dispatch finished")
+        dispatched = requests[before:]
+        assert len(dispatched) == 4, dispatched
+        assert child_senders["Unpinned first"] == coordinator and child_senders["Unpinned second"] != coordinator
+        for child, auth, path in dispatched[1:-1]:
+            assert (child["model"], auth, path) == ("local/base.v1", None, "/v2/chat/completions")
+            assert "max_tokens" in child
+            assert not {"read_file", "edit_file", "delegate"} & {t["function"]["name"] for t in child.get("tools", [])}
+        assert dispatched[0][0]["model"] == dispatched[-1][0]["model"] == "local/base.v2"
         assert run("--no-store", "--prompt", "Versioned default") == "complete\n"
         request, authorization, path = requests[-1]
         assert (request["model"], request["max_completion_tokens"], authorization, path) == (
