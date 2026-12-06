@@ -63,14 +63,12 @@ def install(cli, settings, workspace):
                 raise SystemExit(f"Existing instruction differs at {target}.")
         else:
             missing.append((target, data))
-    installed = []
+    for path, data in missing:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
     try:
-        for path, data in missing:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-            installed.append(path)
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(data)
         for path, value in assignments:
             config("set", path, value)
         if assignments:
@@ -78,8 +76,6 @@ def install(cli, settings, workspace):
     except BaseException:
         if config("changes").strip():
             config("revert")
-        for path in installed:
-            path.unlink()
         raise
     print("Installed eight role profiles and four workspace skills.")
 
