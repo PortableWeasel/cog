@@ -36,7 +36,11 @@ cog_result_t or_media_compatibility(const or_provider *p, const cog_provider_req
     if (!(model->capabilities & COG_MODEL_OUTPUT_KNOWN)) available |= COG_MODEL_CAPABILITY_TEXT_OUTPUT;
     uint32_t requested = request->requested_outputs ? request->requested_outputs : COG_MODEL_CAPABILITY_TEXT_OUTPUT;
     uint32_t supported = COG_MODEL_CAPABILITY_TEXT_OUTPUT;
-    if (!p->standard) supported |= COG_MODEL_CAPABILITY_IMAGE_OUTPUT;
+    if (!p->standard) {
+        supported |= COG_MODEL_CAPABILITY_IMAGE_OUTPUT;
+        if (request->stream && !(requested & COG_MODEL_CAPABILITY_IMAGE_OUTPUT))
+            supported |= COG_MODEL_CAPABILITY_AUDIO_OUTPUT;
+    }
     if ((requested & available & supported) != requested) return COG_ERROR_UNSUPPORTED;
 
     for (size_t i = 0; i < request->message_count; ++i) {
@@ -176,6 +180,66 @@ static cog_result_t decode64(const char *src, size_t length, unsigned char *dest
         if (!pad3) dest[used++] = (unsigned char)((c << 6) | d);
     }
     *written = used;
+    return COG_OK;
+}
+
+/* During a wire turn preflight is unavailable. Its request workspace can
+ * safely accumulate decoded PCM, leaving 44 bytes for the final RIFF header.
+ * Each frame may contain a fragment of a quartet or an independently padded
+ * chunk. Padding is validated by decode64 before any sample is published. */
+cog_result_t or_audio_data(or_provider *p, yyjson_val *audio)
+{
+    yyjson_val *value = yyjson_obj_get(audio, "data");
+    yyjson_val *id = yyjson_obj_get(audio, "id");
+    yyjson_val *expires = yyjson_obj_get(audio, "expires_at");
+    if (!yyjson_is_obj(audio) || (id && !yyjson_is_str(id)) ||
+        (expires && !yyjson_is_uint(expires))) return COG_ERROR_PROTOCOL;
+    if (!value) return COG_OK;
+    const char *src = yyjson_get_str(value);
+    if (!src) return COG_ERROR_PROTOCOL;
+    const size_t header = 44U, overhead = sizeof("audio/wav") + 1U;
+    size_t cap = p->config.limits.retained_delta_bytes;
+    if (cap <= overhead) return COG_ERROR_LIMIT;
+    cap -= overhead;
+    if (cap > p->config.limits.request_bytes) cap = p->config.limits.request_bytes;
+    if (cap < header) return COG_ERROR_LIMIT;
+    size_t encoded = yyjson_get_len(value);
+    for (size_t i = 0; i < encoded; ++i) {
+        p->audio_tail[p->audio_tail_size++] = src[i];
+        if (p->audio_tail_size < 4U) continue;
+        if (p->audio_tail[3] == '=' && i+1U < encoded) return COG_ERROR_PROTOCOL;
+        size_t used;
+        cog_result_t rc = decode64(p->audio_tail, 4U,
+            (unsigned char *)p->preflight_request + header + p->pcm_bytes,
+            cap - header - p->pcm_bytes, &used);
+        if (rc != COG_OK) return rc;
+        p->pcm_bytes += used;
+        p->audio_tail_size = 0;
+    }
+    return COG_OK;
+}
+
+static void put_le32(unsigned char *dst, uint32_t value)
+{
+    for (unsigned i = 0; i < 4; ++i) dst[i] = (unsigned char)(value >> (8U * i));
+}
+
+cog_result_t or_finish_audio(or_provider *p)
+{
+    if (p->audio_tail_size || !p->pcm_bytes || (p->pcm_bytes & 1U)) return COG_ERROR_PROTOCOL;
+    if (p->pcm_bytes > UINT32_MAX - 36U) return COG_ERROR_LIMIT;
+    unsigned char *wav = (unsigned char *)p->preflight_request;
+    memcpy(wav, "RIFF", 4U);
+    put_le32(wav + 4U, (uint32_t)p->pcm_bytes + 36U);
+    memcpy(wav + 8U, "WAVEfmt ", 8U);
+    put_le32(wav + 16U, 16U);
+    put_le32(wav + 20U, 0x00010001U); /* PCM, one channel. */
+    put_le32(wav + 24U, 24000U);
+    put_le32(wav + 28U, 48000U);
+    put_le32(wav + 32U, 0x00100002U); /* Two-byte blocks, sixteen bits/sample. */
+    memcpy(wav + 36U, "data", 4U);
+    put_le32(wav + 40U, (uint32_t)p->pcm_bytes);
+    p->audio_pending = true;
     return COG_OK;
 }
 

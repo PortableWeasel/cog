@@ -35,6 +35,9 @@ typedef struct or_provider
     or_tool *tools;
     yyjson_alc parser, writer;
     uint32_t requested_outputs;
+    size_t pcm_bytes, audio_tail_size;
+    char audio_tail[4];
+    bool audio_pending;
     yyjson_doc *image_doc; /**< Retains a frame across consumer backpressure. */
     yyjson_arr_iter image_iter;
     yyjson_mut_doc *opaque_doc;
@@ -61,6 +64,8 @@ cog_result_t or_media_compatibility(const or_provider *p, const cog_provider_req
     const cog_model_t *model);
 cog_result_t or_media_content(or_provider *p, const cog_provider_request_t *request,
     const cog_message_t *message, yyjson_mut_doc *doc, yyjson_mut_val **out);
+cog_result_t or_audio_data(or_provider *p, yyjson_val *audio);
+cog_result_t or_finish_audio(or_provider *p);
 cog_result_t or_emit_image(or_provider *p);
 cog_result_t or_decode(or_provider *p, const char *s, size_t n);
 cog_result_t or_eof(or_provider *p);
