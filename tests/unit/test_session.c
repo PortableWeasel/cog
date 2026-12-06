@@ -515,8 +515,8 @@ static void test_turn_event_batch(void)
     cog_session_t *s = session(6U, 2048U);
     char output[] = "done";
     cog_turn_event_t inputs[] = {
-        {COG_TURN_CHILD_MESSAGE, UINT64_MAX, 3U, "ready", 5U},
-        {COG_TURN_JOB_RESULT, 9U, 1U, output, 4U}
+        {.kind=COG_TURN_CHILD_MESSAGE, .source_id=UINT64_MAX, .ordinal=3U, .text="ready", .text_bytes=5U},
+        {.kind=COG_TURN_JOB_RESULT, .source_id=9U, .ordinal=1U, .text=output, .text_bytes=4U}
     };
     inputs[1].ordinal = 2U;
     CHECK(cog_session_append_turn_events(s, inputs, 2U) == COG_ERROR_INVALID_ARG);

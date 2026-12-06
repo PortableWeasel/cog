@@ -217,7 +217,7 @@ static void recover_background_job(const char *base, bool accepted)
         .max_turn_events = accepted ? 2U : 0U, .max_tool_jobs = 2U, .max_tool_job_output_bytes = 256U};
     CHECK(cog_session_new(&conversation, &cfg) == COG_OK);
     if (accepted) {
-        const cog_turn_event_t first = {COG_TURN_USER, 0, 1, "launch", 6};
+        const cog_turn_event_t first = {.kind=COG_TURN_USER, .source_id=0, .ordinal=1, .text="launch", .text_bytes=6};
         uint64_t sequence;
         size_t count;
         CHECK(cog_session_admit_turn_event(conversation, 0, &first, &sequence) == COG_OK);

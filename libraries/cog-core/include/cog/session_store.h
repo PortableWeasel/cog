@@ -41,6 +41,8 @@ extern "C" {
 #define COG_STORE_FORMAT_V5 5u
 #define COG_STORE_FORMAT_V7 7u /**< Includes a prepared or in-flight dispatch. */
 #define COG_STORE_FORMAT_V6 6u /**< Includes the ordered turn inbox. */
+/** Backend preserves ordered content parts on every save and restore. */
+#define COG_STORE_CAP_MESSAGE_PARTS UINT64_C(16)
 #define COG_STORE_CAP_TURN_EVENTS UINT64_C(8)
 #define COG_STORE_FORMAT_V4 4u /**< Typed background job records. */
 /** @brief Static promise: exact context preservation and atomic v3 saves. */

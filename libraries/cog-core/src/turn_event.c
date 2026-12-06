@@ -10,10 +10,12 @@ cog_result_t cog_turn_event_message(const cog_turn_event_t *event,
     if (event->kind < COG_TURN_USER || event->kind > COG_TURN_CHILD_RESULT ||
         event->ordinal == 0U || (event->kind == COG_TURN_USER) != (event->source_id == 0U) ||
         (event->kind == COG_TURN_JOB_RESULT && event->ordinal != 1U) ||
-        event->text_bytes == 0U) return COG_ERROR_INVALID_ARG;
+        (!event->text_bytes && !event->part_count) ||
+        (event->part_count && event->kind != COG_TURN_USER)) return COG_ERROR_INVALID_ARG;
 
     cog_message_t view = {.role = COG_MESSAGE_ROLE_USER, .content = event->text,
-                          .content_len = event->text_bytes};
+                          .content_len = event->text_bytes, .parts = event->parts,
+                          .part_count = event->part_count, .requested_outputs = event->requested_outputs};
     cog_result_t rc = cog_message_validate(&view);
     if (rc != COG_OK) return rc;
     char label[COG_TURN_EVENT_NAME_BYTES] = "";

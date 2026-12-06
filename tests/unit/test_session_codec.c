@@ -88,6 +88,45 @@ static void test_v2(void)
     cog_session_free(s);
 }
 
+static void test_media_roundtrip(void)
+{
+    cog_session_t *session = NULL, *loaded = NULL;
+    const cog_session_config_t cfg = {.id = "media", .max_nodes = 4, .max_payload_bytes = 8192};
+    CHECK(cog_session_new(&session, &cfg) == COG_OK);
+    char id[] = "0123456789abcdef0123456789abcdef";
+    cog_message_part_t parts[] = {
+        {.kind = COG_PART_IMAGE, .asset_id = id, .mime_type = "image/png", .byte_size = 24},
+        {.kind = COG_PART_TEXT, .text = "compare", .text_len = 7},
+        {.kind = COG_PART_VIDEO, .asset_id = id, .mime_type = "video/mp4", .byte_size = 91}
+    };
+    cog_message_t message = {.role = COG_MESSAGE_ROLE_USER, .parts = parts, .part_count = 3};
+    cog_session_node_t *node;
+    message.content = "";
+    CHECK(cog_session_append(session, &message, &node) == COG_ERROR_INVALID_ARG);
+    message.content = NULL;
+    parts[2].kind = COG_PART_AUDIO;
+    CHECK(cog_session_append(session, &message, &node) == COG_ERROR_INVALID_ARG);
+    parts[2].kind = COG_PART_VIDEO;
+    CHECK(cog_session_append(session, &message, &node) == COG_OK);
+    id[0] = 'f';
+    parts[0].byte_size = 99;
+    unsigned char encoded[8192], scratch[8192];
+    cog_store_codec_workspace_t workspace = {scratch, sizeof(scratch), 0};
+    cog_session_snapshot_t snapshot, decoded;
+    size_t size;
+    CHECK(cog_session_snapshot_view(session, &snapshot) == COG_OK);
+    CHECK(cog_store_codec_encode(&snapshot, encoded, sizeof(encoded), &size) == COG_OK);
+    CHECK(cog_store_codec_decode(encoded, size, &workspace, &decoded) == COG_OK);
+    CHECK(cog_session_restore(&loaded, &cfg, &decoded) == COG_OK);
+    memset(encoded, 0, size);
+    const cog_message_t *m = cog_node_data(cog_session_active(loaded))->message;
+    CHECK(!m->content && m->part_count == 3 && m->parts[0].byte_size == 24);
+    CHECK(m->parts[0].asset_id[0] == '0' && !strcmp(m->parts[1].text, "compare"));
+    CHECK(m->parts[2].kind == COG_PART_VIDEO && !strcmp(m->parts[2].mime_type, "video/mp4"));
+    cog_session_free(loaded);
+    cog_session_free(session);
+}
+
 static void test_early_inbox(void)
 {
     const cog_turn_admission_t row = {.event = {COG_TURN_USER, 0, 1, "x", 1}};
@@ -315,6 +354,7 @@ static void test_v1(void)
 int main(void)
 {
     test_directory_wire(); test_early_inbox();
+    test_media_roundtrip();
     test_v2(); test_v1(); test_unsafe_branch_wire(); test_snapshot_to_journal();
     puts("bounded session wire codec contracts passed"); return 0;
 }

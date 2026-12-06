@@ -85,6 +85,15 @@ cog_result_t prompt_copy_history(prompt_arena_t *a, const cog_provider_request_t
         cog_message_tool_call_t *calls = prompt_array(a, m.tool_call_count, sizeof(*calls));
         cog_message_opaque_t *opaque = prompt_array(a, m.opaque_count, sizeof(*opaque));
         if (a->error != COG_OK) return a->error;
+        cog_message_part_t *parts = prompt_array(a, m.part_count, sizeof(*parts));
+        if (a->error != COG_OK) return a->error;
+        for (size_t j = 0; j < m.part_count; ++j) {
+            parts[j] = m.parts[j];
+            parts[j].text = prompt_copy(a, m.parts[j].text, m.parts[j].text_len);
+            parts[j].asset_id = prompt_string(a, m.parts[j].asset_id);
+            parts[j].mime_type = prompt_string(a, m.parts[j].mime_type);
+        }
+        m.parts = parts;
         for (size_t j = 0U; j < m.tool_call_count; ++j) {
             calls[j] = m.tool_calls[j];
             calls[j].id = prompt_string(a, calls[j].id);
@@ -125,6 +134,13 @@ static cog_result_t validate_message_input(cog_provider_prompt_compiler_t *c, co
         (m->opaque_count != 0U && m->opaque == NULL) ||
         !optional_string(m->name, cap) || !optional_string(m->tool_call_id, cap) ||
         !optional_string(m->usage.currency, cap)) return COG_ERROR_INVALID_ARG;
+    if (m->part_count > cap / sizeof(*m->parts)) return COG_ERROR_LIMIT;
+    if (m->part_count && !m->parts) return COG_ERROR_INVALID_ARG;
+    for (size_t i = 0; i < m->part_count; ++i) {
+        if (m->parts[i].text_len > cap) return COG_ERROR_LIMIT;
+        if (!optional_string(m->parts[i].asset_id, cap) ||
+            !optional_string(m->parts[i].mime_type, cap)) return COG_ERROR_INVALID_ARG;
+    }
     for (size_t i = 0U; i < m->tool_call_count; ++i) {
         const cog_message_tool_call_t *t = &m->tool_calls[i];
         if (t->arguments_len > cap) return COG_ERROR_LIMIT;
@@ -202,6 +218,13 @@ static bool same_usage(const cog_usage_t *a, const cog_usage_t *b)
 }
 static bool same_message(const cog_message_t *a, const cog_message_t *b)
 {
+    if (a->part_count != b->part_count || a->requested_outputs != b->requested_outputs) return false;
+    for (size_t i = 0; i < a->part_count; ++i) {
+        const cog_message_part_t *x = &a->parts[i], *y = &b->parts[i];
+        if (x->kind != y->kind || x->byte_size != y->byte_size || x->text_len != y->text_len ||
+            !same_bytes(x->text, y->text, x->text_len) || !same_string(x->asset_id, y->asset_id) ||
+            !same_string(x->mime_type, y->mime_type)) return false;
+    }
     if (a->role != b->role || a->status != b->status || a->content_len != b->content_len ||
         !same_bytes(a->content, b->content, a->content_len) || !same_string(a->name, b->name) ||
         !same_string(a->tool_call_id, b->tool_call_id) || a->tool_call_count != b->tool_call_count ||
@@ -239,6 +262,13 @@ static bool output_blob(const prompt_arena_t *a, const void *s, size_t n, size_t
 { return in_range(a, s, n, 1U) && add_sum(sum, n); }
 static bool output_message(const prompt_arena_t *a, const cog_message_t *m, size_t *sum)
 {
+    if (m->part_count > a->capacity / sizeof(*m->parts) ||
+        !in_range(a, m->parts, m->part_count * sizeof(*m->parts), alignof(cog_message_part_t))) return false;
+    for (size_t i = 0; i < m->part_count; ++i) {
+        const cog_message_part_t *part = &m->parts[i];
+        if (!output_blob(a, part->text, part->text_len, sum) ||
+            !output_string(a, part->asset_id, sum) || !output_string(a, part->mime_type, sum)) return false;
+    }
     if (!output_blob(a, m->content, m->content_len, sum) || !output_string(a, m->name, sum) ||
         !output_string(a, m->tool_call_id, sum) || !output_string(a, m->usage.currency, sum) ||
         m->tool_call_count > a->capacity / sizeof(*m->tool_calls) ||

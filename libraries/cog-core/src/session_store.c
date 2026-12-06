@@ -791,7 +791,7 @@ static cog_result_t monotonic(cog_store_t *s, const cog_session_snapshot_t *old,
         if ((a->node_id != b->node_id && (recovery || a->node_id || b->node_id <= old->node_id_high_water)) ||
             a->branch_id != b->branch_id || a->event.kind != b->event.kind ||
             a->event.source_id != b->event.source_id || a->event.ordinal != b->event.ordinal ||
-            !bytes_eq(a->event.text, a->event.text_bytes, b->event.text, b->event.text_bytes))
+            !page_event_content_equal(&a->event, &b->event))
             return COG_ERROR_INVALID_STATE;
     }
     for (size_t i = old->turn_event_count; i < now->turn_event_count; ++i)
@@ -1462,7 +1462,7 @@ const cog_store_vtable_t cog_store_file_backend = {
     .checkpoint_save = file_checkpoint_save, .checkpoint_load = file_checkpoint_load,
     .owner_read = file_owner_read, .owner_compare_exchange = file_owner_cas,
     .owner_acquire = file_acquire, .owner_release = file_release, .owner_acquire_recovery = file_acquire_recovery,
-    .capabilities = COG_STORE_CAP_CONTEXT_V3 | COG_STORE_CAP_TOOL_JOBS_V4 | COG_STORE_CAP_WORKING_DIRECTORY | COG_STORE_CAP_TURN_EVENTS
+    .capabilities = COG_STORE_CAP_CONTEXT_V3 | COG_STORE_CAP_TOOL_JOBS_V4 | COG_STORE_CAP_WORKING_DIRECTORY | COG_STORE_CAP_TURN_EVENTS | COG_STORE_CAP_MESSAGE_PARTS
 };
 const cog_store_vtable_t cog_store_null_backend = {
     .name = "null", .save = null_save, .load = null_load, .append = null_append,
@@ -1481,7 +1481,7 @@ cog_result_t cog_store_new(cog_store_t **out, const cog_store_config_t *config)
     *out = NULL;
     cog_store_config_t c = config == NULL ? (cog_store_config_t){0} : *config;
     const cog_store_vtable_t *v = c.backend == NULL ? &cog_store_file_backend : c.backend;
-    if ((v->capabilities & ~(COG_STORE_CAP_CONTEXT_V3 | COG_STORE_CAP_TOOL_JOBS_V4 | COG_STORE_CAP_WORKING_DIRECTORY | COG_STORE_CAP_TURN_EVENTS)) != 0U ||
+    if ((v->capabilities & ~(COG_STORE_CAP_CONTEXT_V3 | COG_STORE_CAP_TOOL_JOBS_V4 | COG_STORE_CAP_WORKING_DIRECTORY | COG_STORE_CAP_TURN_EVENTS | COG_STORE_CAP_MESSAGE_PARTS)) != 0U ||
         (c.required_capabilities & ~v->capabilities) != 0U) return COG_ERROR_UNSUPPORTED;
     if ((v->capabilities & COG_STORE_CAP_TOOL_JOBS_V4) != 0U &&
         ((v->capabilities & COG_STORE_CAP_CONTEXT_V3) == 0U || !fenced(v))) return COG_ERROR_UNSUPPORTED;
@@ -1528,6 +1528,13 @@ static cog_result_t context_capability(const cog_store_t *s, const cog_session_t
     cog_session_snapshot_t snapshot;
     cog_result_t rc = cog_session_snapshot_view(session, &snapshot);
     if (rc != COG_OK) return rc;
+    if (!(s->backend->capabilities & COG_STORE_CAP_MESSAGE_PARTS)) {
+        for (size_t i = 0; i < snapshot.turn_event_count; ++i)
+            if (snapshot.turn_events[i].event.part_count) return COG_ERROR_UNSUPPORTED;
+        for (size_t i = 0; i < snapshot.node_count; ++i)
+            if (snapshot.nodes[i].message && snapshot.nodes[i].message->part_count)
+                return COG_ERROR_UNSUPPORTED;
+    }
     if ((snapshot.turn_event_count || snapshot.turn_branch_id || snapshot.turn_request_node_id) && !(s->backend->capabilities & COG_STORE_CAP_TURN_EVENTS))
         return COG_ERROR_UNSUPPORTED;
     if (snapshot.working_directory != NULL && (s->backend->capabilities & COG_STORE_CAP_WORKING_DIRECTORY) == 0U)
@@ -2232,8 +2239,7 @@ cog_result_t cog_store_admit_page_event(cog_store_t *store, cog_session_t *s, ui
                 row->event.source_id != e->source_id || row->event.ordinal != e->ordinal) continue;
             page_receipts_t map;
             rc = page_receipts_read(archived->contexts, archived->context_count, archived->turn_event_count, &map);
-            if (rc == COG_OK && (e->text_bytes != row->event.text_bytes ||
-                memcmp(e->text,row->event.text,e->text_bytes))) rc = COG_ERROR_PROTOCOL;
+            if (rc == COG_OK && !page_event_content_equal(e, &row->event)) rc = COG_ERROR_PROTOCOL;
             if (rc == COG_OK) { *sequence = page_receipt_at(&map,i); *added = false; }
             cog_session_free(archived);
             return rc;

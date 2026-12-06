@@ -126,6 +126,20 @@ static void shrink_launch_payload(cog_session_t *s, void *payload, size_t bytes)
     }
 }
 
+static const cog_message_part_t *copy_parts(pack_t *p, const cog_message_part_t *source, size_t count)
+{
+    if (!count) return NULL;
+    cog_message_part_t *parts = pack_bytes(p, NULL, count * sizeof(*parts));
+    for (size_t i = 0; i < count; ++i) {
+        cog_message_part_t part = source[i];
+        part.text = pack_text(p, part.text, part.text_len);
+        part.asset_id = pack_string(p, part.asset_id);
+        part.mime_type = pack_string(p, part.mime_type);
+        if (parts) parts[i] = part;
+    }
+    return parts;
+}
+
 static void copy_message(pack_t *p, const cog_message_t *src, cog_message_t *dst)
 {
     cog_message_t m = *src;
@@ -135,6 +149,7 @@ static void copy_message(pack_t *p, const cog_message_t *src, cog_message_t *dst
     m.name = pack_string(p, src->name);
     m.tool_call_id = pack_string(p, src->tool_call_id);
     m.usage.currency = pack_string(p, src->usage.currency);
+    m.parts = copy_parts(p, src->parts, src->part_count);
     calls = pack_bytes(p, NULL, src->tool_call_count * sizeof(*calls));
     m.tool_calls = src->tool_call_count == 0U ? NULL : calls;
     for (size_t i = 0U; i < src->tool_call_count; ++i) {
@@ -794,7 +809,7 @@ cog_result_t page_receipt_admit(cog_session_t *s, uint64_t branch,
     for (size_t i = 0; i < s->turn_event_count; ++i) {
         const cog_turn_admission_t *row = &s->turn_events[i];
         if (!same_turn_key(row, branch, e)) continue;
-        if (row->event.text_bytes != e->text_bytes || memcmp(row->event.text, e->text, e->text_bytes))
+        if (!page_event_content_equal(&row->event, e))
             return COG_ERROR_PROTOCOL;
         *sequence = page_receipt_at(&map,i);
         return COG_OK;
@@ -807,8 +822,17 @@ cog_result_t page_receipt_admit(cog_session_t *s, uint64_t branch,
         return COG_ERROR_INVALID_STATE;
     size_t index = e->kind == COG_TURN_CHILD_RESULT ? child_reservation(s, branch, e->source_id) :
         s->child_reservation_count;
-    char *owned;
-    if (index < s->child_reservation_count) {
+    char *owned = NULL;
+    const cog_message_part_t *parts = NULL;
+    if (e->part_count) {
+        pack_t measure = {0};
+        (void)copy_parts(&measure, e->parts, e->part_count);
+        if (measure.failed) return COG_ERROR_LIMIT;
+        if (!available_admissions(s)) return COG_ERROR_AGAIN;
+        pack_t payload = {.base = arena_alloc(s, measure.used)};
+        if (!payload.base) return COG_ERROR_AGAIN;
+        parts = copy_parts(&payload, e->parts, e->part_count);
+    } else if (index < s->child_reservation_count) {
         cog_turn_event_t *reserved = &s->child_reservations[index].event;
         if (e->ordinal != reserved->ordinal || e->text_bytes > reserved->text_bytes) return COG_ERROR_LIMIT;
         owned = (char *)reserved->text;
@@ -819,11 +843,14 @@ cog_result_t page_receipt_admit(cog_session_t *s, uint64_t branch,
         owned = arena_alloc(s, e->text_bytes + 1U);
         if (!owned) return COG_ERROR_AGAIN;
     }
-    memcpy(owned, e->text, e->text_bytes);
-    owned[e->text_bytes] = 0;
+    if (owned) {
+        memcpy(owned, e->text, e->text_bytes);
+        owned[e->text_bytes] = 0;
+    }
     cog_turn_admission_t *row = &s->turn_events[s->turn_event_count++];
     *row = (cog_turn_admission_t){.branch_id = branch, .event = *e};
     row->event.text = owned;
+    row->event.parts = parts;
     *sequence = page_receipt_at(&map,s->turn_event_count-1U);
     return COG_OK;
 }
@@ -1968,8 +1995,10 @@ cog_result_t cog_session_snapshot_validate(const cog_session_snapshot_t *s)
         if (row->node_id) {
             const cog_node_data_t *node = snapshot_node(s, row->node_id);
             const cog_message_t *m = node ? node->message : NULL;
-            if (!m || m->role != COG_MESSAGE_ROLE_USER || m->content_len != row->event.text_bytes ||
-                !m->content || memcmp(m->content, row->event.text, m->content_len) ||
+            if (!m || cog_message_validate(m) != COG_OK) return COG_ERROR_PROTOCOL;
+            cog_turn_event_t stored = {.text = m->content, .text_bytes = m->content_len,
+                .parts = m->parts, .part_count = m->part_count, .requested_outputs = m->requested_outputs};
+            if (m->role != COG_MESSAGE_ROLE_USER || !page_event_content_equal(&stored, &row->event) ||
                 (m->name == NULL) != (message.name == NULL) ||
                 (m->name && strcmp(m->name, message.name))) return COG_ERROR_PROTOCOL;
         }

@@ -74,6 +74,31 @@ typedef struct cog_usage {
     const char *currency;   /**< ISO currency code; nonempty if cost_known. */
 } cog_usage_t;
 
+/** @brief Kind of an ordered part in a user or assistant message. */
+typedef enum cog_part_kind {
+    COG_PART_TEXT = 0, COG_PART_IMAGE, COG_PART_AUDIO, COG_PART_VIDEO
+} cog_part_kind_t;
+
+/** @brief Explicit output selection for a user turn. Zero uses the default. */
+typedef enum cog_output_modality {
+    COG_OUTPUT_IMAGE = 0x20, COG_OUTPUT_AUDIO = 0x40,
+    COG_OUTPUT_VIDEO = 0x80, COG_OUTPUT_TEXT = 0x200
+} cog_output_modality_t;
+
+/** @brief Borrowed content. TEXT uses only text/text_len (nonempty UTF-8).
+ * Media uses only an immutable session-scoped asset_id (32 lowercase hex
+ * digits), a lowercase MIME type matching kind, and nonzero byte_size.
+ * The store owns binary data. No provider URL or filesystem path is an ID.
+ */
+typedef struct cog_message_part {
+    cog_part_kind_t kind;
+    const char *text;
+    size_t text_len;
+    const char *asset_id;
+    const char *mime_type;
+    uint64_t byte_size;
+} cog_message_part_t;
+
 /**
  * @brief One complete message, with at most one assistant message per turn.
  *
@@ -98,6 +123,13 @@ typedef struct cog_message {
     size_t opaque_count;
     cog_message_status_t status;
     cog_usage_t usage;
+    /** Ordered content in layout version 2. With parts, content must be NULL/0.
+     * Without parts, content has its original UTF-8 meaning. All part metadata
+     * follows the same borrowing and deep-copy rules as tool calls. Recompile
+     * callers that pass or embed this struct against the matching SDK. */
+    const cog_message_part_t *parts;
+    size_t part_count;
+    uint32_t requested_outputs; /**< USER with ordered parts only. */
 } cog_message_t;
 
 /**

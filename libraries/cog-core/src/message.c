@@ -43,6 +43,25 @@ static bool nonempty_string(const char *text)
     return text != NULL && text[0] != '\0' && utf8(text, strlen(text));
 }
 
+static bool valid_part(const cog_message_part_t *part)
+{
+    static const char *const prefixes[] = {NULL, "image/", "audio/", "video/"};
+    if (part->kind == COG_PART_TEXT)
+        return part->text_len && utf8(part->text, part->text_len) &&
+            !part->asset_id && !part->mime_type && !part->byte_size;
+    if (part->kind < COG_PART_IMAGE || part->kind > COG_PART_VIDEO ||
+        part->text || part->text_len || !part->byte_size || !part->asset_id || !part->mime_type)
+        return false;
+    if (strspn(part->asset_id, "0123456789abcdef") != 32U || part->asset_id[32] != 0)
+        return false;
+    const char *prefix = prefixes[part->kind];
+    size_t n = strlen(prefix);
+    if (strncmp(part->mime_type, prefix, n) != 0) return false;
+    const char *subtype = part->mime_type + n;
+    n = strspn(subtype, "abcdefghijklmnopqrstuvwxyz0123456789.+-_");
+    return n && n <= 127U && subtype[n] == 0;
+}
+
 cog_result_t cog_message_validate(const cog_message_t *m)
 {
     if (m == NULL) return COG_ERROR_NULL_PTR;
@@ -53,6 +72,16 @@ cog_result_t cog_message_validate(const cog_message_t *m)
         (m->opaque == NULL && m->opaque_count != 0U) ||
         m->tool_call_count > SIZE_MAX / sizeof(*m->tool_calls) ||
         m->opaque_count > SIZE_MAX / sizeof(*m->opaque)) return COG_ERROR_INVALID_ARG;
+    if (m->requested_outputs && (m->role != COG_MESSAGE_ROLE_USER || !m->part_count ||
+        (m->requested_outputs & ~(uint32_t)(COG_OUTPUT_IMAGE | COG_OUTPUT_AUDIO |
+                                            COG_OUTPUT_VIDEO | COG_OUTPUT_TEXT)))) return COG_ERROR_INVALID_ARG;
+    if (m->part_count > SIZE_MAX / sizeof(*m->parts) ||
+        ((m->parts != NULL) != (m->part_count != 0U))) return COG_ERROR_INVALID_ARG;
+    if (m->part_count && (m->content || m->content_len ||
+        (m->role != COG_MESSAGE_ROLE_USER && m->role != COG_MESSAGE_ROLE_ASSISTANT)))
+        return COG_ERROR_INVALID_ARG;
+    for (size_t i = 0; i < m->part_count; ++i)
+        if (!valid_part(&m->parts[i])) return COG_ERROR_INVALID_ARG;
     if (m->role != COG_MESSAGE_ROLE_ASSISTANT && (m->tool_call_count != 0U || m->opaque_count != 0U))
         return COG_ERROR_INVALID_ARG;
     if (m->role == COG_MESSAGE_ROLE_TOOL) {
