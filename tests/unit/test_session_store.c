@@ -461,6 +461,11 @@ static void media_roundtrip(const char *base, bool transient)
     if (!transient) {
         char path[1024];
         CHECK(snprintf(path, sizeof(path), "%s/media/media.%s", base, id) > 0);
+        cog_message_part_t part = {.kind=COG_PART_AUDIO, .mime_type="audio/wav",
+            .asset_id=id, .byte_size=sizeof(audio)};
+        cog_message_t message = {.role=COG_MESSAGE_ROLE_USER, .parts=&part, .part_count=1};
+        CHECK(cog_session_append(session, &message, NULL) == COG_OK);
+        CHECK(cog_store_save(store, session) == COG_OK);
         int fd=open(path, O_WRONLY);
         CHECK(fd >= 0 && pwrite(fd, "!", 1U, 64) == 1 && close(fd) == 0);
         n=99U; total=100U;
@@ -469,6 +474,8 @@ static void media_roundtrip(const char *base, bool transient)
         CHECK(unlink(path) == 0 && symlink("/dev/null", path) == 0);
         CHECK(cog_store_media_info(store, "media", id, &mime, &total) == COG_ERROR_IO);
         CHECK(unlink(path) == 0);
+        CHECK(cog_store_save(store, session) == COG_ERROR_NOT_FOUND);
+
     }
     cog_store_free(store);
     if (transient) {

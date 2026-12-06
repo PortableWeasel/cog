@@ -1528,17 +1528,40 @@ void cog_store_free(cog_store_t *s)
     media_store_close(s);
     free(s->compare_buffer); free(s->scratch); free(s->read_buffer); free(s->write_buffer); free(s->base); free(s);
 }
-static cog_result_t context_capability(const cog_store_t *s, const cog_session_t *session)
+static cog_result_t check_media_references(cog_store_t *store, const char *session,
+    const cog_message_part_t *parts, size_t count)
+{
+    if (!count) return COG_OK;
+    if (!(store->backend->capabilities & COG_STORE_CAP_MESSAGE_PARTS)) return COG_ERROR_UNSUPPORTED;
+    /* External backends validate references in their own asset namespace. */
+    if (store->backend != &cog_store_file_backend) return COG_OK;
+    for (size_t i = 0; i < count; ++i) {
+        if (parts[i].kind == COG_PART_TEXT) continue;
+        const char *mime;
+        size_t bytes;
+        cog_result_t rc = cog_store_media_info(store, session, parts[i].asset_id, &mime, &bytes);
+        if (rc != COG_OK) return rc;
+        if (parts[i].byte_size != bytes || strcmp(parts[i].mime_type, mime))
+            return COG_ERROR_PROTOCOL;
+    }
+    return COG_OK;
+}
+
+static cog_result_t context_capability(cog_store_t *s, const cog_session_t *session)
 {
     cog_session_snapshot_t snapshot;
     cog_result_t rc = cog_session_snapshot_view(session, &snapshot);
     if (rc != COG_OK) return rc;
-    if (!(s->backend->capabilities & COG_STORE_CAP_MESSAGE_PARTS)) {
-        for (size_t i = 0; i < snapshot.turn_event_count; ++i)
-            if (snapshot.turn_events[i].event.part_count) return COG_ERROR_UNSUPPORTED;
-        for (size_t i = 0; i < snapshot.node_count; ++i)
-            if (snapshot.nodes[i].message && snapshot.nodes[i].message->part_count)
-                return COG_ERROR_UNSUPPORTED;
+    for (size_t i = 0; i < snapshot.turn_event_count; ++i) {
+        const cog_turn_event_t *event = &snapshot.turn_events[i].event;
+        rc = check_media_references(s, snapshot.session_id, event->parts, event->part_count);
+        if (rc != COG_OK) return rc;
+    }
+    for (size_t i = 0; i < snapshot.node_count; ++i) {
+        const cog_message_t *msg = snapshot.nodes[i].message;
+        if (!msg) continue;
+        rc = check_media_references(s, snapshot.session_id, msg->parts, msg->part_count);
+        if (rc != COG_OK) return rc;
     }
     if ((snapshot.turn_event_count || snapshot.turn_branch_id || snapshot.turn_request_node_id) && !(s->backend->capabilities & COG_STORE_CAP_TURN_EVENTS))
         return COG_ERROR_UNSUPPORTED;
