@@ -159,7 +159,17 @@ typedef struct cog_runtime_scope_binding {
  * answer, the configured deadline expires, or the child is cancelled.
  * The local parent model with an ordered inbox and an effective delegate grant
  * receives the derived reply_to_child({"request_id":STRING,"message":STRING})
- * tool. The ID in the question identifies one outstanding child request on the
+ * tool. With a background launch the receipt lists each decimal agent_id in task
+ * order. The parent can call child_status({}) to list live children on its
+ * launching branch, or child_status({"agent_id":ID}) for a bounded preview
+ * of the last observed assistant text and tool output. A completed child
+ * publishes its session ID for read_child_result. control_child accepts
+ * {"agent_id":ID,"action":"queue"|"steer"|"interrupt"|"terminate","message":TEXT?}.
+ * Queue adds a follow-up after the active turn. Steer interrupts the active
+ * turn and submits new guidance after it drains. Interrupt pauses for further
+ * input. Terminate ends the attempt. Message is required only for queue/steer.
+ * Launch deadlines still apply and earlier effects survive interruption.
+ * The ID in the question identifies one outstanding child request on the
  * current branch. Hosts without an ordered inbox support sibling messaging
  * and foreground join results. Child-only receive_messages accepts {}.
  * Child descriptors never permit recursive delegation. Merely including a

@@ -263,6 +263,14 @@ typedef struct cli_executor_slot {
     cli_resource_exchange_t *resource; /**< Dedicated secret CGIR receipts. */
     cli_resource_owner_t *resource_owner; /**< Coordinator only; per-session association. */
 } cli_executor_slot_t;
+
+typedef enum cli_child_action {
+    CLI_CHILD_QUEUE = 1, CLI_CHILD_STEER, CLI_CHILD_INTERRUPT, CLI_CHILD_TERMINATE
+} cli_child_action_t;
+/* Apply an identified command to one admitted child. AGAIN retains an
+ * outstanding operation. Repeating the same ID retrieves its receipt. */
+cog_result_t cli_host_child_input(cog_cli_host_runtime_t *host, cli_executor_slot_t *slot,
+    cli_child_action_t action, const char *text, size_t bytes, uint64_t operation_id);
 /** Native metadata is READ ONLY copied from orchestrator; no invented heartbeat
  * count or PID. Reserved slots are coordinator-local placement accounting. */
 typedef struct cli_worker_record {
