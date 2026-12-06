@@ -63,7 +63,7 @@ int main(int argc, char **argv) {
     relocated = root / "relocated"
     shutil.move(str(prefix), str(relocated))
     consumer = relocated / "bin/consumer"
-    if "libcog-runtime.so" not in run("readelf", "-d", str(consumer)):
+    if "libcog-runtime-0.2.so" not in run("readelf", "-d", str(consumer)):
         raise RuntimeError("consumer did not link the shared Cog runtime")
     if "not found" in run("ldd", str(consumer)):
         raise RuntimeError("relocated consumer has missing dependencies")

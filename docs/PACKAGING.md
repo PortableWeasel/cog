@@ -35,7 +35,7 @@ To consume the SDK from another CMake project, extract the archive and point
 `CMAKE_PREFIX_PATH` at its top-level directory. For example:
 
 ```cmake
-find_package(cog 0.1 CONFIG REQUIRED)
+find_package(cog 0.2 CONFIG REQUIRED)
 add_executable(my_app main.c)
 target_link_libraries(my_app PRIVATE cog::runtime)
 ```

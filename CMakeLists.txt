@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 project(cog
-    VERSION 0.1.24
+    VERSION 0.2.0
     DESCRIPTION "Cog — an LLM harness and agent framework for structured coding workflows"
     LANGUAGES C)
 
@@ -85,6 +85,20 @@ add_subdirectory(pocs)
 if(BUILD_TESTING)
     add_subdirectory(cmake/tests)
     cog_configure_test_assertions()
+endif()
+
+# The public structs are caller-allocated. Encode the SDK ABI family in the
+# shared filename so an older executable cannot load an incompatible struct layout.
+if(BUILD_SHARED_LIBS)
+    set(_cog_sdk_targets cog-core cog-ipc cog-obs cog-config cog-net cog-provider
+        cog-toolkit cog-orchestrator cog-instructions cog-runtime)
+    if(COG_BUILD_CLI)
+        list(APPEND _cog_sdk_targets cog-cli-lib cog-cli-config)
+    endif()
+    foreach(_cog_target IN LISTS _cog_sdk_targets)
+        set_target_properties(${_cog_target} PROPERTIES
+            OUTPUT_NAME "${_cog_target}-${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}")
+    endforeach()
 endif()
 
 # Shared Cog libraries reside together in the package and must find one
