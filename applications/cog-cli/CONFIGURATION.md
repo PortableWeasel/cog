@@ -733,3 +733,16 @@ snapshot records the activated skill and loaded resources.
 
 The [starter roles](../../docs/configuration/starter/README.md) provide four
 skills and example profiles for local and hosted sessions.
+
+### Model input and output types
+
+Version 1 models and provider offerings accept independent `input-modalities` and
+`output-modalities` arrays containing `text`, `image`, `audio` or `video`.
+For example, an offering that accepts images and answers with text can set
+`input-modalities` to `["text","image"]` and `output-modalities` to `["text"]`.
+Each offering field replaces the corresponding shared model field. Omission
+inherits the shared field. An empty array explicitly declares no types in that
+direction. Running `cog config limits --profile NAME` shows the configured
+lists and the exact service model's discovered lists under `discovery`. A null
+list means that source supplied no declaration. Discovery leaves settings
+unchanged; individual provider operations check the required format and codec.

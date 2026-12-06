@@ -360,7 +360,10 @@ bearer authentication when the version 1 connection has no credential reference.
 
 
 Committed profile resolution can also retain the numeric contributions of each
-layer. The installed limit report combines that snapshot with the launch policy,
+layer. Independent input and output modality declarations belong to the selected
+model offering. Each provider operation admits only the formats it implements.
+Workers receive the same capability flags as the parent generation through the
+versioned configuration capsule. The installed limit report combines that snapshot with the launch policy,
 known transport bounds and optional read-only catalog data for the exact service
 model. Callers can identify an absent serving ceiling separately from an explicit
 request budget. Externally supplied route bounds have provenance distinct from

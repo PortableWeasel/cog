@@ -134,7 +134,8 @@ typedef enum cog_cli_option_bit {
     COG_CLI_OPT_BASE_URL = 1u << 16,
     COG_CLI_OPT_JOB_TIMEOUT = 1u << 17,
     COG_CLI_OPT_JOB_COUNT = 1u << 18,
-    COG_CLI_OPT_JOB_OUTPUT = 1u << 19
+    COG_CLI_OPT_JOB_OUTPUT = 1u << 19,
+    COG_CLI_OPT_MODEL_MODALITIES = 1u << 20
 } cog_cli_option_bit_t;
 
 /**
@@ -267,6 +268,7 @@ typedef struct cog_cli_options {
     uint32_t model_context_window; /**< Model context tokens, zero when unknown. */
     uint32_t model_output_ceiling; /**< Model output tokens, zero when unknown. */
     bool restrict_workspace_tools; /**< Filter workspace tools to the settings grants. */
+    uint16_t model_modalities; /**< Used only with explicit COG_CLI_OPT_MODEL_MODALITIES. */
     uint32_t workspace_tool_grants; /**< Bit set for each granted built-in workspace tool. */
 } cog_cli_options_t;
 

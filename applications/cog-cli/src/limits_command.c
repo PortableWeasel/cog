@@ -35,6 +35,20 @@ static bool json_str(yyjson_mut_doc *doc, yyjson_mut_val *obj, const char *key, 
     return value ? yyjson_mut_obj_add_str(doc, obj, key, value) : yyjson_mut_obj_add_null(doc, obj, key);
 }
 
+static bool json_modalities(yyjson_mut_doc *doc, yyjson_mut_val *object, uint32_t flags, bool output)
+{
+    const char *key = output ? "output_modalities" : "input_modalities";
+    if (!(flags & (output ? COG_MODEL_OUTPUT_KNOWN : COG_MODEL_INPUT_KNOWN)))
+        return yyjson_mut_obj_add_null(doc, object, key);
+    yyjson_mut_val *array = yyjson_mut_obj_add_arr(doc, object, key);
+    if (!array) return false;
+    static const char *const names[] = {"text", "image", "audio", "video"};
+    for (size_t i = 0; i < sizeof(names)/sizeof(names[0]); ++i)
+        if ((flags & cog_model_modality_capability(names[i], strlen(names[i]), output)) &&
+            !yyjson_mut_arr_add_str(doc, array, names[i])) return false;
+    return true;
+}
+
 static bool json_row(yyjson_mut_doc *doc, yyjson_mut_val *limits, const cog_limit_row_t *r)
 {
     yyjson_mut_val *row = yyjson_mut_obj_add_obj(doc, limits, r->key);
@@ -50,7 +64,7 @@ static bool json_row(yyjson_mut_doc *doc, yyjson_mut_val *limits, const cog_limi
 }
 
 static cog_result_t print_report(const cog_settings_profile_t *profile, const char *model,
-    const cog_limit_report_t *report, const cog_model_catalog_limits_t *served, const char *status)
+    const cog_limit_report_t *report, const cog_model_catalog_limits_t *served, uint32_t modalities, const char *status)
 {
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
     if (!doc) return COG_ERROR_NOMEM;
@@ -67,11 +81,13 @@ static cog_result_t print_report(const cog_settings_profile_t *profile, const ch
     bool ok = root && yyjson_mut_obj_add_uint(doc, root, "version", 1U) &&
         json_str(doc, root, "profile", profile->profile_name) && json_str(doc, root, "provider", profile->provider_name) &&
         json_str(doc, root, "model", model) && json_str(doc, root, "service_id", profile->model) &&
-        json_str(doc, root, "tool_calls", tools);
+        json_str(doc, root, "tool_calls", tools) &&
+        json_modalities(doc, root, profile->model_modalities, false) && json_modalities(doc, root, profile->model_modalities, true);
     yyjson_mut_val *discovery = yyjson_mut_obj_add_obj(doc, root, "discovery");
     time_t now = time(NULL);
     bool live = !strcmp(status, "live");
-    ok = ok && discovery && json_str(doc, discovery, "status", status) &&
+    ok = ok && discovery && json_modalities(doc, discovery, modalities, false) &&
+        json_modalities(doc, discovery, modalities, true) && json_str(doc, discovery, "status", status) &&
         json_str(doc, discovery, "freshness", live ? "live" : "unknown") &&
         json_number(doc, discovery, "observed_at", (cog_limit_number_t){live && now >= 0, (uint64_t)now}) &&
         json_number(doc, discovery, "context_window_tokens",
@@ -128,13 +144,14 @@ cog_result_t cog_cli_limits_command(const char *directory, int argc, char **argv
     cog_result_t rc = cog_settings_resolve_profile_limits(directory, name, model, &profile, &layers);
     if (rc != COG_OK) return rc;
     cog_model_catalog_limits_t served = {0};
+    uint32_t modalities = 0U;
     cog_result_t lookup = offline ? COG_ERROR_UNAVAILABLE :
-        cog_cli_fetch_catalog(directory, &profile, profile.model, &served);
+        cog_cli_fetch_catalog(directory, &profile, profile.model, &served, &modalities);
     if (lookup == COG_ERROR_NOMEM) return lookup;
     if (lookup != COG_OK) served = (cog_model_catalog_limits_t){0};
     cog_limit_report_t report;
     rc = cog_limit_report_build(&profile, &layers, &invocation, config,
         lookup == COG_OK ? &served : NULL, &relay, &report);
     if (rc != COG_OK) return rc;
-    return print_report(&profile, layers.model, &report, &served, discovery_status(offline, lookup));
+    return print_report(&profile, layers.model, &report, &served, modalities, discovery_status(offline, lookup));
 }

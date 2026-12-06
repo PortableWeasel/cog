@@ -30,7 +30,7 @@ cog_result_t cog_cli_load_child_profile(const char *name, uint64_t generation,
     cog_instruction_snapshot_t **instructions, char *ca, size_t capacity);
 /** Fetch a committed connection's catalog. NULL selection prints all model IDs. */
 cog_result_t cog_cli_fetch_catalog(const char *directory, const cog_settings_profile_t *connection,
-    const char *selected, cog_model_catalog_limits_t *limits);
+    const char *selected, cog_model_catalog_limits_t *limits, uint32_t *modalities);
 cog_result_t cog_cli_limits_command(const char *directory, int argc, char **argv);
 /** Run a settings subcommand. argv begins after the config prefix. */
 int cog_cli_settings_command(int argc, char **argv);

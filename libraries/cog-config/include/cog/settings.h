@@ -4,6 +4,7 @@
 #ifndef COG_SETTINGS_H
 #define COG_SETTINGS_H
 #include <cog/config.h>
+#include <cog/model_capabilities.h>
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -105,6 +106,7 @@ typedef struct cog_settings_profile {
     uint32_t job_max_retained;
     size_t job_output_bytes;
     bool job_timeout_set;
+    uint16_t model_modalities; /**< Resolved COG_MODEL_MODALITY_FLAGS for this exact offering. */
     size_t agent_count;
     cog_settings_profile_agent_t agents[COG_SETTINGS_PROFILE_AGENTS_MAX];
 } cog_settings_profile_t;

@@ -12,6 +12,7 @@
 # the cog_handler_fn signature but owns no implementation unit, so there is
 # deliberately no handler.c.
 add_library(cog-core
+    src/model_capabilities.c
     src/message.c
     src/turn_event.c
     src/turn_diagnostic.c

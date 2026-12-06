@@ -30,7 +30,7 @@ typedef struct cog_cli_instruction_capsule {
 
 /** CGB2 view; decoded bodies borrow the caller's output arena. */
 typedef struct cog_cli_instruction_bootstrap {
-    const void *configuration; /**< One complete CGB1, CGB3, CGB4, CGB5 or CGB6 configuration body. */
+    const void *configuration; /**< One complete CGB1, CGB3, CGB4, CGB5, CGB6 or CGB7 configuration body. */
     size_t configuration_bytes;
     cog_cli_instruction_capsule_t instructions;
 } cog_cli_instruction_bootstrap_t;

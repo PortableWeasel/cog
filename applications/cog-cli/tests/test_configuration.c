@@ -901,6 +901,8 @@ static int reload_generations(void)
     base(&input);
     input.config_path = path;
     input.session_id = "pinned-session";
+    input.model_modalities = COG_MODEL_CAPABILITY_AUDIO_INPUT;
+    input.explicit_options |= COG_CLI_OPT_MODEL_MODALITIES;
     input.prompt = "pinned prompt";
     input.queue_text = "pinned queue";
     input.log_path = "/pinned/log";
@@ -921,6 +923,7 @@ static int reload_generations(void)
     old_options = cog_cli_configuration_options(current);
     old_endpoint = cog_cli_configuration_endpoint(current);
     CHECK(strcmp(old_options->model_id, "file/model") == 0);
+    CHECK(old_endpoint->models->models[0].capabilities & COG_MODEL_CAPABILITY_AUDIO_INPUT);
     CHECK(strcmp(old_endpoint->api_key, "SYNTHETIC_INITIAL") == 0);
     CHECK(unlink(path) == 0); /* Reload must not reopen the old config file. */
     for (i = 0U; i < sizeof(variables) / sizeof(variables[0]); ++i)
@@ -940,6 +943,7 @@ static int reload_generations(void)
     memset(url, 'x', strlen(url));
     CHECK(cog_cli_configuration_bind(next, &identity, NULL, NULL, &limits) == COG_OK);
     endpoint = cog_cli_configuration_endpoint(next);
+    CHECK(!(endpoint->models->models[0].capabilities & COG_MODEL_CAPABILITY_AUDIO_INPUT));
     CHECK(endpoint->generation == 2U &&
           strcmp(endpoint->models->models[0].id, "replacement/model") == 0);
     CHECK(strcmp(endpoint->base_url, "https://replacement.invalid/v2") == 0);

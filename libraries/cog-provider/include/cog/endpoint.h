@@ -19,6 +19,7 @@
 #ifndef COG_ENDPOINT_H
 #define COG_ENDPOINT_H
 
+#include <cog/model_capabilities.h>
 #include <cog/provider_vtable.h>
 #include <cog/result.h>
 
@@ -29,15 +30,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/**
- * @brief Capability flags for a model.
- */
-typedef enum cog_model_capability {
-    COG_MODEL_CAPABILITY_STREAMING = 0x01u, /**< Supports streaming responses. */
-    COG_MODEL_CAPABILITY_TOOLS     = 0x02u, /**< Supports tool/function calls. */
-    COG_MODEL_CAPABILITY_VISION    = 0x04u, /**< Accepts image inputs. */
-} cog_model_capability_t;
 
 /**
  * @brief Descriptor for a single model available through an endpoint.
