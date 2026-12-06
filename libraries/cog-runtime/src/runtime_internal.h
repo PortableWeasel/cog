@@ -15,6 +15,14 @@ typedef struct runtime_snapshot_cache {
 } runtime_snapshot_cache_t;
 enum { CLI_WORKSPACE_PROMPT_TOOLS = 5 };
 
+typedef struct cli_media_view {
+  cog_runtime_view_item_t *items;
+  char *storage;
+  const char *session_id;
+  cog_result_t result;
+} cli_media_view_t;
+void cli_media_capture_view(cog_cli_app_t *app, const cog_cli_display_snapshot_t *source);
+
 struct cog_runtime {
   cog_cli_app_t *app;
   cog_toolkit_validator_t *validator;
@@ -53,7 +61,7 @@ struct cog_runtime {
   char *tools_json_scratch;
   cog_runtime_scope_binding_t *scope_bindings;
   char *scope_strings;
-  cog_runtime_view_item_t *items;
+  cli_media_view_t pending_view, held_view;
   cog_runtime_policy_t policy;
   char *policy_storage;
   cog_runtime_view_t view;

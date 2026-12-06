@@ -99,6 +99,7 @@ static cog_result_t worker_instruction_preflight(cog_cli_worker_host_t *worker,
     input.request=(cog_provider_request_t){.model_id=o->model_id,.stream=true,
         .max_tokens=profile.manifest.max_output_tokens,
         .configuration_generation=cli_configuration_generation(configuration)};
+    if(rc==COG_OK) cli_media_idle_output(cog_cli_configuration_endpoint(bound), &input.request);
     if(rc==COG_OK) rc=cog_provider_prompt_compile(compiler,cog_cli_configuration_endpoint(bound)->vtable,&input,&request);
     if(rc==COG_OK) rc=cli_connect_provider(bound,cog_cli_configuration_endpoint(bound),&provider);
     if(rc==COG_OK) rc=cog_provider_preflight(provider,&request,COG_PROVIDER_PREFLIGHT_COMPLETE);

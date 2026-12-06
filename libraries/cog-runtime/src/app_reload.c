@@ -141,7 +141,8 @@ static cog_result_t preflight_mode(cog_cli_app_t *app, cog_cli_configuration_t *
         .message_count = count, .stream = true, .max_tokens = options->max_output_tokens,
         .configuration_generation = generation};
     if (app->workspace != NULL || app->headless != NULL) { request.tools_json = app->tools_json; request.tools_json_len = app->tools_json_len; }
-    rc = cog_provider_preflight(provider, &request, missing != 0U ?
+    rc = cli_media_request_for(app, cog_cli_configuration_endpoint(configuration), &request);
+    if (rc == COG_OK) rc = cog_provider_preflight(provider, &request, missing != 0U ?
         COG_PROVIDER_PREFLIGHT_PENDING_TOOLS : COG_PROVIDER_PREFLIGHT_COMPLETE);
     return cog_cli_observation_check(app, rc);
 }

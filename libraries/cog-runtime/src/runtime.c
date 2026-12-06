@@ -269,6 +269,7 @@ static cog_result_t initial_preflight(cog_cli_app_t *app, bool minimal) {
   input.request=(cog_provider_request_t){.model_id=r->config.provider.model_id,
       .messages=app->history,.message_count=count,.max_tokens=input.prompt.max_output_tokens,
       .configuration_generation=r->config.provider.endpoint->generation,.stream=true};
+  if(rc==COG_OK)rc=cli_media_request_for(app,r->config.provider.endpoint,&input.request);
   cog_provider_request_t compiled=input.request;
   if(rc==COG_OK)restrict_prompt_tools(r,&input.prompt,true);
   if(rc==COG_OK && r->compiler!=NULL)rc=cog_provider_prompt_compile(r->compiler,r->config.provider.endpoint->vtable,&input,&compiled);
@@ -623,7 +624,18 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
   }
   r->offline = config->mode == COG_RUNTIME_INSPECT ||
                config->mode == COG_RUNTIME_RECOVER;
-  r->items = calloc(CLI_NODES + 2U, sizeof(*r->items));
+  /* Keep the legacy limit on visible text bytes: terminators and session ID
+   * use a fixed reservation independent of the configured payload budget. */
+  const size_t frame_overhead = CLI_NODES + 2U + 128U;
+  if (config->limits.max_view_bytes > SIZE_MAX - frame_overhead) {
+    rc = COG_ERROR_LIMIT;
+    goto fail;
+  }
+  const size_t frame_bytes = config->limits.max_view_bytes + frame_overhead;
+  r->pending_view.items = calloc(CLI_NODES + 2U, sizeof(cog_runtime_view_item_t));
+  r->held_view.items = calloc(CLI_NODES + 2U, sizeof(cog_runtime_view_item_t));
+  r->pending_view.storage = malloc(frame_bytes);
+  r->held_view.storage = malloc(frame_bytes);
   r->json_storage = calloc(CLI_ARGUMENT_BYTES * 3U, 1U);
   r->policy_storage = calloc(CLI_ARGUMENT_BYTES + CLI_ID_BYTES + CLI_ID_BYTES, 1U);
   rc = cli_runtime_instruction_init(r);
@@ -632,7 +644,7 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
       rc = COG_ERROR_NOMEM;
     goto fail;
   }
-  if (r->items == NULL) {
+  if (!r->pending_view.items || !r->held_view.items || !r->pending_view.storage || !r->held_view.storage) {
     rc = COG_ERROR_NOMEM;
     goto fail;
   }
@@ -1113,6 +1125,8 @@ cog_result_t cog_runtime_submit_parts(cog_runtime_t *r, const cog_message_part_t
     if (!count) return COG_ERROR_INVALID_ARG;
     if (!r->begun || r->offline || r->shutdown || r->app->recovery) return COG_ERROR_INVALID_STATE;
     if (count > CLI_MEDIA_PARTS) return COG_ERROR_LIMIT;
+    cog_message_t message = {.role=COG_MESSAGE_ROLE_USER, .parts=parts, .part_count=count,
+        .requested_outputs=outputs};
     size_t bytes = count * sizeof(*parts);
     const size_t limit = r->config.limits.max_input_bytes;
     if (bytes > limit) return COG_ERROR_LIMIT;
@@ -1120,10 +1134,15 @@ cog_result_t cog_runtime_submit_parts(cog_runtime_t *r, const cog_message_part_t
         if (parts[i].text_len > limit - bytes) return COG_ERROR_LIMIT;
         bytes += parts[i].text_len;
     }
-    cog_message_t message = {.role=COG_MESSAGE_ROLE_USER, .parts=parts, .part_count=count,
-        .requested_outputs=outputs};
     cog_result_t rc = cog_message_validate(&message);
-    if (rc == COG_OK) rc = cli_media_check(r->app, &message);
+    if (rc != COG_OK) return rc;
+    for (size_t i = 0; i < count; ++i) {
+        if (parts[i].kind == COG_PART_TEXT) continue;
+        size_t length = strlen(parts[i].asset_id) + strlen(parts[i].mime_type);
+        if (length > limit - bytes) return COG_ERROR_LIMIT;
+        bytes += length;
+    }
+    rc = cli_media_check(r->app, &message);
     return rc == COG_OK ? submit_message(r, &message, bytes, queue) : rc;
 }
 cog_result_t cog_runtime_cancel(cog_runtime_t *r) {
@@ -1156,27 +1175,17 @@ cog_result_t cog_runtime_view(const cog_runtime_t *owner,
                         : cog_cli_execution_copy_view(r->app, &serial, &old);
   if (rc != COG_OK)
     return rc;
-  size_t bytes = 0U;
-  for (size_t i = 0U; i < old.item_count; i++) {
-    if (old.items[i].text_len > r->config.limits.max_view_bytes - bytes)
-      return COG_ERROR_LIMIT;
-    bytes += old.items[i].text_len;
-    r->items[i] = (cog_runtime_view_item_t){
-        old.items[i].node_id, old.items[i].role, old.items[i].status,
-        old.items[i].text, old.items[i].text_len, {0}};
-    if (r->config.session.max_turn_events && old.items[i].node_id && old.items[i].role == COG_MESSAGE_ROLE_USER) {
-      const cog_session_node_t *node = cog_cli_session_node(r->app, old.items[i].node_id);
-      const cog_message_t *m = node ? cog_node_data(node)->message : NULL;
-      if (m && m->name && strlen(m->name) < sizeof(r->items[i].source))
-        memcpy(r->items[i].source, m->name, strlen(m->name) + 1U);
-    }
-  }
+  if (r->offline) cli_media_capture_view(r->app, &old);
+  if (r->pending_view.result != COG_OK) return r->pending_view.result;
   cog_instruction_manifest_t manifest = {0};
   if (r->instructions != NULL) {
     rc = cog_instruction_snapshot_view(r->instructions, &manifest);
     if (rc != COG_OK)
       return rc;
   }
+  cli_media_view_t previous = r->held_view;
+  r->held_view = r->pending_view;
+  r->pending_view = previous;
   r->view = (cog_runtime_view_t){
       .serial = r->offline ? r->app->display_sequence + 1U : serial,
       .active_generation = r->app->configuration_generation,
@@ -1186,9 +1195,9 @@ cog_result_t cog_runtime_view(const cog_runtime_t *owner,
       .instruction_catalog_generation = manifest.catalog_generation,
       .instruction_snapshot_id = manifest.snapshot_id,
       .selection_error = r->selection_error,
-      .session_id = old.session_id,
+      .session_id = r->held_view.session_id,
       .working_directory = r->config.session.working_directory,
-      .items = r->items,
+      .items = r->held_view.items,
       .item_count = old.item_count,
       .outcome = r->primary,
       .continuation_required = r->app->continuation_required};
@@ -1446,7 +1455,10 @@ cog_result_t cog_runtime_close(cog_runtime_t **owner, cog_result_t primary) {
   free(r->disabled_tools);
   free(r->prompt_bindings);
   free(r->tools_json_scratch);
-  free(r->items);
+  free(r->pending_view.items);
+  free(r->pending_view.storage);
+  free(r->held_view.items);
+  free(r->held_view.storage);
   free(r);
   *owner = NULL;
   return primary;
@@ -1614,6 +1626,7 @@ cog_result_t cli_runtime_instruction_prepare(cog_runtime_instruction_change_t **
         .message_count = count, .stream = true,
         .max_tokens = m.max_output_tokens,
         .configuration_generation = r->app->configuration_generation};
+    if (rc == COG_OK) rc = cli_media_request(r->app, &input.request);
     if (rc == COG_OK) rc = cog_instruction_prompt_view(c->snapshot, &input.prompt);
     cog_provider_request_t compiled;
     if (rc == COG_OK) restrict_prompt_tools(r, &input.prompt, true);
@@ -1737,6 +1750,7 @@ static cog_result_t preflight_selected(cog_runtime_t *r, const cog_runtime_provi
         .stream = true,
         .max_tokens = r->config.limits.max_output_tokens,
         .configuration_generation = provider->endpoint->generation};
+    if (rc == COG_OK) rc = cli_media_request_for(r->app, provider->endpoint, &request);
     if (rc == COG_OK && compiler != NULL) {
       cog_provider_prompt_input_t input = {0};
       input.request = request;

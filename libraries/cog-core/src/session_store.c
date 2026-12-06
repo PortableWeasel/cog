@@ -1944,6 +1944,14 @@ static cog_result_t publish_page(cog_store_t *s, cog_store_owner_guard_t *g,
         cog_session_t old_session = *live;
         *live = *replacement;
         *replacement = old_session;
+        /* Page payloads rotate, but session identity remains borrowed by the
+         * host and workspace for the full lifetime of this session. */
+        free(live->id);
+        live->id = replacement->id;
+        replacement->id = NULL;
+        free(live->working_directory);
+        live->working_directory = replacement->working_directory;
+        replacement->working_directory = NULL;
         live->attached = attached;
         for (size_t i = 0U; i < live->max_nodes; ++i)
             if (live->nodes[i].used) live->nodes[i].session = live;

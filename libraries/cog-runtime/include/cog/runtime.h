@@ -297,6 +297,9 @@ typedef struct cog_runtime_view_item {
     const char *text;
     size_t text_bytes;
     char source[COG_TURN_EVENT_NAME_BYTES]; /**< Attributed inbox producer, empty for ordinary input. */
+    const cog_message_part_t *parts; /**< Ordered structured content retained until ack or close. */
+    size_t part_count; /**< Zero for legacy text-only rows. */
+    uint32_t requested_outputs; /**< Requested output modalities for user rows. */
 } cog_runtime_view_item_t;
 /** @brief Approval identity; echo exact copied fields when answering. */
 typedef struct cog_runtime_policy {

@@ -85,6 +85,7 @@ struct cog_cli_app {
     cog_message_part_t output_parts[CLI_MEDIA_PARTS];
     char output_ids[CLI_MEDIA_PARTS][COG_STORE_MEDIA_ID_BYTES];
     size_t output_count, media_text_end;
+    uint32_t active_requested_outputs;
     cog_store_owner_guard_t *guard;
     cog_core_t *core;
     cog_ipc_endpoint_t *ipc;
@@ -144,6 +145,10 @@ struct cog_cli_app {
     size_t line_length;
 };
 cog_result_t cli_media_check(cog_cli_app_t *app, const cog_message_t *message);
+cog_result_t cli_media_admit_model(cog_cli_app_t *app, const cog_message_t *input);
+void cli_media_idle_output(const cog_endpoint_t *endpoint, cog_provider_request_t *request);
+cog_result_t cli_media_request_for(cog_cli_app_t *app, const cog_endpoint_t *endpoint,
+    cog_provider_request_t *request);
 cog_result_t cli_media_request(cog_cli_app_t *app, cog_provider_request_t *request);
 cog_result_t cli_media_delta(cog_cli_app_t *app, const cog_provider_delta_t *delta);
 cog_result_t cli_media_text_end(cog_cli_app_t *app);

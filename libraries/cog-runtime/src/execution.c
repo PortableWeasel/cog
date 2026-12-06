@@ -147,6 +147,7 @@ static cog_result_t capture(cog_cli_app_t *app)
         at += item.text_len; h->frozen_text[at++] = '\0';
     }
     h->frozen = source; h->frozen.session_id = h->frozen_text; h->frozen.items = h->frozen_items;
+    if (app->runtime_owner) cli_media_capture_view(app, &h->frozen);
     return COG_OK;
 }
 cog_result_t cli_execution_barrier(cog_cli_app_t *app, cli_after_publication_t after,
