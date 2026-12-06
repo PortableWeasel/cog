@@ -567,6 +567,8 @@ static const cog_tool_async_vtable_t receive_operations={receive_new,tool_start,
 #define DELEGATE_PROFILE "\"profile\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"description\":\"Saved child connection profile. Omit to inherit.\"},"
 #define DELEGATE_BACKGROUND "\"background\":{\"type\":\"boolean\"},"
 #define DELEGATE_DESCRIPTION "Run child tasks."
+#define DELEGATE_MODEL_HINT " Use profile to select a saved role profile. Omit agent unless " \
+    "you have the exact name of a workspace agent to select explicitly. A skill name cannot select an agent."
 #define DELEGATE_ASYNC_DESCRIPTION DELEGATE_DESCRIPTION " Set background to true to receive later parent messages and results."
 #define DELEGATE(description, background, profile) \
     {"delegate", description, "{\"type\":\"object\",\"properties\":{" background \
@@ -579,9 +581,9 @@ static const cog_tool_async_vtable_t receive_operations={receive_new,tool_start,
 const cog_tool_t *cli_delegation_declaration(cli_delegation_capabilities_t caps)
 {
     static const cog_tool_t declarations[2][2] = {
-        {DELEGATE(DELEGATE_DESCRIPTION, "", ""), DELEGATE(DELEGATE_DESCRIPTION, "", DELEGATE_PROFILE)},
-        {DELEGATE(DELEGATE_ASYNC_DESCRIPTION, DELEGATE_BACKGROUND, ""),
-         DELEGATE(DELEGATE_ASYNC_DESCRIPTION, DELEGATE_BACKGROUND, DELEGATE_PROFILE)}
+        {DELEGATE(DELEGATE_DESCRIPTION DELEGATE_MODEL_HINT, "", ""), DELEGATE(DELEGATE_DESCRIPTION DELEGATE_MODEL_HINT, "", DELEGATE_PROFILE)},
+        {DELEGATE(DELEGATE_ASYNC_DESCRIPTION DELEGATE_MODEL_HINT, DELEGATE_BACKGROUND, ""),
+         DELEGATE(DELEGATE_ASYNC_DESCRIPTION DELEGATE_MODEL_HINT, DELEGATE_BACKGROUND, DELEGATE_PROFILE)}
     };
     return &declarations[caps.background][caps.named_profiles];
 }
