@@ -4,6 +4,41 @@
 #include <stdlib.h>
 #include <string.h>
 
+static cog_handler_result_t observe(cog_core_t *core, const cog_event_t *event)
+{
+    (void)core; (void)event;
+    return (cog_handler_result_t){COG_TRANSITION_SELF, COG_OK};
+}
+
+static void terminate_pending_input(cog_cli_host_runtime_t *host, cli_executor_slot_t *slot)
+{
+    static const cog_state_t transitions[] = {0U, COG_TRANSITION_END};
+    static const cog_dispatch_entry_t dispatch[] = {
+        {0U, COG_EVENT_SUBAGENT_SPAWN, observe, transitions},
+        {0U, COG_EVENT_SUBAGENT_CANCEL, observe, transitions}};
+    cog_session_t *session = NULL;
+    cog_session_config_t config = {.id="control", .max_nodes=4U,
+        .max_payload_bytes=4096U, .max_tool_calls_per_message=1U};
+    assert(cog_session_new(&session, &config) == COG_OK);
+    cog_core_config_t core = {.session=session, .dispatch_table=dispatch, .dispatch_table_size=2U,
+        .max_agents=1U, .max_agent_message_bytes=1024U, .event_queue_capacity=8U,
+        .pending_session_capacity=1U, .pending_messages_per_session=1U, .pending_message_bytes=16U};
+    assert(cog_core_new(&host->control_core, &core) == COG_OK);
+    cog_agent_config_t child = {.task="Inspect", .parent_session_id="control", .timeout_ms=100U};
+    assert(cog_agent_spawn(host->control_core, &child, &slot->agent) == COG_OK);
+    cli_control_lane_t outbound[CLI_HOST_LANES] = {0};
+    cli_control_lane_t *lane = &outbound[COG_CLI_LANE_COMMAND - 1U];
+    lane->pending_wire = 7U; lane->pending_valid = true;
+    slot->outbound = outbound; slot->parent_control_pending = true;
+    host->now_ms = 1U;
+    assert(cli_host_child_input(host, slot, CLI_CHILD_TERMINATE, NULL, 0U, 101U) == COG_OK);
+    assert(slot->cancel_latched && slot->parent_terminated && !slot->parent_control_pending);
+    assert(!lane->pending_valid && lane->retired_through == 7U);
+    assert(cli_host_child_input(host, slot, CLI_CHILD_TERMINATE, NULL, 0U, 101U) == COG_OK);
+    cog_core_free(host->control_core);
+    cog_session_free(session);
+}
+
 int main(void)
 {
     /* A coordinator retry after a lost receipt must never enqueue a second
@@ -54,6 +89,7 @@ int main(void)
     host.now_ms = slot->deadline_ms;
     assert(cli_host_child_input(&host, slot, CLI_CHILD_INTERRUPT, NULL, 0U, 100U) == COG_ERROR_TIMEOUT);
     assert(!execution.parent_paused);
+    terminate_pending_input(&host, slot);
     free(app);
     return 0;
 }

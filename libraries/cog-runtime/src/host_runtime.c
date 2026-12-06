@@ -3232,7 +3232,7 @@ cog_result_t cli_host_child_input(cog_cli_host_runtime_t *r, cli_executor_slot_t
     if (repeat && (original->length != bytes + 1U || original->data[0] != (unsigned char)action ||
         (bytes && memcmp(original->data + 1U, text, bytes)))) return COG_ERROR_PROTOCOL;
     if (repeat && !slot->parent_control_pending) return slot->parent_control_result;
-    if (slot->parent_control_pending && !repeat) return COG_ERROR_AGAIN;
+    if (slot->parent_control_pending && !repeat && action != CLI_CHILD_TERMINATE) return COG_ERROR_AGAIN;
     if (slot->terminal_copied || slot->local_done || slot->cancel_latched ||
         slot->phase != CLI_SLOT_STARTED || r->shutdown) return COG_ERROR_INVALID_STATE;
     if (r->now_ms >= slot->deadline_ms) return COG_ERROR_TIMEOUT;
@@ -3243,18 +3243,27 @@ cog_result_t cli_host_child_input(cog_cli_host_runtime_t *r, cli_executor_slot_t
             credit > ceiling - r->request_credit_used - r->request_credit_held)
             return COG_ERROR_LIMIT;
     }
+    /* The independent stop lane can retire even an unacknowledged native
+       input. Its credit stays consumed because delivery may have occurred. */
+    if (action == CLI_CHILD_TERMINATE) {
+        cog_result_t stop = cog_agent_cancel(r->control_core, slot->agent);
+        if (stop != COG_OK) return stop;
+        slot->cancel_latched = true;
+        if (slot->parent_control_pending) {
+            cli_control_lane_t *lane = &slot->outbound[COG_CLI_LANE_COMMAND - 1U];
+            lane->retired_through = lane->pending_wire;
+            lane->pending_valid = slot->parent_control_pending = false;
+        }
+    }
     if (!repeat) {
         original->data[0] = (unsigned char)action;
         if (bytes) memcpy(original->data + 1U, text, bytes);
         original->length = bytes + 1U;
     }
-    cog_result_t rc;
-    if (action == CLI_CHILD_TERMINATE) {
-        rc = cog_agent_cancel(r->control_core, slot->agent);
-        if (rc == COG_OK) slot->cancel_latched = true;
-    } else if (slot->owner_peer == 0U) {
+    cog_result_t rc = COG_OK;
+    if (action != CLI_CHILD_TERMINATE && slot->owner_peer == 0U) {
         rc = cli_executor_child_input(slot, action, text, bytes);
-    } else {
+    } else if (action != CLI_CHILD_TERMINATE) {
         cli_control_lane_t *lane = &slot->outbound[COG_CLI_LANE_COMMAND - 1U];
         if (!repeat) {
             rc = host_remote_frame(r, slot, COG_CLI_CONTROL_CHILD_INPUT, COG_CLI_LANE_COMMAND,

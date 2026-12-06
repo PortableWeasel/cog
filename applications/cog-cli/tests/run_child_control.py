@@ -51,7 +51,7 @@ def answer(request):
     members = success("launch-0")["members"]
     ids = [member["agent_id"] for member in members]
     if "stale-0" in replies:
-        assert "status=not-found" in replies["stale-0"], replies["stale-0"]
+        assert any(status in replies["stale-0"] for status in ("status=not-found", "status=invalid-state")), replies["stale-0"]
         finished.set()
         return {"content": "Verified"}
     def control(action, label, text=None, targets=(0, 1)):
@@ -83,7 +83,7 @@ def answer(request):
     assert success("end-0")["accepted"]
     if "read-completed-0" in replies:
         assert "status=ok" in replies["read-completed-0"] and long_reply[:60] in replies["read-completed-0"]
-        return calls("child_status", [{"agent_id": "987654"}], "stale")
+        return control("steer", "stale", "late", targets=(0,))
     if any("read_child_result" in (row.get("content") or "") for row in rows if row.get("name", "").endswith("-result")):
         return calls("read_child_result", [{"session_id": members[1]["session"]}], "read-completed")
     (root / "finish-b").touch()
@@ -153,6 +153,7 @@ with tempfile.TemporaryDirectory(prefix="ctl-", dir=build) as tmp, \
                     for letter in "ab":
                         assert counts[f"{phase} {letter}"] == 1
                         assert (root / f"{phase}-{letter}").read_text() == "x"
+                assert not counts["late a"]
             finally:
                 controller.terminate()
                 controller.wait(timeout=5)
