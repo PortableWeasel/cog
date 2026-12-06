@@ -654,6 +654,16 @@ Zero acknowledges admission. A subsequent replacement shows execution.
 If a process disappears before its receipt arrives, treat that result as
 unknown. Reattach for a fresh view before accepting new explicit input.
 
+A foreground workspace tool that emits output can appear as an incomplete
+tool item with node ID `"0"` before its result commits. Its preview grows
+within the configured output capture limit. Each `agents` row identifies
+the child by agent ID, execution epoch and session ID (indices 0, 1 and 4).
+While the child runs, its status text (index 7) can show `Assistant: ` or
+`Tool: ` followed by the latest visible output. The whole status fits within
+1,023 UTF-8 bytes. A child waiting for a parent reply shows its waiting
+status. Consume each replacement as the current snapshot. A terminal row
+carries its result separately at index 8.
+
 A live `replacement` includes a `diagnostics` object keyed by decimal node
 ID. Entries contain a bounded, typed outcome, Cog result code, known provider
 category and HTTP status, retry-after milliseconds and retry evidence. The

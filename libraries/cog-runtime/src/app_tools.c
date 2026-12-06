@@ -522,7 +522,7 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
             .max_json_depth = 64U, .codec_workspace_bytes = CLI_CODEC_BYTES,
             .timeout_ms = app->opts.max_tool_ms, .terminate_grace_ms = 100U,
             .user = userdata, .owner_guard = app->guard};
-        if (!launch && runtime != NULL && app->runtime_config.stream_tool_output) {
+        if (!launch && app->runtime_config.stream_tool_output) {
             config.output_chunk = preview_output;
             config.output_user = app;
         }

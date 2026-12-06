@@ -20,6 +20,14 @@ connection. For the same oversized local child reply, the headless parent
 reports a capture-limit failure and the standalone parent returns its durable
 reference. See the `cli-chat-completions-history` acceptance fixture.
 
+The installed socket coordinator samples bounded UTF-8 previews from the local
+child executor. A native child publishes the same preview through its existing
+sequenced agent update and receipt lane. `cli-retained-tool-output` holds two
+commands open until both running child rows contain output, then holds their
+provider streams open until the parent attachment observes both partial replies.
+It also observes a root tool before completion and reads the children's
+original retained bytes after completion.
+
 ```mermaid
 sequenceDiagram
     participant Parent

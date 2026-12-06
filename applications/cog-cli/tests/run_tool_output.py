@@ -19,6 +19,8 @@ payloads = {letter: ("BEGIN-" + letter).encode() + letter.encode() * size + ("EN
             for letter, size in (("a", 2 * 1024 * 1024), ("b", retention + 113))}
 
 meeting = threading.Barrier(2)
+finish_children = threading.Event()
+wait_for_release = "while [ ! -f release-output ]; do sleep 0.05; done"
 
 
 def tool(name, args, identity):
@@ -38,18 +40,34 @@ class Model(http.server.BaseHTTPRequestHandler):
         elif content in ("inspect a", "inspect b"):
             letter = content[-1]
             meeting.wait(timeout=12)
-            command = "cat " + letter + ".bin; exit 7"
+            command = f"head -c 2048 {letter}.bin; {wait_for_release}; tail -c +2049 {letter}.bin; exit 7"
             delta = tool("run_command", {"command": command}, "same-id")
         elif last.get("tool_call_id") == "same-id":
             letter = next(m["content"][-1] for m in rows if m.get("content") in ("inspect a", "inspect b"))
             results[letter] = content
-            delta = {"content": "Finished " + letter}
+            # Hold FINISH until the controller sees both partial assistant replies.
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(("data: " + json.dumps({"choices": [{"index": 0,
+                "delta": {"content": "Inspecting " + letter}, "finish_reason": None}]}) + "\n\n").encode())
+            self.wfile.flush()
+            if not finish_children.wait(20):
+                raise AssertionError("controller did not receive child reply previews")
+            self.wfile.write(("data: " + json.dumps({"choices": [{"index": 0,
+                "delta": {"content": " · Finished " + letter}, "finish_reason": "stop"}]}) +
+                "\n\ndata: [DONE]\n\n").encode())
+            return
         elif last.get("tool_call_id") == "pair":
             record = json.loads(content.split("\n", 1)[1])
             for member in record["members"]:
                 children[member["result"][-1]] = member["session"]
             delta = {"content": "Both inspected"}
         elif content == "Still there?":
+            delta = tool("run_command", {"command":
+                "printf root-first; while [ ! -f release-root ]; do sleep 0.05; done; printf root-last"}, "root-call")
+        elif last.get("tool_call_id") == "root-call":
+            assert "root-firstroot-last" in content
             delta = {"content": "Still here"}
         else:
             raise AssertionError(last)
@@ -93,18 +111,36 @@ with tempfile.TemporaryDirectory(prefix="out-", dir=build) as tmp, \
     try:
         wait_for((root / "ui").exists, [host])
         views = root / "views"
-        with views.open("w") as output, subprocess.Popen([cli, "--attach", "ui"], stdin=subprocess.PIPE,
+        with views.open("w") as output, subprocess.Popen([cli, "--attach", "ui", "--attach-json"], stdin=subprocess.PIPE,
                 cwd=root, env=env, stdout=output, text=True) as controller:
             try:
                 wait_for(lambda: replacements(views), [host, controller])
                 for prompt, expected in (("Run two inspectors", "Both inspected"), ("Still there?", "Still here")):
-                    controller.stdin.write(prompt + "\n")
+                    controller.stdin.write(json.dumps({"type": "submit", "text": prompt}) + "\n")
                     controller.stdin.flush()
+                    if prompt == "Run two inspectors":
+                        def previews(prefix):
+                            return {row[4]: row[7] for view in replacements(views)
+                                    for row in view["agents"] if row[5] == 1 and row[7].startswith(prefix)}
+                        wait_for(lambda: len(previews("Tool: ")) == 2, [host, controller])
+                        tool_tails = previews("Tool: ")
+                        assert {v[-1] for v in tool_tails.values()} == {"a", "b"}
+                        assert all(len(v.encode()) <= 1023 for v in tool_tails.values())
+                        (root / "release-output").touch()
+                        wait_for(lambda: len(previews("Assistant: Inspecting ")) == 2, [host, controller])
+                        for child, reply in previews("Assistant: Inspecting ").items():
+                            assert reply[-1] == tool_tails[child][-1]
+                        finish_children.set()
+                    else:
+                        wait_for(lambda: any(["0", 3, 1, "root-first"] in view["items"]
+                                             for view in replacements(views)), [host, controller])
+                        (root / "release-root").touch()
                     wait_for(lambda: any(item[1:] == [2, 0, expected] for row in replacements(views)
                                          for item in row["items"]), [host, controller], 32)
             finally:
                 controller.terminate()
     finally:
+        finish_children.set()
         host.terminate()
         host.wait(timeout=10)
         server.shutdown()

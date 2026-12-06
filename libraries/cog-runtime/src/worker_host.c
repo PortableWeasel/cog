@@ -184,7 +184,7 @@ cog_result_t cog_cli_worker_host_new(cog_cli_worker_host_t **out,
         if(rc==COG_OK && startup->instruction_bytes!=0U)
             rc=cli_resource_exchange_new(&slot->resource,startup->frame_bytes,startup->instruction_bytes);
         if(rc==COG_OK) rc=bytes_new(&slot->task,lesser(startup->frame_bytes,WORKER_ARGUMENT_BYTES));
-        if(rc==COG_OK) rc=bytes_new(&slot->status,1024U);
+        if(rc==COG_OK) rc=bytes_new(&slot->status,CLI_HOST_STATUS_BYTES);
         if(rc==COG_OK) rc=bytes_new(&slot->result,lesser(startup->frame_bytes,WORKER_RESULT_BYTES));
         if(rc==COG_OK) rc=bytes_new(&slot->update,lesser(startup->frame_bytes,WORKER_RESULT_BYTES+512U));
     }
@@ -642,6 +642,7 @@ static cog_result_t child_start(cog_cli_worker_host_t *worker,cli_executor_slot_
             admission.provenance_len=needed-1U;admission.configuration_generation=generation;
             admission.absolute_deadline_ms=deadline;admission.observer=slot->observer;
             outcome=cli_profile_execution(worker->fixed.instruction_bytes,&slot->app,&admission);
+            if (outcome == COG_OK) slot->app->runtime_config.stream_tool_output = true;
             if(outcome!=COG_OK) slot->profile.source=NULL;
         }
         if(outcome==COG_OK) {
@@ -755,7 +756,7 @@ static cog_result_t queue_update(cog_cli_worker_host_t *worker,cli_executor_slot
     cli_control_lane_t *lane=&slot->outbound[COG_CLI_LANE_UPDATE-1U];
     if(lane->pending_valid) return COG_ERROR_AGAIN;
     if(slot->factual_status==COG_AGENT_STATUS_RUNNING &&
-       (slot->accepted_status==COG_AGENT_STATUS_RUNNING || slot->cancel_latched)) return COG_ERROR_AGAIN;
+       slot->cancel_latched) return COG_ERROR_AGAIN;
     if(slot->accepted_sequence==UINT64_MAX) return COG_ERROR_LIMIT;
     cog_agent_status_t status=slot->factual_status;cog_result_t outcome=slot->factual_outcome;
     if(slot->local_done && slot->cancel_latched &&
@@ -764,6 +765,12 @@ static cog_result_t queue_update(cog_cli_worker_host_t *worker,cli_executor_slot
     }
     const char *text=slot->local_done?(const char *)slot->result.data:"running";
     size_t length=slot->local_done?slot->result.length:7U;
+    char preview[CLI_HOST_STATUS_BYTES];
+    if (status == COG_AGENT_STATUS_RUNNING && slot->accepted_status == COG_AGENT_STATUS_RUNNING) {
+        length = slot->app ? cli_child_progress(slot->app, preview, slot->status.length) : 0U;
+        if (!length || !strcmp((const char *)slot->status.data, preview)) return COG_ERROR_AGAIN;
+        text = preview;
+    }
     cog_agent_update_t update={slot->owner_peer,slot->attempt,slot->accepted_sequence+1U,status,outcome,text,length};
     cog_result_t rc=cog_agent_update_encode(slot->agent,&update,slot->update.data,slot->update.capacity,&slot->update.length);
     if(rc!=COG_OK) return rc;
@@ -772,7 +779,10 @@ static cog_result_t queue_update(cog_cli_worker_host_t *worker,cli_executor_slot
         worker->runtime_incarnation,worker->fixed.worker.incarnation,wire,0U,worker->fixed.worker,
         slot->owner_peer,slot->agent,slot->attempt,slot->session,slot->update.data,slot->update.length};
     rc=cog_cli_control_encode(&message,lane->pending.data,lane->pending.capacity,&lane->pending.length);
-    if(rc==COG_OK) { lane->pending_valid=true;lane->pending_wire=wire;slot->pending_update_wire=wire;slot->pending_update_sequence=update.sequence; }
+    if(rc==COG_OK) {
+        if (status == COG_AGENT_STATUS_RUNNING) memcpy(slot->status.data, text, length + 1U);
+        lane->pending_valid=true;lane->pending_wire=wire;slot->pending_update_wire=wire;slot->pending_update_sequence=update.sequence;
+    }
     return rc;
 }
 static cog_result_t native_frame(cog_cli_worker_host_t *worker,size_t index,cog_worker_control_kind_t kind,
@@ -972,6 +982,7 @@ static cog_result_t handoff_receive(cog_cli_worker_host_t *worker,cli_executor_s
             admission.checkpoint=request.checkpoint;admission.configuration_generation=slot->configuration_generation;
             admission.reload_attempts_used=slot->profile.reload_attempts_used;admission.observer=slot->observer;
             rc=cli_profile_execution(worker->fixed.instruction_bytes,&slot->app,&admission);
+            if (rc == COG_OK) slot->app->runtime_config.stream_tool_output = true;
             if(rc!=COG_OK) slot->profile.source=NULL;
             if(rc==COG_OK) {
                 cog_cli_delegation_context_t *bridge;

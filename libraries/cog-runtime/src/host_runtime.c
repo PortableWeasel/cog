@@ -53,7 +53,7 @@ cog_result_t cli_host_plan(const cog_cli_host_runtime_config_t *config,
     if (resolved->max_context_bytes == 0U || resolved->max_tool_output_bytes == 0U)
         return COG_ERROR_INVALID_ARG;
     p.executors = p.children + 2U;
-    p.status_bytes = 1024U;
+    p.status_bytes = CLI_HOST_STATUS_BYTES;
     p.result_bytes = 4097U;
     p.task_bytes = resolved->max_context_bytes < CLI_ARGUMENT_BYTES ?
         resolved->max_context_bytes : CLI_ARGUMENT_BYTES;
@@ -1718,6 +1718,7 @@ cog_result_t cog_cli_host_runtime_new(cog_cli_host_runtime_t **out,
     rc = jobs ? cli_runtime_job_primary_new(&root->app, &admission) :
         cog_cli_execution_new(&root->app, &admission);
     if (rc != COG_OK) goto fail;
+    if (!config->headless) root->app->runtime_config.stream_tool_output = true;
     root->app->headless->socket_conversation = !config->headless;
     root->app->headless->shared_job_projection = !config->headless;
     root->phase = CLI_SLOT_PREPARED; root->kind = COG_CLI_EXECUTION_ROOT;
@@ -2113,6 +2114,7 @@ static cog_result_t host_local_admit(cog_cli_host_runtime_t *r, cli_executor_slo
     } else {
         rc=cog_cli_execution_new(&slot->app,&admission);if(rc!=COG_OK)return rc;
     }
+    if (!r->fixed.headless) slot->app->runtime_config.stream_tool_output = true;
     cog_cli_delegation_context_t *context;
     rc = cog_cli_delegation_context_new(&context, slot->app, r, NULL, slot->agent, slot->group,
         r->bounds.mailbox_entries, r->bounds.mailbox_bytes); if (rc != COG_OK) return rc;
@@ -2141,6 +2143,34 @@ static cog_result_t host_local_update(cog_cli_host_runtime_t *r, cli_executor_sl
     if (rc == COG_OK && status != COG_AGENT_STATUS_RUNNING) slot->terminal_acked = true;
     return rc;
 }
+/* Both executor placements use the same preview and negotiated status budget.
+ * The ordinary terminal update retains its separate result storage and receipt. */
+size_t cli_child_progress(const cog_cli_app_t *app, char *status, size_t capacity)
+{
+    const char *prefix, *text;
+    size_t bytes;
+    if (app->execution && app->tool_preview_bytes && !app->terminal_result_pending) {
+        prefix = "Tool: ";
+        text = app->result_storage;
+        bytes = app->tool_preview_bytes;
+    } else if (app->provider_active && app->text_len) {
+        prefix = "Assistant: ";
+        text = app->text;
+        bytes = app->text_len;
+    } else return 0U;
+    size_t prefix_len = strlen(prefix);
+    if (capacity <= prefix_len + 1U) return 0U;
+    size_t budget = capacity - prefix_len - 1U;
+    size_t start = bytes > budget ? bytes - budget : 0U;
+    while (start < bytes && ((unsigned char)text[start] & 0xc0U) == 0x80U) ++start;
+    if (start == bytes) return 0U;
+    memcpy(status, prefix, prefix_len);
+    memcpy(status + prefix_len, text + start, bytes - start);
+    size_t length = prefix_len + bytes - start;
+    status[length] = '\0';
+    return length;
+}
+
 static cog_result_t host_publish_child_result(cog_cli_host_runtime_t *r,
     cli_group_record_t *group, size_t i)
 {
@@ -3936,6 +3966,12 @@ cog_result_t cog_cli_host_runtime_step(cog_cli_host_runtime_t *r,
             if (primary && !r->fixed.headless) host_fail(r, host_project_local(r, slot));
             else if (!primary && slot->accepted_sequence == 0U && !slot->cancel_latched)
                 host_fail(r, host_local_update(r, slot, COG_AGENT_STATUS_RUNNING, COG_OK, "running", 7U));
+            else if (!primary && !r->fixed.headless && !slot->cancel_latched) {
+                char preview[CLI_HOST_STATUS_BYTES];
+                size_t bytes = cli_child_progress(slot->app, preview, sizeof(preview));
+                if (bytes && (slot->status.length != bytes || memcmp(slot->status.data, preview, bytes)))
+                    host_fail(r, host_local_update(r, slot, COG_AGENT_STATUS_RUNNING, COG_OK, preview, bytes));
+            }
             if(slot->app->runtime_owner!=NULL && !primary) {
                 host_fail(r,cli_runtime_instruction_progress(slot->app->runtime_owner));
             }

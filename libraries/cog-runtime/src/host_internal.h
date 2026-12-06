@@ -23,6 +23,10 @@ extern "C" {
 #define CLI_HOST_LANES 11U
 #define CLI_HOST_SESSION_BYTES 128U
 #define CLI_HOST_CALL_BYTES 256U
+#define CLI_HOST_STATUS_BYTES 1024U
+
+/* Latest bounded UTF-8 tail for a running child. Returns zero between outputs. */
+size_t cli_child_progress(const cog_cli_app_t *app, char *status, size_t capacity);
 
 /** Explicit arena/slice, stable until owner close; length never exceeds capacity.
  * Secret arenas have a separate type/owner below and NEVER enter this record. */
