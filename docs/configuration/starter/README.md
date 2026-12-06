@@ -19,7 +19,8 @@ the file edit tool nor shell execution.
 
 Run `python3 install.py SETTINGS_DIRECTORY WORKSPACE --cog /path/to/cog` to
 install the definitions and workspace skills. Both base profiles must already
-exist. The installer preserves the current default and checks for conflicts
+exist. For the DeepSeek V4 Flash offer it enables single tool calls when
+Cog has no existing tool-call setting. The installer preserves the current default and checks for conflicts
 before staging settings. It keeps credentials in their existing connections.
 
 The four portable `SKILL.md` packages load on demand from
