@@ -80,6 +80,9 @@ with tempfile.TemporaryDirectory(dir=build) as tmp, http.server.ThreadingHTTPSer
               for request in requests]
     assert "Fixture system prompt." in system[0] and "Report findings" in system[0].replace("Report\nfindings", "Report findings")
     assert system[0].index("You are running in Cog") < system[0].index("Fixture system prompt.")
+    assert requests[0]["parallel_tool_calls"] is False
+    for rule in ("one tool call and wait", "AGENTS.md", "issue a fresh call", "side_effects_possible=true"):
+        assert rule in system[0]
     assert "diff-review" in system[0] and skill_step not in system[0]
     assert skill_step in system[1]
     assert requests[1]["messages"][-1]["role"] == "tool"

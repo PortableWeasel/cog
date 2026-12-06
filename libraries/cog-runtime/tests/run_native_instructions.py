@@ -84,9 +84,15 @@ def main():
                             assert 'PRIVATE_RESOURCE' in system, (kind, messages[-1])
                             assert 'status=ok' in messages[-1]['content']
                             delta, finish = self.call('read_file', {'path': 'nested/file.txt'}, 'scope-' + kind), 'tool_calls'
+                            sibling = self.call('read_file', {'path': 'nested/file.txt'}, 'sibling-' + kind)['tool_calls'][0]
+                            sibling['index'] = 1
+                            delta['tool_calls'].append(sibling)
                         elif number == 3:
                             assert 'PRIVATE_SCOPE' in system
-                            assert 'instruction context changed' in messages[-1]['content']
+                            for result, call_id in zip(messages[-2:], ('scope-' + kind, 'sibling-' + kind)):
+                                assert result['tool_call_id'] == call_id
+                                assert 'instruction context changed' in result['content']
+                                assert 'issue this call again if still needed' in result['content']
                             delta, finish = self.call('read_file', {'path': 'nested/file.txt'}, 'read-' + kind), 'tool_calls'
                         elif number == 4:
                             assert 'PRIVATE_SCOPE' in system and 'PRIVATE_RESOURCE' in system

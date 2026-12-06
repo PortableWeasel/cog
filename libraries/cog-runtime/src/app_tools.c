@@ -405,6 +405,7 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
     const cog_tool_t *descriptor=NULL;
     const cog_tool_table_t *execution_table = table == &cog_cli_delegation_tools &&
         strcmp(call->name,cli_runtime_send_tool.name) == 0 ? &cli_runtime_send_tools : table;
+    bool background_conflict = false;
     bool launch=binding==COG_OK && table==cli_runtime_job_table(&cog_workspace_start_background_tool);
     if(!denied && runtime!=NULL && runtime->validator!=NULL){
         cog_result_t valid=cog_tool_table_lookup(execution_table,call->name,&descriptor);
@@ -423,7 +424,10 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
                 if (valid != COG_OK) concurrent_child = false;
             }
             if (!concurrent_child && ((descriptor->flags & COG_TOOL_SIDE_EFFECTING) ||
-                table == &cog_cli_delegation_tools || cli_runtime_instruction_table(descriptor))) denied = true;
+                table == &cog_cli_delegation_tools || cli_runtime_instruction_table(descriptor))) {
+                denied = true;
+                background_conflict = true;
+            }
         }
         if(launch && runtime->future_provider!=NULL)denied=true;
     }
@@ -464,7 +468,9 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
         return cli_execution_barrier(app, CLI_AFTER_CONTROL, CLI_POLICY, next);
     }
     if (denied) {
-        static const char text[] = "Tool was not executed: policy denied or durable workspace unavailable.";
+        const char *text = background_conflict
+            ? "Tool was not executed: a workspace background job is active. Wait for completion before retrying."
+            : "Tool was not executed: policy denied or durable workspace unavailable.";
         cog_tool_execution_state_t state = COG_TOOL_EXECUTION_PROPOSED;
         cog_result_t rc = cog_session_tool_state(app->session, app->assistant, call->id, &state);
         if (rc != COG_OK) return rc;
@@ -475,7 +481,7 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
             if (rc != COG_OK) return rc;
             app->execution = NULL;
         }
-        rc = record_result(app, COG_ERROR_DENIED, text, sizeof(text) - 1U, false, false, false, 0, state);
+        rc = record_result(app, COG_ERROR_DENIED, text, strlen(text), false, false, false, 0, state);
         return rc == COG_OK ? cli_execution_barrier(app, CLI_AFTER_TOOL_SAVE, CLI_POLICY, next) : rc;
     }
     cog_result_t scoped=cli_runtime_scope(app,call);

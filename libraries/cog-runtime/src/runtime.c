@@ -1446,7 +1446,7 @@ static cog_result_t install_encoded(cog_runtime_t *r,
   return rc;
 }
 static cog_result_t snapshot_restriction(const cog_runtime_t *r,
-    const cog_instruction_snapshot_t *candidate) {
+    const cog_instruction_snapshot_t *candidate, bool resolved_scope) {
   if(r->instructions==NULL)return COG_OK;
   cog_instruction_manifest_t old,next;
   cog_result_t rc=cog_instruction_snapshot_view(r->instructions,&old);
@@ -1462,7 +1462,10 @@ static cog_result_t snapshot_restriction(const cog_runtime_t *r,
     if(!allowed)return COG_ERROR_DENIED;
   }
   for(size_t i=0U;i<next.source_count;i++) {
-    bool allowed=false;
+    /* A workspace may have its first AGENTS.md below the startup directory.
+     * Only a scope resolved through the runtime reader can introduce it. */
+    bool allowed=resolved_scope && next.sources[i].kind==COG_INSTRUCTION_AGENTS &&
+        strcmp(next.sources[i].root_id,old.workspace_root_id)==0;
     for(size_t j=0U;j<old.source_count;j++)
       if(strcmp(next.sources[i].root_id,old.sources[j].root_id)==0)allowed=true;
     if(!allowed)return COG_ERROR_DENIED;
@@ -1473,6 +1476,11 @@ cog_result_t
 cog_runtime_instruction_prepare(cog_runtime_instruction_change_t **out,
                                 cog_runtime_t *r,
                                 const cog_instruction_snapshot_t *snapshot) {
+  return cli_runtime_instruction_prepare(out, r, snapshot, false);
+}
+
+cog_result_t cli_runtime_instruction_prepare(cog_runtime_instruction_change_t **out,
+    cog_runtime_t *r, const cog_instruction_snapshot_t *snapshot, bool resolved_scope) {
   if (out == NULL)
     return COG_ERROR_NULL_PTR;
   *out = NULL;
@@ -1485,7 +1493,7 @@ cog_runtime_instruction_prepare(cog_runtime_instruction_change_t **out,
   cog_result_t rc = cog_instruction_snapshot_view(snapshot, &m);
   if (rc != COG_OK)
     return rc;
-  rc=snapshot_restriction(r,snapshot);
+  rc=snapshot_restriction(r,snapshot,resolved_scope);
   if(rc!=COG_OK)return rc;
   if (m.snapshot_id <= r->snapshot_high_water)
     return COG_ERROR_INVALID_ARG;
@@ -1751,7 +1759,7 @@ prepare_provider(cog_runtime_t *r,
     if (rc == COG_OK && r->snapshot_count >= r->snapshot_capacity) rc = COG_ERROR_LIMIT;
   }
   if(rc==COG_OK && (change!=NULL || snapshot!=NULL))
-    rc=snapshot_restriction(r,change!=NULL ? change->snapshot : snapshot);
+    rc=snapshot_restriction(r,change!=NULL ? change->snapshot : snapshot,false);
   if (rc == COG_OK)
     rc = cli_configuration_runtime_new(&configuration, &candidate);
   if (rc == COG_OK && provider->prompt_template != NULL)

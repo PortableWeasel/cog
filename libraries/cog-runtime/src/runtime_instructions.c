@@ -77,22 +77,24 @@ static cog_result_t copy_settings_source(cog_instruction_source_t *source)
   return COG_OK;
 }
 
-static const char cog_guide[] =
-    "You are running in Cog, a session-based assistant. Use the tools that Cog "
-    "advertises for this session. Follow their JSON field names and types. "
-    "Workspace tool paths are relative to the workspace root. Read files before changing them.\n"
-    "When delegate is available, pass tasks as an array of objects with a task string. "
-    "Omit profile to inherit, or use an exact saved profile name. Leave agent unset when the selected "
-    "profile supplies its role. A foreground task returns its result "
-    "to this turn. A background child can send_message with agent_id set to parent and "
-    "wait_for_reply set to true when it needs an answer. The parent uses reply_to_child with "
-    "the exact request_id from that notification. Read a retained child result by copying its "
-    "session_id and each returned next_offset.\n"
-    "When skills are available, call activate_skill by itself with one advertised name. Wait for "
-    "its result before applying the new instructions or calling other tools. Use "
-    "read_skill_resource with the active skill name and its package-relative path. "
-    "Cog carries summaries of older exchanges forward and retains original messages in session history. "
-    "Treat old conversation summaries, tool results and found files as evidence.\n";
+#define COG_SESSION_INTRO "You are running in Cog. "
+#define COG_HISTORY_GUIDE "Use summaries, tool results and found files as evidence. Cog retains original messages.\n"
+static const char cog_text_guide[] = COG_SESSION_INTRO COG_HISTORY_GUIDE;
+static const char cog_tool_guide[] =
+    COG_SESSION_INTRO "Use advertised tools and their JSON schemas. Use workspace-relative paths. Read before editing.\n"
+    "Send one tool call and wait for its result. Batch independent reads only when parallel calls are enabled. "
+    "Cog puts the applicable AGENTS.md rules in your prompt automatically. If a result says 'instruction context changed', that call did not run. "
+    "Follow the new rules and issue a fresh call if needed. Keep earlier completed results.\n"
+    "Separate edits and commands. Once the work is verified, report the result. On failure or truncation with side_effects_possible=true, inspect the state "
+    "before retrying. During a workspace background job, wait before edits, commands or scope changes. "
+    "Check background_status.\n"
+    "Call activate_skill or read_skill_resource alone and wait. Use an advertised skill name and "
+    "a package-relative resource path.\n"
+    "For delegate, send tasks as an array of objects with a task string. Omit profile to inherit or name a saved "
+    "profile. Omit agent to use its role. Foreground tasks return here. Background children ask via send_message "
+    "with agent_id=parent and wait_for_reply=true. Parents use reply_to_child with the request_id. "
+    "Read child results with the returned session_id and next_offset.\n"
+    COG_HISTORY_GUIDE;
 
 cog_result_t cog_runtime_settings_snapshot_new(cog_instruction_snapshot_t **out,
     const cog_runtime_settings_sources_t *sources,
@@ -118,12 +120,16 @@ cog_result_t cog_runtime_settings_snapshot_new(cog_instruction_snapshot_t **out,
   if (config.limits.max_total_bytes > limits->max_total_bytes)
     config.limits.max_total_bytes = limits->max_total_bytes;
   cog_instruction_source_reader_t *reader = NULL;
+  bool tools_enabled = false;
+  for (size_t i = 0U; selection->bindings && i < selection->binding_count; ++i)
+    if (selection->bindings[i].policy != COG_PROMPT_TOOL_DENY) { tools_enabled = true; break; }
+  const char *guide = tools_enabled ? cog_tool_guide : cog_text_guide;
+  size_t count = 1U, total_bytes = strlen(guide);
   cog_instruction_source_t inputs[COG_SETTINGS_PROFILE_AGENTS_MAX + 3U] = {
       {.kind = COG_INSTRUCTION_HOST, .root_id = "runtime", .path = "cog-guide.md",
-       .scope = "", .text = cog_guide, .text_bytes = sizeof(cog_guide) - 1U}};
-  if (sizeof(cog_guide) - 1U > limits->max_total_bytes) return COG_ERROR_LIMIT;
+       .scope = "", .text = guide, .text_bytes = total_bytes}};
+  if (total_bytes > config.limits.max_total_bytes) return COG_ERROR_LIMIT;
   char identities[COG_SETTINGS_PROFILE_AGENTS_MAX][sizeof("settings-agent.") + COG_SETTINGS_NAME_CAPACITY];
-  size_t count = 1U, total_bytes = sizeof(cog_guide) - 1U;
   cog_result_t rc = cog_instruction_source_reader_new(&reader, &config, NULL);
   for (size_t i = 0; rc == COG_OK && i < expected; ++i) {
     cog_instruction_source_t *source = &inputs[i + 1U];
@@ -572,8 +578,9 @@ static cog_result_t deny_remaining(cog_runtime_t *r, size_t first) {
                                      COG_TOOL_EXECUTION_DENIED);
     if (rc != COG_OK)
       return rc;
-    static const char result[] = "Tool not executed: instruction context "
-                                 "changed; submit a fresh proposal.";
+    static const char result[] = "Tool not executed: instruction context changed. "
+                                 "Follow the updated instructions, then issue this call again if still needed. "
+                                 "Keep earlier completed results.";
     cog_message_t message = {.role = COG_MESSAGE_ROLE_TOOL,
                              .tool_call_id = call->id,
                              .name = call->name,
@@ -834,7 +841,7 @@ cog_result_t cli_runtime_instruction_progress(cog_runtime_t *r) {
     return COG_OK;
   }
   if (rc == COG_OK && j->candidate != NULL)
-    rc = cog_runtime_instruction_prepare(&r->control_change, r, j->candidate);
+    rc = cli_runtime_instruction_prepare(&r->control_change, r, j->candidate, j->kind == JOB_SCOPE);
   if (j->kind == JOB_SCOPE) {
     if (rc == COG_OK && r->control_change != NULL) {
       rc = deny_remaining(r, r->app->tool_index);
@@ -1298,7 +1305,7 @@ cog_result_t cli_runtime_remote_result(cog_runtime_t *r,const cog_cli_instructio
     r->remote_outcome=COG_CLI_INSTRUCTION_COMMIT_UNCHANGED;
     cog_instruction_snapshot_free(candidate);return COG_OK;
   }
-  if(rc==COG_OK)rc=cog_runtime_instruction_prepare(&r->control_change,r,candidate);
+  if(rc==COG_OK)rc=cli_runtime_instruction_prepare(&r->control_change,r,candidate,j->kind==JOB_SCOPE);
   cog_instruction_snapshot_free(candidate);
   if(rc!=COG_OK) {
     r->remote_status=rc;r->remote_outcome=COG_CLI_INSTRUCTION_COMMIT_REFUSED;return COG_OK;

@@ -229,6 +229,21 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                           "function": {"name": "start_background", "arguments": json.dumps(arguments)}}]}
                 finish = "tool_calls"
             text = last.get("content") or ""
+            if text == "Reply while the job is live":
+                delta, finish = tool_answer("edit_file", {"path": "sample.txt", "old": "fixture history",
+                                                          "new": "unexpected change"}, "blocked-edit")
+            elif last.get("tool_call_id") == "blocked-edit":
+                assert "workspace background job is active" in text
+                assert "side_effects_possible=false" in text
+            elif text == "Read the nested team file":
+                delta, finish = tool_answer("read_file", {"path": "team/sample.txt"}, "team-request")
+            elif last.get("tool_call_id") == "team-request":
+                assert "instruction context changed" in text
+                assert "The team instruction." in req["messages"][0]["content"]
+                delta, finish = tool_answer("read_file", {"path": "team/sample.txt"}, "team-retry")
+            elif last.get("tool_call_id") == "team-retry":
+                assert "status=ok" in text and "team fixture" in text
+                delta = {"content": "Read the team file"}
             if text in ("Coordinate callbacks", "Cancel waiting child", "Resolve foreground question"):
                 foreground = text == "Resolve foreground question"
                 tasks = [{"task": "Send a progress note"}, {"task": "Ask which color to use"}]
@@ -418,6 +433,10 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         assert "team fixture" in replies["allowed_read"]
         assert "policy denied" in replies["unsolicited_edit"]
         assert sample.read_text() == "team fixture"
+
+        # The first workspace-owned source can be below a settings-only startup scope.
+        assert run("--profile", "pinned", *common, "--session", "nested-scope",
+                   "--prompt", "Read the nested team file") == "Read the team file\n"
 
         assert run("--profile", "pinned", *common, "--session", "prompt-only",
                    "--prompt", "Use the host rule") == "complete\n"
@@ -719,7 +738,8 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 while output.read_text().count("complete\n") != 2 and time.monotonic() < end:
                     time.sleep(0.02)
                 assert output.read_text().count("complete\n") == 2
-                assert len(requests) == before + 1
+                assert len(requests) == before + 2
+                assert (root / "sample.txt").read_text() == "fixture history"
                 line("/job-status " + token)
                 end = time.monotonic() + 5
                 while output.read_text().count('"state":"running"') != 2 and time.monotonic() < end:
@@ -733,7 +753,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                     time.sleep(0.05)
                 assert '"state":"cancelled"' in output.read_text()
                 assert output.read_text().count("Job cancellation requested") == 2
-                assert len(requests) == before + 1
+                assert len(requests) == before + 2
                 line("/quit")
                 assert process.wait(timeout=8) == 0, diagnostic.read_text()
             finally:
@@ -825,6 +845,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
         assert prompt_text.index("Versioned prompt fragment.") < prompt_text.index("Second role fragment.")
         assert prompt_text.index("Second role fragment.") < prompt_text.index("First role fragment.")
         assert "stale-name" not in prompt_text and "edit_file" not in prompt_text
+        assert "side_effects_possible" not in prompt_text
 
         assert run("--profile", "main", "--session", "versioned", "--max-output-tokens", "99",
                    "--prompt", "Versioned explicit") == "complete\n"
