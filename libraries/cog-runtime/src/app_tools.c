@@ -327,9 +327,12 @@ static cog_result_t finish_launch(cog_cli_app_t *app,cog_result_t disposition,co
 static void preview_output(void *user, const char *text, size_t bytes)
 {
     cog_cli_app_t *app = user;
+    /* Raw workspace observation supplies the rolling tail after the preview fills. */
+    if (app->artifact_observed && app->artifact_total > live_tool_limit(app)) return;
     if (bytes > app->opts.max_tool_output_bytes - app->tool_preview_bytes) return;
     memcpy(app->result_storage + app->tool_preview_bytes, text, bytes);
     app->tool_preview_bytes += bytes;
+    app->tool_preview_dirty = true;
 }
 
 cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
@@ -337,14 +340,20 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
     *next = CLI_POLICY;
     if(app->runtime_owner!=NULL && app->runtime_owner->scope_replaced){app->runtime_owner->scope_replaced=false;return cli_execution_barrier(app,CLI_AFTER_TOOL_SAVE,CLI_POLICY,next);}
     if (app->terminal_result_pending) return app->tool_result_error;
-    if (app->execution != NULL && !app->tool_done &&
-        app->published_tool_bytes < app->tool_preview_bytes) {
-        app->published_tool_bytes = app->tool_preview_bytes;
+    if (app->execution != NULL && !app->tool_done && app->tool_preview_dirty) {
+        if (app->artifact_observed && app->artifact_total > live_tool_limit(app)) {
+            size_t bytes = live_tool_limit(app);
+            copy_tool_tail(app, app->result_storage, bytes);
+            preview_text(app->result_storage, bytes);
+            app->tool_preview_bytes = bytes;
+        }
+        app->tool_preview_dirty = false;
         app->display_sequence++;
         return cli_execution_barrier(app, CLI_AFTER_TEXT, CLI_TOOL, next);
     }
     if (app->execution != NULL && app->tool_done) {
-        app->tool_preview_bytes = app->published_tool_bytes = 0U;
+        app->tool_preview_bytes = 0U;
+        app->tool_preview_dirty = false;
         cog_toolkit_result_t result = {0};
         size_t required = 0U;
         /* Capture beyond the result prefix; record_result uses memmove. */
@@ -596,6 +605,10 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
     }
     app->tool_execution_started = true;
     app->effects = true;
+    if (app->runtime_config.stream_tool_output) {
+        app->display_sequence++;
+        return cli_execution_barrier(app, CLI_AFTER_TEXT, CLI_TOOL, next);
+    }
     *next = CLI_TOOL;
     return COG_OK;
 }

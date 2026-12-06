@@ -99,7 +99,8 @@ struct cog_cli_app {
     bool terminal_result_pending, result_node_added, assistant_pending;
     cog_message_status_t pending_assistant_status;
     cog_result_t assistant_error;
-    size_t pending_result_len, tool_preview_bytes, published_tool_bytes;
+    size_t pending_result_len, tool_preview_bytes;
+    bool tool_preview_dirty;
     unsigned char *artifact_data;
     unsigned char artifact_tail[2048];
     size_t artifact_size, artifact_total, artifact_tail_next;

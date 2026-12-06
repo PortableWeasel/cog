@@ -231,7 +231,12 @@ Retired/expired identities cannot gain new authority by retransmission.
 The projection is bounded and separate from execution. CGD1 snapshots contain
 visible active/incomplete state; CGR1 retention carries DATA/GAP/CURSOR; CGV1
 replacement anchors the canonical view. GAP requests atomic replacement, never
-model/tool replay. Prompt delivery must succeed before ASK can authorize work.
+model/tool replay. Machine attach stdout continues an accepted record at the
+unwritten suffix when its pipe briefly fills, with a one-second write deadline.
+The socket coordinator continues independently during that wait. Workspace tools
+publish a bounded live tail from the existing raw output observer. Terminal
+artifact storage and model-facing results retain their own limits. Prompt
+delivery must succeed before ASK can authorize work.
 
 Core reserves agent records, copied config and leased SPAWN/CANCEL intent
 events. Application dispatch executes locally or forwards to an authenticated

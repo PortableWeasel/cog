@@ -148,6 +148,7 @@ int main(int argc, char **argv)
     rc = cog_cli_host_options_open(&host_options, argc, argv, &status);
     if (rc == COG_ERROR_ABORTED) { rc = COG_OK; goto done; }
     if (rc != COG_OK) { status = 2; goto done; }
+    output.slots[0].wait_for_reader = host_options.client.json_input;
     bool explicit_selection = host_options.profile || host_options.agent ||
         (host_options.application.explicit_options & COG_CLI_OPT_MODEL);
     rc = cog_cli_project_select(&launch, &host_options);

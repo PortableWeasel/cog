@@ -4,6 +4,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
+#include <time.h>
 #include <stdint.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -15,16 +17,33 @@ static ssize_t output_write(void *cookie, const char *bytes, size_t length)
     if (slot->error != COG_OK || length > (size_t)SSIZE_MAX) {
         slot->error = COG_ERROR_IO; errno = EIO; return 0;
     }
-    ssize_t written = slot->socket ? send(slot->descriptor, bytes, length, MSG_DONTWAIT | MSG_NOSIGNAL) :
-        write(slot->descriptor, bytes, length);
-    if (written < 0 || (size_t)written != length) {
-        /* The accepted prefix is not replayable. Cookie writes report zero on
-           error; sticky state prevents libc flush/close from retrying it. */
-        slot->error = COG_ERROR_IO;
-        if (written >= 0) errno = EIO;
-        return 0;
+    size_t offset = 0;
+    int64_t deadline_ms = 0;
+    while (offset < length) {
+        const ssize_t written = slot->socket ?
+            send(slot->descriptor, bytes + offset, length - offset, MSG_DONTWAIT | MSG_NOSIGNAL) :
+            write(slot->descriptor, bytes + offset, length - offset);
+        if (written > 0) {
+            offset += (size_t)written;
+            if (offset == length) return (ssize_t)length;
+        } else if (written == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) break;
+        if (!slot->wait_for_reader) break;
+        /* Only the browser's attach process waits. Preserve the exact suffix
+           of this record while the gateway drains the prior pipe contents. */
+        struct timespec now;
+        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) break;
+        int64_t now_ms = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+        if (!deadline_ms) deadline_ms = now_ms + 1000;
+        if (now_ms >= deadline_ms) break;
+        struct pollfd sink = {.fd = slot->descriptor, .events = POLLOUT};
+        int ready = poll(&sink, 1, (int)(deadline_ms - now_ms));
+        if (ready == 0 || (ready < 0 && errno != EINTR) ||
+            (ready > 0 && (sink.revents & POLLOUT) == 0)) break;
     }
-    return written;
+    if (offset == length) return (ssize_t)length;
+    slot->error = COG_ERROR_IO;
+    errno = EIO;
+    return 0;
 }
 static int output_descriptor_close(void *cookie)
 {

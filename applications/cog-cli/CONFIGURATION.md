@@ -654,9 +654,9 @@ Zero acknowledges admission. A subsequent replacement shows execution.
 If a process disappears before its receipt arrives, treat that result as
 unknown. Reattach for a fresh view before accepting new explicit input.
 
-A foreground workspace tool that emits output can appear as an incomplete
-tool item with node ID `"0"` before its result commits. Its preview grows
-within the configured output capture limit. Each `agents` row identifies
+A started foreground tool appears as an incomplete tool item with node ID
+`"0"` before its result commits. The row begins empty. The row shows the latest workspace tool output
+up to 2,048 bytes or the configured capture limit, whichever is smaller. Each `agents` row identifies
 the child by agent ID, execution epoch and session ID (indices 0, 1 and 4).
 While the child runs, its status text (index 7) can show `Assistant: ` or
 `Tool: ` followed by the latest visible output. The whole status fits within

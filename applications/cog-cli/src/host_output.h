@@ -10,6 +10,7 @@ typedef struct cog_cli_host_output_slot {
     FILE *original, *stream;
     int descriptor;
     bool socket;
+    bool wait_for_reader; /**< Machine attach stdout permits bounded pipe backpressure. */
     cog_result_t error;
 } cog_cli_host_output_slot_t;
 /** Main-owned explicit lifetime; zero initialize. FILE constructors own their
@@ -31,9 +32,11 @@ typedef struct cog_cli_host_output {
  * flags are never changed. Unsupported descriptors or unavailable reopen fail
  * closed rather than falling back to a potentially blocking nonregular write.
  * GNU FILE constructors are explicit here. Fixed stdout buffering and unbuffered
- * stderr preserve checked flush/prompt semantics. Each write performs at most one
+ * stderr preserve checked flush/prompt semantics. By default each write performs at most one
  * write/send, never waits/retries/replays. Saturation, EINTR, short write or another
  * output error latches IO; later writes fail without re-sending accepted bytes.
+ * Machine attach stdout can resume a short write at the unwritten suffix for
+ * up to one second per stdio write. The coordinator runs independently.
  * No hard real-time guarantee is made for regular-file filesystem I/O.
  * @return OK; NULL_PTR; INVALID_STATE if already installed; NOMEM; IO. Failure
  * consumes only new resources and never changes the process standard FILEs.

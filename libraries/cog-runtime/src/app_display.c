@@ -28,7 +28,8 @@ cog_result_t cog_cli_app_display_snapshot(cog_cli_app_t *app, cog_cli_display_sn
         app->display_items[count++] = (cog_cli_display_item_t){0U,
             COG_MESSAGE_ROLE_ASSISTANT, app->assistant_pending ? app->pending_assistant_status : COG_MESSAGE_INCOMPLETE, app->text, app->text_len};
     }
-    if (app->execution != NULL && app->tool_preview_bytes > 0U && !app->terminal_result_pending) {
+    if (app->execution != NULL && app->tool_execution_started && app->runtime_config.stream_tool_output &&
+        !app->tool_done && !app->terminal_result_pending) {
         if (count == CLI_NODES + 1U) return COG_ERROR_LIMIT;
         app->display_items[count++] = (cog_cli_display_item_t){0U,
             COG_MESSAGE_ROLE_TOOL, COG_MESSAGE_INCOMPLETE, app->result_storage, app->tool_preview_bytes};

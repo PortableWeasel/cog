@@ -259,7 +259,9 @@ typedef struct cog_runtime_config {
      */
     uint32_t background_job_timeout_ms;
     /** Publish transient incomplete TOOL rows (node_id zero) as foreground tools
-     * produce output. A committed result replaces the preview. Default off. */
+     * run. The row starts empty and includes the newest observed workspace output
+     * even when the terminal capture fills. A committed result replaces the preview.
+     * Default off. */
     bool stream_tool_output;
     /** Reserve storage for host changes to tool availability on a local runtime. */
     bool mutable_tool_availability;

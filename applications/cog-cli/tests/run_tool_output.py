@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 sys.dont_write_bytecode = True
 from run_headless_local import replacements, wait_for
@@ -17,6 +18,11 @@ results, children, requests = {}, {}, []
 retention = 4 * 1024 * 1024
 payloads = {letter: ("BEGIN-" + letter).encode() + letter.encode() * size + ("END-" + letter).encode()
             for letter, size in (("a", 2 * 1024 * 1024), ("b", retention + 113))}
+
+# Put an identifiable split UTF-8 boundary and a distinct marker beyond capture.
+for letter, raw in payloads.items():
+    marker = ("☃" * 800 + "-late-" + letter).encode()
+    payloads[letter] = raw[:20000] + marker + raw[20000:]
 
 meeting = threading.Barrier(2)
 finish_children = threading.Event()
@@ -40,7 +46,11 @@ class Model(http.server.BaseHTTPRequestHandler):
         elif content in ("inspect a", "inspect b"):
             letter = content[-1]
             meeting.wait(timeout=12)
-            command = f"head -c 2048 {letter}.bin; {wait_for_release}; tail -c +2049 {letter}.bin; exit 7"
+            boundary = payloads[letter].index(("-late-" + letter).encode()) + len("-late-" + letter)
+            command = (f"head -c 2048 {letter}.bin; {wait_for_release}; "
+                       f"dd if={letter}.bin iflag=skip_bytes,count_bytes bs=32768 skip=2048 "
+                       f"count={boundary-2048} status=none; "
+                       f"while [ ! -f release-tail ]; do sleep 0.05; done; tail -c +{boundary+1} {letter}.bin; exit 7")
             delta = tool("run_command", {"command": command}, "same-id")
         elif last.get("tool_call_id") == "same-id":
             letter = next(m["content"][-1] for m in rows if m.get("content") in ("inspect a", "inspect b"))
@@ -65,9 +75,10 @@ class Model(http.server.BaseHTTPRequestHandler):
             delta = {"content": "Both inspected"}
         elif content == "Still there?":
             delta = tool("run_command", {"command":
-                "printf root-first; while [ ! -f release-root ]; do sleep 0.05; done; printf root-last"}, "root-call")
+                "while [ ! -f release-start ]; do sleep 0.05; done; head -c 24576 a.bin; printf root-late; "
+                "while [ ! -f release-root ]; do sleep 0.05; done; printf root-last"}, "root-call")
         elif last.get("tool_call_id") == "root-call":
-            assert "root-firstroot-last" in content
+            assert "root-lateroot-last" in content
             delta = {"content": "Still here"}
         else:
             raise AssertionError(last)
@@ -112,7 +123,16 @@ with tempfile.TemporaryDirectory(prefix="out-", dir=build) as tmp, \
         wait_for((root / "ui").exists, [host])
         views = root / "views"
         with views.open("w") as output, subprocess.Popen([cli, "--attach", "ui", "--attach-json"], stdin=subprocess.PIPE,
-                cwd=root, env=env, stdout=output, text=True) as controller:
+                cwd=root, env=env, stdout=subprocess.PIPE, pipesize=4096, text=True) as controller:
+            # Each replacement can exceed one kernel pipe capacity. A browser
+            # attachment must deliver exactly one complete JSON line after it drains.
+            def copy_records():
+                for line in controller.stdout:
+                    output.write(line)
+                    output.flush()
+                    time.sleep(0.015)
+            drain = threading.Thread(target=copy_records)
+            drain.start()
             try:
                 wait_for(lambda: replacements(views), [host, controller])
                 for prompt, expected in (("Run two inspectors", "Both inspected"), ("Still there?", "Still here")):
@@ -122,23 +142,33 @@ with tempfile.TemporaryDirectory(prefix="out-", dir=build) as tmp, \
                         def previews(prefix):
                             return {row[4]: row[7] for view in replacements(views)
                                     for row in view["agents"] if row[5] == 1 and row[7].startswith(prefix)}
-                        wait_for(lambda: len(previews("Tool: ")) == 2, [host, controller])
+                        wait_for(lambda: {v[-1] for v in previews("Tool: ").values()} == {"a", "b"}, [host, controller])
                         tool_tails = previews("Tool: ")
                         assert {v[-1] for v in tool_tails.values()} == {"a", "b"}
                         assert all(len(v.encode()) <= 1023 for v in tool_tails.values())
                         (root / "release-output").touch()
+                        wait_for(lambda: all(previews("Tool: ").get(child, "").endswith("☃-late-" + text[-1])
+                                             for child, text in tool_tails.items()), [host, controller])
+                        (root / "release-tail").touch()
                         wait_for(lambda: len(previews("Assistant: Inspecting ")) == 2, [host, controller])
                         for child, reply in previews("Assistant: Inspecting ").items():
                             assert reply[-1] == tool_tails[child][-1]
                         finish_children.set()
                     else:
-                        wait_for(lambda: any(["0", 3, 1, "root-first"] in view["items"]
-                                             for view in replacements(views)), [host, controller])
+                        def root_output(check):
+                            return any(row[:3] == ["0", 3, 1] and check(row[3])
+                                       for view in replacements(views) if any(item[3] == prompt for item in view["items"])
+                                       for row in view["items"])
+                        wait_for(lambda: root_output(lambda text: text == ""), [host, controller])
+                        (root / "release-start").touch()
+                        wait_for(lambda: root_output(lambda text: text.endswith("root-late")), [host, controller])
                         (root / "release-root").touch()
                     wait_for(lambda: any(item[1:] == [2, 0, expected] for row in replacements(views)
                                          for item in row["items"]), [host, controller], 32)
             finally:
                 controller.terminate()
+                controller.wait(timeout=10)
+                drain.join(timeout=5)
     finally:
         finish_children.set()
         host.terminate()

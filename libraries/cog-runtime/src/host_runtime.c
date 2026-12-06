@@ -2149,7 +2149,7 @@ size_t cli_child_progress(const cog_cli_app_t *app, char *status, size_t capacit
 {
     const char *prefix, *text;
     size_t bytes;
-    if (app->execution && app->tool_preview_bytes && !app->terminal_result_pending) {
+    if (app->execution && app->tool_execution_started && !app->tool_done && !app->terminal_result_pending) {
         prefix = "Tool: ";
         text = app->result_storage;
         bytes = app->tool_preview_bytes;
@@ -2163,7 +2163,7 @@ size_t cli_child_progress(const cog_cli_app_t *app, char *status, size_t capacit
     size_t budget = capacity - prefix_len - 1U;
     size_t start = bytes > budget ? bytes - budget : 0U;
     while (start < bytes && ((unsigned char)text[start] & 0xc0U) == 0x80U) ++start;
-    if (start == bytes) return 0U;
+    if (bytes && start == bytes) return 0U;
     memcpy(status, prefix, prefix_len);
     memcpy(status + prefix_len, text + start, bytes - start);
     size_t length = prefix_len + bytes - start;

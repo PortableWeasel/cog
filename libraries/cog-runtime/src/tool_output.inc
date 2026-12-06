@@ -3,6 +3,12 @@
  * a separate rolling tail so the final diagnostic survives a full quota. */
 #define TOOL_PREVIEW_BYTES 4096U
 
+static size_t live_tool_limit(const cog_cli_app_t *app)
+{
+    return app->opts.max_tool_output_bytes < sizeof(app->artifact_tail) ?
+        app->opts.max_tool_output_bytes : sizeof(app->artifact_tail);
+}
+
 static void capture_tool_bytes(void *user, const void *buffer, size_t bytes)
 {
     cog_cli_app_t *app = user;
@@ -23,6 +29,18 @@ static void capture_tool_bytes(void *user, const void *buffer, size_t bytes)
         memcpy(app->artifact_tail, data + first, bytes - first);
         app->artifact_tail_next = (app->artifact_tail_next + bytes) % cap;
     }
+    if (app->runtime_config.stream_tool_output && app->artifact_total > live_tool_limit(app))
+        app->tool_preview_dirty = true;
+}
+
+static void copy_tool_tail(const cog_cli_app_t *app, char *destination, size_t bytes)
+{
+    size_t cap = sizeof(app->artifact_tail);
+    size_t start = (app->artifact_tail_next + cap - bytes) % cap;
+    size_t first = cap - start;
+    if (first > bytes) first = bytes;
+    memcpy(destination, app->artifact_tail + start, first);
+    memcpy(destination + first, app->artifact_tail, bytes - first);
 }
 
 static size_t tool_preview_limit(const cog_cli_app_t *app)
@@ -101,12 +119,7 @@ static cog_result_t summarize_tool_output(cog_cli_app_t *app, const char *output
         at += sizeof(omitted)-1U;
     }
     if (streamed && tail) {
-        size_t cap = sizeof(app->artifact_tail);
-        size_t start = (app->artifact_tail_next + cap - tail) % cap;
-        size_t first = cap - start;
-        if (first > tail) first = tail;
-        memcpy(preview + at, app->artifact_tail + start, first);
-        memcpy(preview + at + first, app->artifact_tail, tail - first);
+        copy_tool_tail(app, preview + at, tail);
     } else if (tail) memcpy(preview + at, output + length - tail, tail);
     preview_text(preview + at, tail);
     *preview_size = at + tail;
