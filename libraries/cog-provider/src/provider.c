@@ -14,7 +14,9 @@ cog_result_t cog_provider_request_validate(const cog_provider_request_t *r)
 {
     if (r == NULL)
         return COG_ERROR_NULL_PTR;
-    if (r->model_id == NULL || r->model_id[0] == '\0' ||
+    const uint32_t outputs = COG_MODEL_CAPABILITY_TEXT_OUTPUT | COG_MODEL_CAPABILITY_IMAGE_OUTPUT |
+                             COG_MODEL_CAPABILITY_AUDIO_OUTPUT | COG_MODEL_CAPABILITY_VIDEO_OUTPUT;
+    if ((r->requested_outputs & ~outputs) || r->model_id == NULL || r->model_id[0] == '\0' ||
         (r->messages == NULL && r->message_count != 0U) ||
         (r->tools_json == NULL && r->tools_json_len != 0U) ||
         !isfinite(r->temperature) || r->temperature < 0.0f ||

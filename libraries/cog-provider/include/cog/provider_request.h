@@ -16,6 +16,7 @@
 #define COG_PROVIDER_REQUEST_H
 
 #include <cog/message.h>
+#include <cog/model_capabilities.h>
 #include <cog/result.h>
 
 #include <stdbool.h>
@@ -38,6 +39,15 @@ typedef enum cog_finish_reason {
     COG_FINISH_REASON_CONTENT_FILTER, /**< Provider refused/filtered output. */
     COG_FINISH_REASON_CANCELLED,     /**< Explicit cancellation. */
 } cog_finish_reason_t;
+
+/** @brief Read a bounded range of an immutable, session-authorized asset.
+ * Used synchronously during preflight and send, potentially several times.
+ * On success write 1..capacity bytes starting at offset, or zero only at EOF.
+ * Implementations propagate storage errors and never retain the destination.
+ * The caller keeps the resolver and its session alive until the request has
+ * finished encoding. The provider never takes ownership of the context. */
+typedef cog_result_t (*cog_provider_media_read_t)(void *context, const char *asset_id,
+    uint64_t offset, void *destination, size_t capacity, size_t *written);
 
 /**
  * @brief Request sent to a provider.
@@ -105,6 +115,13 @@ typedef struct cog_provider_request {
      * Zero is permitted only for legacy/mock generations; values are not reused
      * while an older generation remains live. */
     uint64_t configuration_generation;
+
+    /** Zero preserves the adapter's legacy text default. Explicit outputs are
+     * a bitwise union of COG_MODEL_CAPABILITY_{TEXT,IMAGE,AUDIO,VIDEO}_OUTPUT.
+     * Each adapter validates the combination against its exact operation and model. */
+    uint32_t requested_outputs;
+    cog_provider_media_read_t media_read; /**< Required for external media parts. */
+    void *media_context; /**< Borrowed by media_read during preflight and send. */
 } cog_provider_request_t;
 
 /**
@@ -164,7 +181,8 @@ typedef enum cog_provider_delta_kind {
     COG_PROVIDER_DELTA_TOOL_END,
     COG_PROVIDER_DELTA_OPAQUE,
     COG_PROVIDER_DELTA_USAGE,
-    COG_PROVIDER_DELTA_FINISH
+    COG_PROVIDER_DELTA_FINISH,
+    COG_PROVIDER_DELTA_MEDIA /**< One complete bounded binary asset, pending FINISH. */
 } cog_provider_delta_kind_t;
 
 /**
@@ -190,12 +208,13 @@ typedef struct cog_provider_delta {
     size_t tool_index;
     const char *tool_call_id; /**< BEGIN/ARGUMENTS/END identity. */
     const char *tool_name;    /**< BEGIN name; NULL otherwise. */
-    const char *data;         /**< TEXT or ARGUMENTS bytes; may be empty. */
+    const char *data;         /**< TEXT, ARGUMENTS or binary MEDIA bytes. Use data_len. */
     size_t data_len;
     cog_message_opaque_t opaque;
     cog_usage_t usage;
     cog_finish_reason_t finish_reason;
     cog_result_t outcome;     /**< FINISH only; COG_OK, ABORTED or failure. */
+    const char *media_type;   /**< MEDIA only, NUL-terminated MIME type in caller storage. */
 } cog_provider_delta_t;
 
 /**

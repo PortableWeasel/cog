@@ -14,6 +14,7 @@ add_library(cog-provider
     src/endpoint.c
     src/openrouter.c
     src/openrouter_codec.c
+    src/openrouter_media.c
     src/provider_prompt.c
     src/openrouter_prompt.c
     $<TARGET_OBJECTS:cog-provider-yyjson>

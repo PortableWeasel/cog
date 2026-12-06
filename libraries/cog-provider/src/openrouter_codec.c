@@ -274,6 +274,14 @@ cog_result_t or_encode(or_provider *p, const cog_provider_request_t *r,
         !add(d, root, "stream", yyjson_mut_bool(d, r->stream)) ||
         !add(d, root, p->standard ? "max_completion_tokens" : "max_tokens", cap))
         goto end;
+    if (r->requested_outputs) {
+        yyjson_mut_val *outputs = yyjson_mut_obj_add_arr(d, root, "modalities");
+        if (!outputs ||
+            ((r->requested_outputs & COG_MODEL_CAPABILITY_TEXT_OUTPUT) &&
+             !yyjson_mut_arr_add_str(d, outputs, "text")) ||
+            ((r->requested_outputs & COG_MODEL_CAPABILITY_IMAGE_OUTPUT) &&
+             !yyjson_mut_arr_add_str(d, outputs, "image"))) goto end;
+    }
     if (!p->standard) {
         yyjson_mut_val *reasoning = yyjson_mut_obj(d);
         if (!add(d, reasoning, "enabled", yyjson_mut_false(d)) ||
@@ -318,9 +326,15 @@ cog_result_t or_encode(or_provider *p, const cog_provider_request_t *r,
         const char *role = p->standard && m->role == COG_MESSAGE_ROLE_SYSTEM
                          ? "developer" : roles[m->role];
         yyjson_mut_val *msg = yyjson_mut_obj(d);
+        yyjson_mut_val *content = NULL;
+        if (m->part_count) {
+            rc = or_media_content(p, r, m, d, &content);
+            if (rc != COG_OK) goto end;
+            rc = COG_ERROR_LIMIT;
+        } else content = str(d, m->content, m->content_len);
         if (!yyjson_mut_arr_append(messages, msg) ||
             !add(d, msg, "role", yyjson_mut_str(d, role)) ||
-            !add(d, msg, "content", str(d, m->content, m->content_len)))
+            !add(d, msg, "content", content))
             goto end;
         if (m->name != NULL &&
             !add(d, msg, "name", str(d, m->name, strlen(m->name))))
@@ -587,7 +601,7 @@ cog_result_t or_decode(or_provider *p, const char *s, size_t n)
     cog_result_t rc = or_json_read(p, s, n, &d);
     if (rc != COG_OK)
         return rc;
-    yyjson_val *root = yyjson_doc_get_root(d), *text = NULL;
+    yyjson_val *root = yyjson_doc_get_root(d), *text = NULL, *images = NULL;
     rc = COG_ERROR_PROTOCOL;
     if (!yyjson_is_obj(root))
         goto end;
@@ -619,12 +633,23 @@ cog_result_t or_decode(or_provider *p, const char *s, size_t n)
              memchr(yyjson_get_str(text), 0, yyjson_get_len(text)) != NULL))
             goto end;
         size_t tn = yyjson_is_str(text) ? yyjson_get_len(text) : 0U;
+        images = yyjson_obj_get(delta, "images");
+        if (images && !yyjson_is_null(images) && !yyjson_is_arr(images)) goto end;
+        if (yyjson_arr_size(images) && !(p->requested_outputs & COG_MODEL_CAPABILITY_IMAGE_OUTPUT)) {
+            rc = COG_ERROR_UNSUPPORTED;
+            goto end;
+        }
+        yyjson_val *audio = yyjson_obj_get(delta, "audio");
+        if (audio && !yyjson_is_null(audio)) {
+            rc = COG_ERROR_UNSUPPORTED;
+            goto end;
+        }
         yyjson_val *tools = yyjson_obj_get(delta, "tool_calls");
         if (tools != NULL && !yyjson_is_null(tools) && !yyjson_is_arr(tools))
             goto end;
         yyjson_val *opaque = yyjson_obj_get(delta, "reasoning_details");
         if (p->finish_seen &&
-            (tn != 0U || yyjson_arr_size(tools) != 0U || opaque != NULL))
+            (tn != 0U || yyjson_arr_size(tools) != 0U || yyjson_arr_size(images) != 0U || opaque != NULL))
             goto end;
         /* Unknown explicit continuation/signature channels are not discarded.
          */
@@ -751,6 +776,12 @@ cog_result_t or_decode(or_provider *p, const char *s, size_t n)
     }
     else
         rc = COG_OK;
+    if (rc == COG_OK && yyjson_arr_size(images)) {
+        yyjson_arr_iter_init(images, &p->image_iter);
+        p->image_doc = d;
+        d = NULL;
+        rc = or_emit_image(p);
+    }
 end:
     yyjson_doc_free(d);
     return rc;

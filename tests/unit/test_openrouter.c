@@ -1132,8 +1132,135 @@ static void request_budget(void)
     assert(cog_provider_send(p, &r) == COG_ERROR_LIMIT && net_calls == before);
     stop(p);
 }
+static const unsigned char fixture_png[] = {
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
+        0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x10, 0x54, 0x32, 0x06,
+        0x00, 0x00, 0xae, 0x00, 0x67, 0x15, 0x1e, 0xa1, 0x5f, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    };
+static const unsigned char fixture_wave[] = {
+        0x52, 0x49, 0x46, 0x46, 0x26, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45,
+        0x66, 0x6d, 0x74, 0x20, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+        0xc0, 0x5d, 0x00, 0x00, 0x80, 0xbb, 0x00, 0x00, 0x02, 0x00, 0x10, 0x00,
+        0x64, 0x61, 0x74, 0x61, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+static const unsigned char fixture_mp4[] = {
+        0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d,
+        0x00, 0x00, 0x02, 0x00, 0x69, 0x73, 0x6f, 0x6d, 0x69, 0x73, 0x6f, 0x32,
+    };
+static const char media_id[] = "0123456789abcdef0123456789abcdef";
+
+static cog_result_t read_fixture(void *context, const char *id, uint64_t position, void *dst,
+                                 size_t capacity, size_t *written)
+{
+    size_t *reads = context;
+    ++*reads;
+    const unsigned char *asset = fixture_png;
+    size_t count = sizeof(fixture_png);
+    if (!strcmp(id,"00000000000000000000000000000002")) { asset = fixture_wave; count = sizeof(fixture_wave); }
+    else if (!strcmp(id,"00000000000000000000000000000003")) { asset = fixture_mp4; count = sizeof(fixture_mp4); }
+    else assert(!strcmp(id, media_id));
+    if (position > count) return COG_ERROR_INVALID_ARG;
+    size_t n = count - (size_t)position;
+    if (n > capacity) n = capacity;
+    if (n > 2U) n = 2U; /* Short reads, including across base64 triples. */
+    memcpy(dst, asset + position, n);
+    *written = n;
+    return COG_OK;
+}
+
+static void media_turn(void)
+{
+    static const char both[] = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"image\","
+        "\"images\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQVDIGAACuAGcVHqFfAAAAAElFTkSuQmCC\"}},"
+        "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,/9j/\"}}]},"
+        "\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    cog_message_part_t parts[] = {
+        {.kind=COG_PART_TEXT,.text="first",.text_len=5},
+        {.kind=COG_PART_IMAGE,.mime_type="image/png",.asset_id=media_id,.byte_size=sizeof(fixture_png)},
+        {.kind=COG_PART_TEXT,.text="second",.text_len=6},
+        {.kind=COG_PART_AUDIO,.mime_type="audio/wav",.asset_id="00000000000000000000000000000002",.byte_size=sizeof(fixture_wave)},
+        {.kind=COG_PART_VIDEO,.mime_type="video/mp4",.asset_id="00000000000000000000000000000003",.byte_size=sizeof(fixture_mp4)}
+    };
+    size_t reads = 0;
+    cog_message_t message = {.role=COG_MESSAGE_ROLE_USER,.parts=parts,.part_count=5};
+    cog_provider_request_t r = request;
+    r.messages = &message;
+    r.message_count = 1;
+    r.media_context = &reads;
+    r.media_read = read_fixture;
+    r.requested_outputs = COG_MODEL_CAPABILITY_TEXT_OUTPUT | COG_MODEL_CAPABILITY_IMAGE_OUTPUT;
+
+    cog_provider_t *p = NULL;
+    cog_model_t offering = model;
+    cog_model_table_t table = {&offering,1};
+    cog_endpoint_t target = endpoint;
+    target.models = &table;
+    assert(cog_provider_connect(&target,&p)==COG_OK);
+    expect_preflight(p,&r,COG_PROVIDER_PREFLIGHT_COMPLETE,COG_ERROR_UNSUPPORTED);
+    assert(!reads);
+    stop(p);
+    offering.capabilities |= COG_MODEL_MEDIA_CAPABILITIES | COG_MODEL_CAPABILITY_TEXT_OUTPUT;
+    assert(cog_provider_connect(&target,&p)==COG_OK);
+    parts[4].mime_type = "video/unknown";
+    expect_preflight(p,&r,COG_PROVIDER_PREFLIGHT_COMPLETE,COG_ERROR_UNSUPPORTED);
+    assert(!reads);
+    parts[4].mime_type = "video/mp4";
+    parts[1].byte_size = UINT64_MAX;
+    expect_preflight(p,&r,COG_PROVIDER_PREFLIGHT_COMPLETE,COG_ERROR_LIMIT);
+    assert(!reads);
+    parts[1].byte_size = sizeof(fixture_png) - 1U;
+    expect_preflight(p,&r,COG_PROVIDER_PREFLIGHT_COMPLETE,COG_ERROR_PROTOCOL);
+    parts[1].byte_size = sizeof(fixture_png);
+    expect_preflight(p,&r,COG_PROVIDER_PREFLIGHT_COMPLETE,COG_OK);
+    wire = both; wire_len = strlen(wire); fragment = 3U; fixture_now = 0U;
+    forbid_alloc = true;
+    assert(cog_provider_send(p,&r)==COG_OK);
+    assert(strstr(captured,"\"modalities\":[\"text\",\"image\"]"));
+    const char *first = strstr(captured,"\"text\":\"first\"");
+    const char *img = strstr(captured,"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQVDIGAACuAGcVHqFfAAAAAElFTkSuQmCC");
+    const char *second = strstr(captured,"\"text\":\"second\"");
+    const char *audio = strstr(captured,"\"input_audio\":{\"data\":\"UklGRiYAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQIAAAAAAA==\",\"format\":\"wav\"}");
+    const char *video = strstr(captured,"data:video/mp4;base64,AAAAGGZ0eXBpc29tAAACAGlzb21pc28y");
+    assert(first && img && second && audio && video && first < img && img < second && second < audio && audio < video);
+    char bytes[256];
+    cog_provider_delta_t d = obtain(p,bytes,sizeof(bytes));
+    assert(d.kind == COG_PROVIDER_DELTA_TEXT && !strcmp(d.data,"image"));
+    size_t required = 0;
+    uint64_t deadline;
+    assert(cog_provider_poll(p,++fixture_now,&deadline)==COG_OK);
+    assert(cog_provider_next(p,&d,bytes,1,&required)==COG_ERROR_OVERFLOW && required > sizeof(fixture_png));
+    d = obtain(p,bytes,sizeof(bytes));
+    assert(d.kind == COG_PROVIDER_DELTA_MEDIA && !strcmp(d.media_type,"image/png"));
+    assert(d.data_len == sizeof(fixture_png) && !memcmp(d.data,fixture_png,d.data_len));
+    d = obtain(p,bytes,sizeof(bytes));
+    assert(d.kind == COG_PROVIDER_DELTA_MEDIA && !strcmp(d.media_type,"image/jpeg") && d.data_len==3);
+    d = obtain(p,bytes,sizeof(bytes));
+    assert(d.kind == COG_PROVIDER_DELTA_FINISH && d.outcome==COG_OK);
+    stop(p);
+
+    static const char *const invalid_urls[] = {"https://host.invalid/signed?token=x",
+        "data:image/png;base64,iVBORw0KGg=A", "data:image/webp;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQVDIGAACuAGcVHqFfAAAAAElFTkSuQmCC"};
+    for (size_t i=0; i<sizeof(invalid_urls)/sizeof(invalid_urls[0]); ++i) {
+        char body[512];
+        int n = snprintf(body,sizeof(body),"{\"choices\":[{\"index\":0,\"message\":{\"images\":[{"
+            "\"image_url\":{\"url\":\"%s\"}}]},\"finish_reason\":\"stop\"}]}",invalid_urls[i]);
+        assert(n > 0 && (size_t)n < sizeof(body));
+        wire=body; wire_len=(size_t)n; fragment=29; fixture_now=0;
+        r.stream=false;
+        assert(cog_provider_connect(&target,&p)==COG_OK);
+        assert(cog_provider_send(p,&r)==COG_OK);
+        d=obtain(p,bytes,sizeof(bytes));
+        assert(d.kind==COG_PROVIDER_DELTA_FINISH && d.outcome==(i==0 ? COG_ERROR_UNSUPPORTED : COG_ERROR_PROTOCOL));
+        stop(p);
+    }
+}
+
 int main(void)
 {
+    media_turn();
     allocation_counter_control();
     request_budget();
     opaque_recognized_fields();

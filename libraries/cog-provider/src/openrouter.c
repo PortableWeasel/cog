@@ -28,6 +28,8 @@ void or_fail(or_provider *p, cog_result_t code, cog_provider_error_kind_t kind,
     if (p->terminal)
         return;
     release_request(p);
+    yyjson_doc_free(p->image_doc);
+    p->image_doc = NULL;
     p->finalizing = false;
     p->terminal = true;
     p->outcome = code;
@@ -57,6 +59,7 @@ static cog_result_t disconnect(cog_provider_t *base)
     if (p == NULL)
         return COG_OK;
     release_request(p);
+    yyjson_doc_free(p->image_doc);
     if (p->opaque_doc != NULL)
         yyjson_mut_doc_free(p->opaque_doc);
     if (p->tools != NULL)
@@ -290,7 +293,8 @@ static cog_result_t compatibility(or_provider *p, const cog_provider_request_t *
         (r->tools_json != NULL &&
          !cog_model_has_capability(*model, COG_MODEL_CAPABILITY_TOOLS)))
         return COG_ERROR_UNSUPPORTED;
-    return request_headers(p, NULL);
+    rc = or_media_compatibility(p, r, *model);
+    return rc == COG_OK ? request_headers(p, NULL) : rc;
 }
 static cog_result_t preflight(cog_provider_t *base,
     const cog_provider_request_t *r, cog_provider_preflight_stage_t stage)
@@ -376,6 +380,7 @@ static cog_result_t send_request(cog_provider_t *base,
     p->used_next = false;
     p->used_receive = false;
     p->stream = r->stream;
+    p->requested_outputs = r->requested_outputs;
     p->line_len = 0U;
     p->frame_len = 0U;
     p->body_offset = 0U;
@@ -408,6 +413,8 @@ static size_t needed(const cog_provider_delta_t *d)
     if (d->opaque.namespace_id != NULL)
         n += strlen(d->opaque.namespace_id) + 1U + strlen(d->opaque.format) +
              1U + d->opaque.size;
+    if (d->media_type != NULL)
+        n += strlen(d->media_type) + 1U;
     if (d->usage.currency != NULL)
         n += strlen(d->usage.currency) + 1U;
     return n;
@@ -445,6 +452,7 @@ static void copy_item(cog_provider_delta_t *out, const cog_provider_delta_t *in,
         out->opaque.data = (const unsigned char *)b;
         b += in->opaque.size;
     }
+    COPY_STR(media_type);
     COPY_STR(usage.currency);
 #undef COPY_STR
 }
@@ -539,6 +547,13 @@ static cog_result_t poll_provider(cog_provider_t *base, uint64_t now,
         return rc;
     if (!p->active || p->terminal)
         return COG_OK;
+    if (p->image_doc) {
+        rc = or_emit_image(p);
+        if (rc != COG_OK)
+            or_fail(p, rc, rc == COG_ERROR_LIMIT ? COG_PROVIDER_ERROR_CAPACITY : COG_PROVIDER_ERROR_PROTOCOL, 0, 0U);
+        *deadline = now;
+        return COG_OK;
+    }
     if (p->finalizing)
     {
         rc = or_expand(p);
@@ -730,9 +745,11 @@ static cog_result_t receive(cog_provider_t *base, cog_provider_response_t *r)
     cog_result_t rc = cog_provider_response_validate(r);
     if (rc != COG_OK)
         return rc;
-    p->used_receive = true;
     if (!p->active)
         return COG_ERROR_INVALID_STATE;
+    if (p->requested_outputs & ~(uint32_t)COG_MODEL_CAPABILITY_TEXT_OUTPUT)
+        return COG_ERROR_UNSUPPORTED;
+    p->used_receive = true;
     if (p->item_ready)
     {
         if (p->item.kind != COG_PROVIDER_DELTA_TEXT)
