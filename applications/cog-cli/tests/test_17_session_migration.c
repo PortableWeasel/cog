@@ -107,6 +107,19 @@ static bool owner_equal(cog_store_owner_t a,cog_store_owner_t b)
 {return a.epoch==b.epoch && a.instance_id==b.instance_id;}
 static bool worker_equal(cog_worker_id_t a,cog_worker_id_t b)
 {return a.incarnation==b.incarnation && a.number==b.number;}
+static cog_result_t media_command(headless_fixture_t *fixture, session_client_t *client, const char *json)
+{
+    uint64_t previous = client->client->last_input_serial;
+    uint64_t deadline = headless_fixture_clock_ms() + 4000U;
+    cog_result_t rc = session_write(client,json);
+    while (rc == COG_OK && headless_fixture_clock_ms() < deadline) {
+        rc = session_tick(fixture,client,NULL);
+        if (rc == COG_OK && client->client->last_input_serial > previous &&
+            client->client->requests[0].phase == CLI_CLIENT_REQUEST_ACKED)
+            return client->client->final_input_result;
+    }
+    return rc == COG_OK ? COG_ERROR_TIMEOUT : rc;
+}
 int main(int argc,char **argv)
 {
     headless_fixture_t f={0};session_client_t client={.input={-1,-1}};
@@ -117,10 +130,12 @@ int main(int argc,char **argv)
     CHECK(timeout || strcmp(argv[7],"migration")==0);
     const char *paths[6]={argv[1],argv[2],argv[3],argv[4],argv[5],argv[6]};
     CHECK(headless_fixture_init(&f,paths,1U,1U)==COG_OK);
+    f.options.explicit_options |= COG_CLI_OPT_MODEL_MODALITIES;
+    f.options.model_modalities = COG_MODEL_CAPABILITY_IMAGE_INPUT;
     f.config.shutdown_ms=timeout?3000U:15000U;
     primary=headless_fixture_open(&f);CHECK(primary==COG_OK);CHECK(headless_fixture_ready(&f,10000U)==COG_OK);
     char output[4096];CHECK(snprintf(output,sizeof(output),"%s/migration.ndjson",argv[4])>0);
-    CHECK(session_client_open(&client,f.ui_path,output,false)==COG_OK);
+    CHECK(session_client_open_mode(&client,f.ui_path,output,false,true)==COG_OK);
     uint64_t deadline=headless_fixture_clock_ms()+3000U;
     while(!session_online(&f,&client) && headless_fixture_clock_ms()<deadline){primary=session_tick(&f,&client,NULL);CHECK(primary==COG_OK);}
     CHECK(session_online(&f,&client));
@@ -188,7 +203,41 @@ int main(int argc,char **argv)
             while(!session_online(&f,&client) && headless_fixture_clock_ms()<deadline){primary=session_tick(&f,&client,NULL);CHECK(primary==COG_OK);}
             CHECK(session_online(&f,&client) && strcmp(client.client->session,identity)==0 && client.client->replay_generation==generation);
         }
-        char task[64],expected[64];CHECK(snprintf(task,sizeof(task),"turn %u\n",turn)>0);CHECK(snprintf(expected,sizeof(expected),"TURN_DONE_%u",turn)>0);
+        char task[256], expected[64];
+        if (turn == 1U) {
+            /* Attach a fresh negotiated observer after the remote worker owns the session. */
+            session_client_t watcher = {.input={-1,-1}};
+            char path[4096];
+            CHECK(snprintf(path,sizeof(path),"%s/remote-watch.ndjson",argv[4])>0);
+            CHECK(session_client_open_mode(&watcher,f.ui_path,path,true,true)==COG_OK);
+            deadline=headless_fixture_clock_ms()+4000U;
+            while (!session_online(&f,&watcher) && headless_fixture_clock_ms()<deadline) {
+                primary=session_tick(&f,&client,&watcher);
+                CHECK(primary==COG_OK);
+            }
+            bool negotiated = watcher.client->media_protocol &&
+                (watcher.client->media_capabilities & COG_MODEL_CAPABILITY_IMAGE_INPUT);
+            CHECK(session_client_close(&watcher,COG_OK)==COG_OK && negotiated);
+            /* Stage a real PNG on the remote executor. Reconnecting the same
+             * lease between chunks must preserve the writer and its offset. */
+            const char *begin = "{\"type\":\"media-begin\",\"upload\":\"0123456789abcdef0123456789abcdef\",\"mime\":\"image/png\",\"bytes\":69}\n";
+            primary=media_command(&f,&client,begin); CHECK(primary==COG_OK);
+            primary=media_command(&f,&client,"{\"type\":\"media-chunk\",\"upload\":\"0123456789abcdef0123456789abcdef\",\"offset\":0,\"hex\":\"89504e470d0a1a0a\"}\n");
+            CHECK(primary==COG_OK);
+            CHECK(session_disconnect(&client)==COG_OK);
+            deadline=headless_fixture_clock_ms()+4000U;
+            do { primary=session_tick(&f,&client,NULL); CHECK(primary==COG_OK); }
+            while (!session_online(&f,&client) && headless_fixture_clock_ms()<deadline);
+            CHECK(session_online(&f,&client));
+            primary=media_command(&f,&client,"{\"type\":\"media-chunk\",\"upload\":\"0123456789abcdef0123456789abcdef\",\"offset\":8,\"hex\":\"0000000d4948445200000001000000010802000000907753de0000000c49444154789c636060f80f00010301000889c2ec0000000049454e44ae426082\"}\n");
+            CHECK(primary==COG_OK);
+            primary=media_command(&f,&client,"{\"type\":\"media-finish\",\"upload\":\"0123456789abcdef0123456789abcdef\"}\n");
+            CHECK(primary==COG_OK);
+        }
+        CHECK(snprintf(task,sizeof(task),"{\"type\":\"submit\",\"text\":\"turn %u\"}\n",turn)>0);
+        if (turn == 1U)
+            strcpy(task,"{\"type\":\"submit-parts\",\"parts\":[{\"text\":\"turn 1\"},{\"upload\":\"0123456789abcdef0123456789abcdef\"}],\"output\":\"text\"}\n");
+        CHECK(snprintf(expected,sizeof(expected),"TURN_DONE_%u",turn)>0);
         CHECK(session_write(&client,task)==COG_OK);
         deadline=headless_fixture_clock_ms()+20000U;
         while((!session_contains(&client,expected) || client.client->requests[0].phase!=CLI_CLIENT_REQUEST_ACKED || !session_online(&f,&client)) && headless_fixture_clock_ms()<deadline){primary=session_tick(&f,&client,NULL);CHECK(primary==COG_OK);}
