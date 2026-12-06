@@ -146,6 +146,32 @@ def main():
                 wait_for(lambda: len(list((root / "store").rglob("media.*"))) == 2, [host, controller])
                 wait_for(lambda: any(len(v["items"]) >= 6 and v["items"][-1][1:3] == [2, 0]
                                      for v in replacements(watch_output)), [host, watch, controller])
+                view = replacements(watch_output)[-1]
+                assert view["mediaRead"] is True and "hex" not in view
+                user, assistant = view["items"][-2][0], view["items"][-1][0]
+                def read(process, path, sequence, node, index, offset, limit, expected=0):
+                    body = {"type":"media-read", "node":node, "part":index, "offset":offset, "limit":limit}
+                    process.stdin.write(json.dumps(body).encode() + b"\n")
+                    process.stdin.flush()
+                    got = wait_for(lambda: receipt(path, sequence), [host, process])
+                    assert got["result"] == expected, (body, got)
+                    pages = [json.loads(line) for line in path.read_text().splitlines()
+                             if line.startswith('{"type":"media-part"')]
+                    if expected:
+                        assert not any(p["input"] == str(sequence) for p in pages)
+                        return
+                    return next(p for p in pages if p["input"] == str(sequence))
+                first = read(watch, watch_output, 3, user, 0, 0, 8192)
+                assert first["count"] == 2 and first["kind"] == "text" and bytes.fromhex(first["hex"]) == b"Compare this"
+                descriptor = read(watch, watch_output, 4, user, 1, 0, 0)
+                assert descriptor["mime"] == "image/png" and descriptor["bytes"] == len(png) and descriptor["hex"] == ""
+                page = read(controller, controller_output, serial + 1, user, 1, 4, len(png))
+                assert page["asset"] == descriptor["asset"] and bytes.fromhex(page["hex"]) == png[4:]
+                page = read(watch, watch_output, 5, assistant, 0, 0, 8)
+                assert page["count"] == 1 and bytes.fromhex(page["hex"]) == png[:8]
+                read(watch, watch_output, 6, user, 1, len(png) + 1, 4, -1)
+                read(watch, watch_output, 7, user, 0, 0, 8193, -1)
+                read(watch, watch_output, 8, "9999999", 0, 0, 0, -4)
                 controller.stdin.close()
             else:
                 controller.stdin.write(b"/quit\n")

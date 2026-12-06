@@ -26,3 +26,16 @@ asset using `cog_project_media_read` without passing a host path to the client.
 The `scenario-test_17_session_migration` fixture attaches an observer after
 a native worker takes ownership, reconnects the controller mid-upload, and
 verifies that later provider requests retain the image across ownership moves.
+
+Negotiated controllers and observers see `mediaRead: true` when the host
+advertises CGU3 capability bit 31. This transport flag is separate from the
+model capability mask. Send `{"type":"media-read","node":"5","part":0,"offset":0,"limit":0}`
+to inspect one ordered part. A `media-part` event includes input serial,
+node ID, zero-based part index, part count, kind and total bytes. Media parts
+also have asset ID and MIME type. Read additional indices through count minus
+one. A positive limit returns up to 8192 bytes starting at the byte offset,
+hex encoded in the same event. UTF-8 text uses byte offsets too. The matching
+command-result follows the page. Rejected requests receive only a receipt.
+The host accepts only node IDs visible in the attached primary session.
+Reconnect or migration keeps the committed bytes addressable. Replacements
+carry capability flags while the separately requested pages carry bytes.

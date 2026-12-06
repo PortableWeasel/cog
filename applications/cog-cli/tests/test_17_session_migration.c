@@ -4,6 +4,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include "session_scenario.h"
+#include <inttypes.h>
 #include <signal.h>
 #include <stdlib.h>
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"migration line %d: %s rc=%d\n",__LINE__,#x,(int)primary);if(primary==COG_OK)primary=COG_ERROR_PROTOCOL;goto finish;}}while(0)
@@ -243,6 +244,28 @@ int main(int argc,char **argv)
         while((!session_contains(&client,expected) || client.client->requests[0].phase!=CLI_CLIENT_REQUEST_ACKED || !session_online(&f,&client)) && headless_fixture_clock_ms()<deadline){primary=session_tick(&f,&client,NULL);CHECK(primary==COG_OK);}
         CHECK(session_contains(&client,expected) && client.client->requests[0].phase==CLI_CLIENT_REQUEST_ACKED && session_online(&f,&client));
         CHECK(strcmp(identity,f.host->primary_session)==0);
+        if (turn == 1U) {
+            CHECK(!f.host->executors[f.host->primary_slot].app && client.client->media_read);
+            const cog_cli_display_snapshot_t *view = &client.client->banks[client.client->current].view.display;
+            uint64_t image_node = 0;
+            for (size_t i = 0; i < view->item_count; ++i)
+                if (view->items[i].role == COG_MESSAGE_ROLE_USER) image_node = view->items[i].node_id;
+            CHECK(image_node != 0);
+            char query[192], path[4096];
+            CHECK(snprintf(query, sizeof(query), "{\"type\":\"media-read\",\"node\":\"%" PRIu64
+                "\",\"part\":1,\"offset\":0,\"limit\":8}\n", image_node) > 0);
+            primary = media_command(&f,&client,query); CHECK(primary == COG_OK);
+            session_client_t watcher = {.input={-1,-1}};
+            CHECK(snprintf(path,sizeof(path),"%s/remote-range.ndjson",argv[4]) > 0);
+            CHECK(session_client_open_mode(&watcher,f.ui_path,path,true,true) == COG_OK);
+            deadline = headless_fixture_clock_ms()+4000U;
+            while (!session_online(&f,&watcher) && headless_fixture_clock_ms()<deadline) {
+                primary = session_tick(&f,&client,&watcher);
+                CHECK(primary == COG_OK);
+            }
+            primary = media_command(&f,&watcher,query);
+            CHECK(session_client_close(&watcher,primary) == COG_OK);
+        }
     }
     if(timeout){
         cog_cli_handoff_t *h=f.host->handoff;cog_result_t requested=COG_ERROR_AGAIN;

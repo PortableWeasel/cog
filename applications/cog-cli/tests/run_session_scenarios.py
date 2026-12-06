@@ -79,6 +79,12 @@ def main():
             watched = [json.loads(line) for line in (fixture.workspace / "watch.ndjson").read_text().splitlines()]
             assert len([r for r in watched if r["type"] == "command-result" and r["result"] != 0]) == 2
         else:
+            if mode == "migration":
+                for name in ("migration.ndjson", "remote-range.ndjson"):
+                    records = [json.loads(line) for line in (fixture.workspace / name).read_text().splitlines()]
+                    pages = [r for r in records if r["type"] == "media-part"]
+                    assert len(pages) == 1 and pages[0]["count"] == 2 and pages[0]["part"] == 1, pages
+                    assert pages[0]["mime"] == "image/png" and pages[0]["hex"] == "89504e470d0a1a0a", pages
             for i in range(1 if mode.endswith("timeout") else 5):
                 assert (fixture.workspace / f"effect-{i}").read_text() == "once"
 

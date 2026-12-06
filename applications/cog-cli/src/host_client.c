@@ -157,7 +157,8 @@ static cog_result_t render(cog_cli_host_client_t *c, const cog_cli_projection_vi
             !quoted(c, a->status_text, strlen(a->status_text)) || !format(c, ",") ||
             !quoted(c, a->result_text, strlen(a->result_text)) || !format(c, "]")) return COG_ERROR_LIMIT;
     }
-    if (c->media_protocol && !format(c, "],\"mediaCapabilities\":%u,\"policies\":[", c->media_capabilities))
+    if (c->media_protocol && !format(c, "],\"mediaCapabilities\":%u,\"mediaRead\":%s,\"policies\":[",
+        c->media_capabilities, c->media_read ? "true" : "false"))
         return COG_ERROR_LIMIT;
     if (!c->media_protocol && !format(c, "],\"policies\":[")) return COG_ERROR_LIMIT;
     for (size_t i = 0U; i < v->policy_count; ++i) {
@@ -249,7 +250,10 @@ static cog_result_t command(cog_cli_host_client_t *c, const cog_cli_command_t *c
     rc = request(c, r, COG_CLI_CONTROL_UI_COMMAND,
         cmd->kind == COG_CLI_COMMAND_CANCEL ? COG_CLI_LANE_CANCEL : COG_CLI_LANE_COMMAND,
         c->command_body, bytes);
-    if (rc == COG_OK) { r->opcode = cmd->kind; r->input_serial = serial; }
+    if (rc == COG_OK) {
+        r->opcode = cmd->kind; r->input_serial = serial;
+        r->range = cmd->range; r->media_node = cmd->node_id;
+    }
     return rc;
 }
 
@@ -313,6 +317,8 @@ static cog_result_t retire_lease(cog_cli_host_client_t *c)
     return rc == COG_OK ? reconnect(c) : rc;
 }
 
+#include "host_client_media.inc"
+
 static cog_result_t result(cog_cli_host_client_t *c, const cog_cli_control_message_t *m)
 {
     if (m->payload_len < 21U) return COG_ERROR_PROTOCOL;
@@ -343,25 +349,27 @@ static cog_result_t result(cog_cli_host_client_t *c, const cog_cli_control_messa
             return COG_ERROR_PROTOCOL;
         return COG_OK;
     }
+    const bool media_query = r->opcode == COG_CLI_COMMAND_MEDIA_READ;
+    const bool retain = media_query || r->job.opcode;
     if (r->phase != CLI_CLIENT_REQUEST_PENDING) {
         if (m->wire_id != r->result_wire || code != r->result ||
             related != r->related_agent || assigned != r->assigned_lease) return COG_ERROR_PROTOCOL;
-        if (r->job.opcode && (m->payload_len != r->final_length ||
+        if (retain && (m->payload_len != r->final_length ||
             memcmp(m->payload, r->final_body, r->final_length) != 0)) return COG_ERROR_PROTOCOL;
-        if (!r->job.opcode && m->payload_len != 21U) return COG_ERROR_PROTOCOL;
+        if (!retain && m->payload_len != 21U) return COG_ERROR_PROTOCOL;
         if (r->phase == CLI_CLIENT_REQUEST_FINAL) r->ack_sent = false;
         return COG_OK;
     }
     const bool suffix = r->job.opcode && r->job.opcode != COG_CLI_JOB_CANCEL && code == COG_OK;
     cog_cli_job_reply_t private_reply = {0};
-    if (r->job.opcode && (m->payload_len > r->final_capacity || related != 0U || assigned != 0U))
+    if (retain && (m->payload_len > r->final_capacity || related != 0U || assigned != 0U))
         return COG_ERROR_PROTOCOL;
     if (suffix) {
         const unsigned char *body = m->payload;
         if (cog_cli_job_reply_decode(body + 21U, m->payload_len - 21U, &private_reply) != COG_OK ||
             private_reply.opcode != r->job.opcode || private_reply.key != r->job.key)
             return COG_ERROR_PROTOCOL;
-    } else if (m->payload_len != 21U) return COG_ERROR_PROTOCOL;
+    } else if (!(media_query && code == COG_OK) && m->payload_len != 21U) return COG_ERROR_PROTOCOL;
     if (r == &c->hello) {
         if (code != COG_OK)
             return unknown(c) && !c->fixed.job_control ? COG_ERROR_INDETERMINATE : code;
@@ -381,7 +389,11 @@ static cog_result_t result(cog_cli_host_client_t *c, const cog_cli_control_messa
         rc = render_job(c, r, &private_reply);
         if (rc != COG_OK) return rc;
     }
-    if (r->job.opcode) {
+    if (media_query && code == COG_OK) {
+        rc = render_media_range(c, r, &reader);
+        if (rc != COG_OK) return rc;
+    }
+    if (retain) {
         memcpy(r->final_body, m->payload, m->payload_len);
         r->final_length = m->payload_len;
     }
@@ -486,6 +498,8 @@ static cog_result_t receive_frame(cog_cli_host_client_t *c, size_t length)
             event->message_count = cli_wire_get(&rd, 8);
             if (media) {
                 c->media_capabilities = (uint32_t)cli_wire_get(&rd, 4U);
+                c->media_read = (c->media_capabilities & COG_CLI_UI_MEDIA_READ_FLAG) != 0;
+                c->media_capabilities &= ~COG_CLI_UI_MEDIA_READ_FLAG;
                 c->media_protocol = rd.valid;
             }
         }
@@ -618,7 +632,21 @@ static cog_result_t json_command(cog_cli_host_client_t *c, cog_cli_command_t *cm
     size_t fields = yyjson_obj_size(root);
     cog_result_t rc = COG_ERROR_INVALID_ARG;
     const char *op = yyjson_get_str(type);
-    if (op && (!strncmp(op, "media-", 6U) || yyjson_equals_str(type, "submit-parts"))) {
+    if (yyjson_equals_str(type, "media-read") && fields == 5U) {
+        yyjson_val *node = yyjson_obj_get(root, "node");
+        yyjson_val *part = yyjson_obj_get(root, "part"), *offset = yyjson_obj_get(root, "offset");
+        yyjson_val *limit = yyjson_obj_get(root, "limit");
+        char *id = (char *)yyjson_get_str(node);
+        char *end = id;
+        if (!id || !number(&end, &cmd->node_id) || (size_t)(end - id) != yyjson_get_len(node) ||
+            !yyjson_is_uint(part) || yyjson_get_uint(part) > UINT16_MAX ||
+            !yyjson_is_uint(offset) || yyjson_get_uint(offset) > UINT32_MAX ||
+            !yyjson_is_uint(limit) || yyjson_get_uint(limit) > COG_CLI_MEDIA_RANGE_BYTES) goto done;
+        if (!c->media_read) { rc = COG_ERROR_UNSUPPORTED; goto done; }
+        cmd->kind = COG_CLI_COMMAND_MEDIA_READ;
+        cmd->range = (cli_media_range_t){.part=(uint16_t)yyjson_get_uint(part),
+            .offset=(uint32_t)yyjson_get_uint(offset), .limit=(uint16_t)yyjson_get_uint(limit)};
+    } else if (op && (!strncmp(op, "media-", 6U) || yyjson_equals_str(type, "submit-parts"))) {
         if (!c->media_protocol) { rc = COG_ERROR_UNSUPPORTED; goto done; }
         cmd->kind = COG_CLI_COMMAND_MEDIA;
         cmd->text = c->line;
@@ -646,7 +674,7 @@ static cog_result_t json_command(cog_cli_host_client_t *c, cog_cli_command_t *cm
             cmd->kind = COG_CLI_COMMAND_CONTINUE;
         } else goto done;
     }
-    rc = c->fixed.watch ? COG_ERROR_DENIED : command(c, cmd, input_serial);
+    rc = c->fixed.watch && cmd->kind != COG_CLI_COMMAND_MEDIA_READ ? COG_ERROR_DENIED : command(c, cmd, input_serial);
 done:
     yyjson_doc_free(doc);
     return rc;
@@ -917,9 +945,10 @@ cog_result_t cog_cli_host_client_new(cog_cli_host_client_t **out,
         c->banks[i].items = calloc(c->item_capacity == 0U ? 1U : c->item_capacity, sizeof(*c->banks[i].items));
         c->banks[i].text = malloc(config->projection_bytes); c->banks[i].wire = malloc(config->projection_bytes);
         c->requests[i].frame = malloc(c->frame_capacity); c->requests[i].frame_capacity = c->frame_capacity;
-        if (config->job_control) {
-            c->requests[i].final_body = malloc(private_body);
-            c->requests[i].final_capacity = private_body;
+        if (config->job_control || (config->json_input && !i)) {
+            size_t bytes = config->job_control ? private_body : COG_CLI_MEDIA_REPLY_BYTES;
+            c->requests[i].final_body = malloc(bytes);
+            c->requests[i].final_capacity = bytes;
             if (c->requests[i].final_body == NULL) goto fail;
         }
         if (c->banks[i].items == NULL || c->banks[i].text == NULL || c->banks[i].wire == NULL ||

@@ -201,10 +201,13 @@ cog_result_t cog_cli_control_decode(const void *input, size_t input_len,
 static bool command_valid(const cog_cli_command_t *c, size_t *sid)
 {
     *sid = 0U;
-    if (c->kind < COG_CLI_COMMAND_SUBMIT || (c->kind > COG_CLI_COMMAND_FORK && c->kind != COG_CLI_COMMAND_MEDIA) ||
+    if (c->kind < COG_CLI_COMMAND_SUBMIT || (c->kind > COG_CLI_COMMAND_FORK && c->kind != COG_CLI_COMMAND_MEDIA && c->kind != COG_CLI_COMMAND_MEDIA_READ) ||
         c->observed_generation == 0U || c->observed_sequence == 0U) return false;
     bool text = c->kind == COG_CLI_COMMAND_MEDIA || c->kind == COG_CLI_COMMAND_SUBMIT || c->kind == COG_CLI_COMMAND_CONTINUE || c->kind == COG_CLI_COMMAND_RELOAD;
-    bool node = c->kind == COG_CLI_COMMAND_CONTINUE || c->kind == COG_CLI_COMMAND_POLICY || c->kind == COG_CLI_COMMAND_FORK;
+    if (c->kind == COG_CLI_COMMAND_MEDIA_READ) {
+        if (c->range.limit > COG_CLI_MEDIA_RANGE_BYTES) return false;
+    } else if (c->range.part || c->range.offset || c->range.limit) return false;
+    bool node = c->kind == COG_CLI_COMMAND_MEDIA_READ || c->kind == COG_CLI_COMMAND_CONTINUE || c->kind == COG_CLI_COMMAND_POLICY || c->kind == COG_CLI_COMMAND_FORK;
     bool policy = c->kind == COG_CLI_COMMAND_POLICY;
     if ((!text && (c->text != NULL || c->text_len != 0U)) ||
         (text && (c->text_len > UINT32_MAX || !cli_wire_utf8(c->text, c->text_len))) ||
@@ -225,6 +228,9 @@ static void command_write(cli_wire_writer_t *w, const cog_cli_command_t *c, size
     cli_wire_put(w, (uint64_t)c->kind, 1U); cli_wire_put(w, c->observed_generation, 8U);
     cli_wire_put(w, c->observed_sequence, 8U);
     switch (c->kind) {
+    case COG_CLI_COMMAND_MEDIA_READ:
+        cli_wire_put(w, c->node_id, 8U); cli_wire_put(w, c->range.part, 2U);
+        cli_wire_put(w, c->range.offset, 4U); cli_wire_put(w, c->range.limit, 2U); break;
     case COG_CLI_COMMAND_MEDIA:
     case COG_CLI_COMMAND_SUBMIT: cli_wire_string(w, c->text, c->text_len); break;
     case COG_CLI_COMMAND_CONTINUE:
@@ -267,6 +273,9 @@ cog_result_t cog_cli_command_decode(const void *input, size_t input_len,
     c.observed_generation = cli_wire_get(&r, 8U); c.observed_sequence = cli_wire_get(&r, 8U);
     size_t sid = 0U, need = 0U;
     switch (c.kind) {
+    case COG_CLI_COMMAND_MEDIA_READ:
+        c.node_id = cli_wire_get(&r, 8U); c.range.part = (uint16_t)cli_wire_get(&r, 2U);
+        c.range.offset = (uint32_t)cli_wire_get(&r, 4U); c.range.limit = (uint16_t)cli_wire_get(&r, 2U); break;
     case COG_CLI_COMMAND_MEDIA:
     case COG_CLI_COMMAND_SUBMIT: c.text = cli_wire_read_string(&r, &c.text_len); break;
     case COG_CLI_COMMAND_CONTINUE:
