@@ -47,6 +47,31 @@ committed settings. A supervisor that already admitted a folder can set
 checks that ceiling as it resolves the folder. The [project workspace contract](../../docs/PROJECT-WORKSPACES.md)
 describes folder defaults, global selection and explicit legacy paths.
 
+## Video generation
+
+Select an OpenRouter profile whose exact model offering declares `video` in
+`output-modalities`. Use the API root serving that model, including its regional
+host when applicable. Start one generation in a new private job directory,
+poll it to completion, then export the verified MP4. Each job directory contains
+a regular Cog store with the session ID `video`. The session retains the prompt
+and the generated media reference.
+
+```sh
+cog video start PROFILE ./first-clip 'A paper boat drifting down a stream'
+cog video resume PROFILE ./first-clip
+cog video export ./first-clip > first-clip.mp4
+```
+
+`start` prints the accepted provider job ID. `resume --once` is available as
+`cog video resume PROFILE JOB_DIRECTORY --once` and prints `pending`,
+`in_progress`, or the final asset ID. A resumed operation uses the same model
+and configured HTTPS API root. It accepts the unsigned content URL for the
+first result at that root and streams up to 32 MiB into the session store.
+Stopping the polling process leaves the remote job running. Retry `resume`
+after a timeout or interrupted download. If the provider did not return a job
+ID after submission, the client records an uncertain outcome and declines to
+resubmit. Export works offline from a completed directory.
+
 ## Legacy launch configuration
 
 Execution limits resolve per field, from highest to lowest priority: explicit CLI flag, environment variable, legacy `--config` file, saved profile, selected model alias, provider, built-in default. CLI authority is exactly

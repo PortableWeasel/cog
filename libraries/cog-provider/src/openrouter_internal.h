@@ -56,6 +56,7 @@ typedef struct or_provider
     cog_provider_error_t error;
     cog_result_t outcome;
 } or_provider;
+bool or_valid_base_url(const char *url, bool standard);
 cog_result_t or_json_read(or_provider *p, const char *s, size_t n,
                           yyjson_doc **out);
 cog_result_t or_encode(or_provider *p, const cog_provider_request_t *request,
