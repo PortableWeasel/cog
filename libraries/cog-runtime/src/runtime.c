@@ -96,8 +96,8 @@ static const cog_tool_t *project_enum(const cog_tool_t *tool, const char *key_pa
   return projected;
 }
 
-static const cog_tool_t *project_child_profiles(cog_runtime_t *r, const cog_tool_t *tool,
-    const cog_cli_host_runtime_t *host)
+const cog_tool_t *cli_project_child_profiles(const cog_tool_t *tool, const cog_cli_host_runtime_t *host,
+    cog_tool_t *descriptor, char *schema, size_t capacity)
 {
   if (!host || !host->fixed.settings_directory || !host->delegation_capabilities.named_profiles)
     return tool;
@@ -118,7 +118,7 @@ static const cog_tool_t *project_child_profiles(cog_runtime_t *r, const cog_tool
         names[selected++] = names[i];
     }
     tool = project_enum(tool, "\"profile\":{\"type\":\"string\"", names, selected,
-        &r->prompt_delegate, r->delegate_schema, sizeof(r->delegate_schema));
+        descriptor, schema, capacity);
   }
   cog_config_rollback(txn);
   cog_config_tree_free(tree);
@@ -163,8 +163,9 @@ static void restrict_prompt_tools(cog_runtime_t *r, cog_prompt_bundle_t *prompt,
     if (binding.descriptor == &cog_runtime_delegation_tools.tools[0]) {
       child_result_policy = binding.policy;
       if (project)
-        r->prompt_bindings[count - 1U].descriptor = project_child_profiles(r, cli_delegation_declaration(caps),
-            delegation ? delegation->coordinator : NULL);
+        r->prompt_bindings[count - 1U].descriptor = cli_project_child_profiles(cli_delegation_declaration(caps),
+            delegation ? delegation->coordinator : NULL, &r->prompt_delegate,
+            r->delegate_schema, sizeof(r->delegate_schema));
     }
     if (project && (binding.descriptor == &cog_runtime_activate_skill_tool ||
                     binding.descriptor == &cog_runtime_read_skill_resource_tool))

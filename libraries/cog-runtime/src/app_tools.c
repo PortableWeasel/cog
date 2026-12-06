@@ -146,9 +146,13 @@ static bool json_append(cog_cli_app_t *app,size_t *used,const char *text,size_t 
 static cog_result_t append_tool(cog_cli_app_t *app, size_t *used, const cog_tool_t *tool)
 {
     if (*used > 1U && !json_append(app, used, ",", 1U)) return COG_ERROR_LIMIT;
-    if (tool == &cog_runtime_delegation_tools.tools[0] && app->headless)
-        tool = cli_delegation_declaration(app->headless->delegation_capabilities);
-    else if (tool == &cog_runtime_delegation_tools.tools[1])
+    cog_tool_t projected;
+    char schema[8192];
+    if (tool == &cog_runtime_delegation_tools.tools[0] && app->headless) {
+        const cog_cli_delegation_context_t *context = app->headless->delegation;
+        tool = cli_project_child_profiles(cli_delegation_declaration(app->headless->delegation_capabilities),
+            context ? context->coordinator : NULL, &projected, schema, sizeof(schema));
+    } else if (tool == &cog_runtime_delegation_tools.tools[1])
         tool = &cli_runtime_send_tool;
     size_t written;
     cog_result_t rc = cog_chat_completions_render_tool(tool, app->tools_json + *used,

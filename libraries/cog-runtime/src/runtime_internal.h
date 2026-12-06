@@ -133,6 +133,10 @@ cog_result_t cli_runtime_admit_event(cog_runtime_t *runtime, uint64_t branch,
     const cog_turn_event_t *event, uint64_t *sequence);
 cog_result_t cli_runtime_select_for_continuation(cog_runtime_t *runtime);
 cog_result_t cli_runtime_activate(cog_runtime_t *runtime);
+/* Model-only committed profile values for both compiled and legacy prompts. */
+const cog_tool_t *cli_project_child_profiles(const cog_tool_t *tool, const cog_cli_host_runtime_t *host,
+    cog_tool_t *descriptor, char *schema, size_t capacity);
+
 cog_result_t cli_runtime_compile(cog_cli_app_t *app,
                                  cog_provider_request_t *request);
 cog_result_t cli_runtime_scope(cog_cli_app_t *app,
