@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define CHECK(c) do { if (!(c)) { (void)fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#c); exit(1); } } while (0)
@@ -406,6 +407,122 @@ static void retained_tool_output(const char *base)
     cog_store_free(store);
 }
 
+static void media_roundtrip(const char *base, bool transient)
+{
+    cog_store_t *store = NULL;
+    cog_store_config_t cfg = {.base_dir=base, .max_record_bytes=65536U,
+        .backend=transient ? &cog_store_null_backend : &cog_store_file_backend};
+    CHECK(cog_store_new(&store, &cfg) == COG_OK);
+    cog_session_t *session = new_session("media");
+    if (!transient) CHECK(cog_store_save(store, session) == COG_OK);
+
+    unsigned char audio[33000];
+    memcpy(audio, "RIFF", 4U);
+    unsigned payload = sizeof(audio) - 8U;
+    for (unsigned i=0; i<4U; ++i) audio[4U+i] = (unsigned char)(payload >> (8U*i));
+    memcpy(audio + 8U, "WAVE", 4U);
+    for (size_t i=12U; i<sizeof(audio); ++i) audio[i] = (unsigned char)i;
+    cog_media_writer_t *w = NULL;
+    CHECK(cog_store_media_begin(store, "media", "text/html", 128, &w) == COG_ERROR_UNSUPPORTED);
+    CHECK(cog_store_media_begin(store, "media", "audio/wav", 0, &w) == COG_ERROR_INVALID_ARG);
+    CHECK(cog_store_media_begin(store, "media", "audio/wav", COG_STORE_MEDIA_MAX_BYTES+1U, &w) == COG_ERROR_LIMIT);
+    CHECK(cog_store_media_begin(store, "media", "audio/wav", sizeof(audio), &w) == COG_OK);
+    CHECK(cog_store_media_write(w, audio, sizeof(audio)+1U) == COG_ERROR_LIMIT);
+    CHECK(cog_store_media_write(w, audio, 5U) == COG_OK);
+    CHECK(cog_store_media_write(w, audio+5U, sizeof(audio)-5U) == COG_OK);
+    size_t total=0, n=0;
+    char id[COG_STORE_MEDIA_ID_BYTES], again[COG_STORE_MEDIA_ID_BYTES];
+    CHECK(cog_store_media_finish(w, id, &total) == COG_OK && total == sizeof(audio));
+    CHECK(strlen(id) == 32U && strspn(id, "0123456789abcdef") == 32U);
+    CHECK(cog_store_media_write(w, audio, 1U) == COG_ERROR_INVALID_STATE);
+    CHECK(cog_store_media_finish(w, again, &total) == COG_OK && !strcmp(id, again));
+    cog_store_media_abort(w);
+
+    if (!transient) {
+        cog_store_free(store);
+        CHECK(cog_store_new(&store, &cfg) == COG_OK);
+    }
+    const char *mime = NULL;
+    CHECK(cog_store_media_info(store, "media", id, &mime, &total) == COG_OK);
+    CHECK(!strcmp(mime, "audio/wav") && total == sizeof(audio));
+    unsigned char slice[64];
+    CHECK(cog_store_media_read(store, "other", id, 0, slice, 1, &n, &total) == COG_ERROR_NOT_FOUND);
+    CHECK(cog_store_media_read(store, "media", "../manifest.bin", 0, slice, 1, &n, &total) == COG_ERROR_INVALID_ARG);
+    CHECK(cog_store_media_read(store, "media", id, 16380U, slice, sizeof(slice), &n, &total) == COG_OK);
+    CHECK(n == sizeof(slice) && total == sizeof(audio) && !memcmp(slice, audio+16380U, n));
+    CHECK(cog_store_media_read(store, "media", id, sizeof(audio)-5U, slice, sizeof(slice), &n, &total) == COG_OK);
+    CHECK(n == 5U && !memcmp(slice, audio+sizeof(audio)-5U, n));
+    CHECK(cog_store_media_read(store, "media", id, sizeof(audio), NULL, 0, &n, &total) == COG_OK && !n);
+    CHECK(cog_store_media_read(store, "media", id, sizeof(audio)+1U, NULL, 0, &n, &total) == COG_ERROR_INVALID_ARG);
+    CHECK(cog_store_media_begin(store, "media", "image/png", sizeof(audio), &w) == COG_OK);
+    CHECK(cog_store_media_write(w, audio, sizeof(audio)) == COG_OK);
+    CHECK(cog_store_media_finish(w, again, &total) == COG_ERROR_PROTOCOL);
+    cog_store_media_abort(w);
+    if (!transient) {
+        char path[1024];
+        CHECK(snprintf(path, sizeof(path), "%s/media/media.%s", base, id) > 0);
+        int fd=open(path, O_WRONLY);
+        CHECK(fd >= 0 && pwrite(fd, "!", 1U, 64) == 1 && close(fd) == 0);
+        n=99U; total=100U;
+        CHECK(cog_store_media_read(store, "media", id, 0, slice, 1, &n, &total) == COG_ERROR_PROTOCOL);
+        CHECK(n == 99U && total == 100U);
+        CHECK(unlink(path) == 0 && symlink("/dev/null", path) == 0);
+        CHECK(cog_store_media_info(store, "media", id, &mime, &total) == COG_ERROR_IO);
+        CHECK(unlink(path) == 0);
+    }
+    cog_store_free(store);
+    if (transient) {
+        CHECK(cog_store_new(&store, &cfg) == COG_OK);
+        CHECK(cog_store_media_info(store, "media", id, &mime, &total) == COG_ERROR_NOT_FOUND);
+        cog_store_free(store);
+    }
+    cog_session_free(session);
+}
+static void media_recovery(const char *base)
+{
+    cog_store_t *s = NULL;
+    cog_store_config_t cfg = {.base_dir=base, .max_record_bytes=65536};
+    CHECK(cog_store_new(&s, &cfg) == COG_OK);
+    cog_media_writer_t *stage[4] = {0};
+    CHECK(cog_store_media_begin(s, "missing-session", "image/png", 10U, &stage[0]) == COG_ERROR_NOT_FOUND);
+    cog_session_t *session = new_session("reserve");
+    CHECK(cog_store_save(s, session) == COG_OK);
+
+    pid_t child=fork();
+    CHECK(child >= 0);
+    if (child == 0) {
+        for (size_t i=0; i<3U; ++i)
+            if (cog_store_media_begin(s, "reserve", "image/png", COG_STORE_MEDIA_MAX_BYTES, &stage[i]) != COG_OK)
+                _exit(2);
+        _exit(0); /* crash with private stages consuming most of the session quota */
+    }
+    int status;
+    CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    for (size_t i=0; i<3U; ++i)
+        CHECK(cog_store_media_begin(s, "reserve", "image/png", COG_STORE_MEDIA_MAX_BYTES, &stage[i]) == COG_OK);
+    CHECK(cog_store_media_begin(s, "reserve", "image/png", COG_STORE_MEDIA_MAX_BYTES, &stage[3]) == COG_ERROR_LIMIT);
+    for (size_t i=0; i<3U; ++i) cog_store_media_abort(stage[i]);
+
+    cog_store_free(s); cfg.require_owner = true;
+    CHECK(cog_store_new(&s, &cfg) == COG_OK);
+    cog_store_owner_t owner={0}; cog_store_checkpoint_t cp={0};
+    CHECK(cog_store_owner_read(s, "reserve", &owner, &cp) == COG_OK);
+    cog_store_owner_t active={.epoch=1,.instance_id=71};
+    CHECK(cog_store_owner_compare_exchange(s,"reserve",owner,active,cp)==COG_OK);
+    cog_media_writer_t *w = NULL;
+    CHECK(cog_store_media_begin(s,"reserve","image/jpeg",64U,&w)==COG_ERROR_DENIED);
+    cog_store_owner_guard_t *g=NULL;
+    CHECK(cog_store_owner_acquire(s,"reserve",active,&g)==COG_OK);
+    CHECK(cog_store_media_begin(s,"reserve","image/jpeg",64U,&w)==COG_OK);
+    const unsigned char jpg[]={0xff,0xd8,0xff,0xd9};
+    CHECK(cog_store_media_write(w,jpg,sizeof(jpg))==COG_OK);
+    CHECK(cog_store_owner_release(g)==COG_OK);
+    char id[COG_STORE_MEDIA_ID_BYTES]; size_t total;
+    CHECK(cog_store_media_finish(w,id,&total)==COG_ERROR_DENIED);
+    cog_store_media_abort(w);
+    cog_store_free(s); cog_session_free(session);
+}
+
 int main(void)
 {
     char a[]="/tmp/cog-store-v2-XXXXXX",b[]="/tmp/cog-store-limit-XXXXXX",c[]="/tmp/cog-store-structured-XXXXXX";
@@ -413,5 +530,6 @@ int main(void)
     basics(a);limits(b);structured(c);legacy(a);journal_growth(c);
     working_directory_roundtrip(a);turn_inbox_roundtrip(a);custom_backend();sparse_committed(a,false);sparse_committed(a,true);
     retained_tool_output(b);
+    media_roundtrip(a, false); media_roundtrip(a, true); media_recovery(a);
     remove_tree(a);remove_tree(b);remove_tree(c);(void)puts("test_session_store: ok");return 0;
 }
