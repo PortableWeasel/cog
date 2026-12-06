@@ -35,6 +35,11 @@ enum { CLI_HOST_INSTRUCTION_BYTES = 256U * 1024U };
  * idle service contract. A detached host continues to step jobs after UI EOF.
  * Child profiles and remote root handoff cannot carry the live handle.
  */
+/* Current branch-scoped requests eligible for reply_to_child. Views are
+ * borrowed only through synchronous provider request construction. */
+size_t cli_host_waiting_requests(cog_cli_host_runtime_t *host, const cog_cli_app_t *app,
+    const char **ids, size_t capacity);
+
 typedef struct cog_cli_host_runtime_config {
     /** Optional installed CLI startup configuration. Constructor takes ownership
      * by clearing the caller's slot. Used only for instruction-free roots. */
@@ -64,6 +69,7 @@ typedef struct cog_cli_host_runtime_config {
     bool headless; /**< Explicit embedded host: no UI endpoint or automatic root-view ACK. */
     const cog_runtime_config_t *runtime_config; /**< Borrowed constructor override for resolved root admission; NULL for legacy host. */
     cog_project_t *project; /**< Optional CLI project; borrowed through host close. */
+    const char *settings_directory; /**< Optional borrowed committed profile catalog, through host close. */
     const char *project_profile; /**< Effective committed name or empty, borrowed through begin. */
     const char *ui_socket; /**< Required unless headless, then must be NULL. Copied local Unix path. One UI endpoint
        belongs to the coordinator core. Never aliases the worker socket. */

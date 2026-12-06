@@ -6,6 +6,7 @@
 #ifndef COG_RUNTIME_INSTRUCTIONS_H
 #define COG_RUNTIME_INSTRUCTIONS_H
 #include <cog/instructions.h>
+#include <cog/session.h>
 #include <cog/settings.h>
 #include <cog/tool.h>
 #ifdef __cplusplus
@@ -38,8 +39,8 @@ typedef struct cog_runtime_settings_sources {
  * @param sources Explicit settings directory, paths, identity and read bounds.
  * @param limits Catalog and snapshot bounds.
  * @param selection Host-selected model, template, snapshot ID and tool policy.
- * The prompt becomes a HOST fragment and the agent uses the named-role
- * catalog rules. Paths are opened under the bounded no-follow reader.
+ * The runtime guide and prompt become distinct HOST fragments and the agent
+ * uses the named-role catalog rules. Paths are opened under the bounded no-follow reader.
  * Inputs are borrowed for the call, except for retained static tool descriptors.
  * This preparation reads no credentials and changes no running session.
  * For a pinned resume, let the runtime restore the checkpoint instead.
@@ -47,6 +48,22 @@ typedef struct cog_runtime_settings_sources {
 cog_result_t cog_runtime_settings_snapshot_new(cog_instruction_snapshot_t **out,
     const cog_runtime_settings_sources_t *sources,
     const cog_instruction_limits_t *limits, const cog_instruction_selection_t *selection);
+
+/**
+ * @brief Inspect the ordered instruction fragments pinned to a saved session.
+ * @param[out] out NULL on failure, owned snapshot on success; free with
+ * cog_instruction_snapshot_free. Views are valid for that snapshot's lifetime.
+ * @param[in] session Loaded immutable session snapshot.
+ * @param[in] node_id Zero selects the current binding. Otherwise use the
+ * identified node's own binding, including on a historical branch.
+ * @return OK, NOT_FOUND for absent node or unpinned history, UNSUPPORTED for
+ * unknown instruction context format, or a decoder validation/reservation error.
+ * @note A fixed inspection ceiling caps frame size at 4 MiB, source and
+ * fragment counts at 1024 and individual metadata strings at 64 KiB.
+ * This operation does not reread configuration or allow model/tool execution.
+ */
+cog_result_t cog_instruction_session_inspect(cog_instruction_snapshot_t **out,
+    const cog_session_snapshot_t *session, uint64_t node_id);
 
 /** @brief activate_skill, exact literal schema:
  * {"type":"object","properties":{"name":{"type":"string"}},

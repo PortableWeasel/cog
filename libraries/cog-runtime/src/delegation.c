@@ -560,7 +560,7 @@ static const cog_tool_async_vtable_t send_operations={send_new,tool_start,tool_p
 static const cog_tool_async_vtable_t reply_operations={reply_new,tool_start,tool_poll,tool_cancel,tool_result,tool_destroy};
 const cog_tool_t cli_runtime_reply_tool={"reply_to_child",
     "Deliver one reply to the waiting child identified by the request_id in its parent notification.",
-    "{\"type\":\"object\",\"properties\":{\"request_id\":{\"type\":\"string\"},\"message\":{\"type\":\"string\",\"maxLength\":4095}},\"required\":[\"request_id\",\"message\"],\"additionalProperties\":false}",
+    "{\"type\":\"object\",\"properties\":{\"request_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":159,\"description\":\"Copy the complete request_id from the waiting child notification.\"},\"message\":{\"type\":\"string\",\"maxLength\":4095}},\"required\":[\"request_id\",\"message\"],\"additionalProperties\":false}",
     NULL,&reply_operations,COG_TOOL_SIDE_EFFECTING};
 const cog_tool_table_t cli_runtime_reply_tools={&cli_runtime_reply_tool,1U};
 static const cog_tool_async_vtable_t receive_operations={receive_new,tool_start,tool_poll,tool_cancel,tool_result,tool_destroy};
@@ -587,7 +587,7 @@ const cog_tool_t *cli_delegation_declaration(cli_delegation_capabilities_t caps)
 }
 /* Instruction snapshots authenticate the original table byte-for-byte.
  * Use the augmented declaration only at model and argument-validation boundaries. */
-const cog_tool_t cli_runtime_send_tool = {"send_message","Notify your parent using agent_id=parent or send to a sibling ID. A background child can set wait_for_reply=true to pause until its parent replies. A foreground parent joins before it can answer.", "{\"type\":\"object\",\"properties\":{\"agent_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":20},\"wait_for_reply\":{\"type\":\"boolean\"},\"message\":{\"type\":\"string\",\"maxLength\":4095}},\"required\":[\"agent_id\",\"message\"],\"additionalProperties\":false}",NULL,&send_operations,COG_TOOL_SIDE_EFFECTING};
+const cog_tool_t cli_runtime_send_tool = {"send_message","Notify your parent using agent_id=parent or send to a sibling ID. A background child can set wait_for_reply=true to pause until its parent replies. A foreground parent joins before it can answer.", "{\"type\":\"object\",\"properties\":{\"agent_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":20,\"description\":\"Use parent or copy the admitted sibling decimal ID as a string.\"},\"wait_for_reply\":{\"type\":\"boolean\"},\"message\":{\"type\":\"string\",\"maxLength\":4095}},\"required\":[\"agent_id\",\"message\"],\"additionalProperties\":false}",NULL,&send_operations,COG_TOOL_SIDE_EFFECTING};
 const cog_tool_table_t cli_runtime_send_tools={&cli_runtime_send_tool,1U};
 static const cog_tool_t delegation_descriptors[]={
     DELEGATE(DELEGATE_ASYNC_DESCRIPTION, DELEGATE_BACKGROUND, DELEGATE_PROFILE),

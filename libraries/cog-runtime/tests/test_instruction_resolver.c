@@ -4,6 +4,7 @@
 #include "../src/instruction_transfer.h"
 #include <assert.h>
 #include <cog/workspace.h>
+#include <cog/runtime_instructions.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +38,36 @@ static void write_file(const char *directory,const char *name,const char *text) 
     assert(fwrite(text,1U,strlen(text),file)==strlen(text));
     assert(fclose(file)==0);
 }
+static void inspect_saved_binding(const cog_instruction_snapshot_t *snapshot)
+{
+    cog_instruction_manifest_t saved, inspected;
+    assert(cog_instruction_snapshot_view(snapshot, &saved) == COG_OK);
+    unsigned char encoded[16384];
+    size_t bytes = 0U;
+    assert(cog_instruction_manifest_encode(&saved, encoded, sizeof(encoded), &bytes) == COG_OK);
+    cog_session_context_t context = {1U, COG_INSTRUCTION_CONTEXT_NAMESPACE,
+        COG_INSTRUCTION_CONTEXT_FORMAT, encoded, bytes};
+    cog_session_context_binding_t binding = {.binding_id=1U, .context_id=1U};
+    cog_session_snapshot_t session = {.contexts=&context, .context_count=1U,
+        .context_bindings=&binding, .context_binding_count=1U, .selected_context_binding_id=1U};
+    cog_instruction_snapshot_t *result = NULL;
+    assert(cog_instruction_session_inspect(&result, &session, 0U) == COG_OK);
+    assert(cog_instruction_snapshot_view(result, &inspected) == COG_OK);
+    assert(inspected.fragment_count == saved.fragment_count);
+    assert(strcmp(inspected.fragments[0].text, saved.fragments[0].text) == 0);
+    cog_instruction_snapshot_free(result);
+    assert(cog_instruction_session_inspect(&result, &session, 9U) == COG_ERROR_NOT_FOUND && !result);
+    cog_node_data_t node = {.node_id=9U, .context_binding_id=1U};
+    session.nodes = &node;
+    session.node_count = 1U;
+    session.selected_context_binding_id = 0U;
+    assert(cog_instruction_session_inspect(&result, &session, 0U) == COG_ERROR_NOT_FOUND && !result);
+    assert(cog_instruction_session_inspect(&result, &session, 9U) == COG_OK);
+    cog_instruction_snapshot_free(result);
+    ++context.format;
+    assert(cog_instruction_session_inspect(&result, &session, 9U) == COG_ERROR_UNSUPPORTED && !result);
+}
+
 int main(void) {
     char directory[]="resolver-XXXXXX";
     assert(mkdtemp(directory)!=NULL);
@@ -65,6 +96,7 @@ int main(void) {
         .bindings=&archived,.binding_count=1U};
     cog_instruction_snapshot_t *base=NULL;
     assert(cog_instruction_snapshot_new(&base,catalog,&r.config.instruction_limits,&sel,NULL,0U,NULL)==COG_OK);
+    inspect_saved_binding(base);
     /* Empty AGENTS chain must be a completed no-change, including repeated reads. */
     assert(resolve(&r,base,COG_CLI_INSTRUCTION_RESOURCE_SCOPE,"","",2U,COG_OK)==NULL);
     assert(resolve(&r,base,COG_CLI_INSTRUCTION_RESOURCE_SCOPE,"","",3U,COG_OK)==NULL);

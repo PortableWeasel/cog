@@ -305,6 +305,14 @@ the session publishes a new binding. Resume and fork restore the saved bytes.
 A child can narrow its parent's authority. The provider sees only the effective
 declarations; execution rechecks policy and scope before each effect.
 
+Settings-based snapshots include the Cog runtime guide as a distinct host
+source. Inspection decodes the selected saved binding with fixed bounds and
+returns the ordered fragments without reopening source files. At provider
+compile time, Cog uses the eligible pinned skill catalog, committed profile
+names and the current branch's pending reply IDs to describe relevant tool
+values. These projections are borrowed for request compilation. The pinned
+descriptors and the execution-time grants remain authoritative.
+
 Complete tool calls are admitted against the saved assistant proposal. Persist
 STARTED before running an effect and checkpoint its identified terminal result
 before the next provider request. Recovery leaves uncertain effects for explicit

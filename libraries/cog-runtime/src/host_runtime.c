@@ -428,14 +428,33 @@ static cog_result_t message_result(cli_delegation_handle_t *h, const char *text,
     return COG_OK;
 }
 
+static bool waiting_request(const cog_cli_host_runtime_t *r, const cli_executor_slot_t *slot)
+{
+    return slot->phase == CLI_SLOT_STARTED && !slot->cancel_latched && slot->parent_request[0] &&
+        r->now_ms < slot->parent_wait_deadline;
+}
+
+size_t cli_host_waiting_requests(cog_cli_host_runtime_t *r, const cog_cli_app_t *app,
+    const char **ids, size_t capacity)
+{
+    size_t count = 0U;
+    for (size_t i = 2U; i < r->bounds.executors && count < capacity; ++i) {
+        cli_executor_slot_t *slot = &r->executors[i];
+        if (!waiting_request(r, slot) || slot->parent_answer[0]) continue;
+        const cli_group_record_t *g = host_slot_group(r, slot);
+        if (g && g->parent_branch == app->turn_branch && !strcmp(g->parent_session, cog_session_id(app->session)))
+            ids[count++] = slot->parent_request;
+    }
+    return count;
+}
+
 static cog_result_t parent_reply(cog_cli_host_runtime_t *r, cli_delegation_handle_t *h)
 {
     if (h->context->agent || !r->instruction_owner || h->context->app != r->instruction_owner->app ||
         !h->reply_id || !h->message_length) return COG_ERROR_DENIED;
     for (size_t i = 2; i < r->bounds.executors; ++i) {
         cli_executor_slot_t *slot = &r->executors[i];
-        if (slot->phase != CLI_SLOT_STARTED || slot->cancel_latched || !slot->parent_request[0] ||
-            strcmp(slot->parent_request,h->reply_id) || r->now_ms >= slot->parent_wait_deadline) continue;
+        if (!waiting_request(r, slot) || strcmp(slot->parent_request, h->reply_id)) continue;
         cli_group_record_t *g = host_slot_group(r,slot);
         if (!g || g->parent_branch != h->context->app->turn_branch ||
             strcmp(g->parent_session,cog_session_id(h->context->app->session))) return COG_ERROR_DENIED;

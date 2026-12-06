@@ -194,6 +194,7 @@ int main(int argc, char **argv)
             host_options.runtime.worker_socket = host_options.default_worker;
         }
         host_options.runtime.resolve_profile = cog_cli_load_child_profile;
+        host_options.runtime.settings_directory = *selection.directory ? selection.directory : NULL;
         if (!composed_host) host_options.runtime.prepared_root = &candidate;
     }
     if (host_options.role != COG_CLI_HOST_STANDALONE && !composed_host) {

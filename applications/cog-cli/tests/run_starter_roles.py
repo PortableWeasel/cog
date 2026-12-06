@@ -69,10 +69,17 @@ with tempfile.TemporaryDirectory(dir=build) as tmp, http.server.ThreadingHTTPSer
     tools = {row["function"]["name"] for row in requests[0]["tools"]}
     assert {"read_file", "search", "activate_skill"} <= tools
     assert not tools & {"run_command", "edit_file"}
+    declarations = {row["function"]["name"]: row["function"]["parameters"] for row in requests[0]["tools"]}
+    assert declarations["activate_skill"]["properties"]["name"]["enum"] == [
+        "diff-review", "repository-orientation", "systematic-debugging", "verify-before-handoff"]
+    activated = next(row["function"]["parameters"] for row in requests[1]["tools"]
+                     if row["function"]["name"] == "read_skill_resource")
+    assert activated["properties"]["skill"]["enum"] == ["diff-review"]
     skill_step = "Read the diff, relevant callers, and tests along the changed paths"
     system = ["\n".join(row["content"] for row in request["messages"] if row["role"] in ("system", "developer"))
               for request in requests]
     assert "Fixture system prompt." in system[0] and "Report findings" in system[0].replace("Report\nfindings", "Report findings")
+    assert system[0].index("You are running in Cog") < system[0].index("Fixture system prompt.")
     assert "diff-review" in system[0] and skill_step not in system[0]
     assert skill_step in system[1]
     assert requests[1]["messages"][-1]["role"] == "tool"

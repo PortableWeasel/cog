@@ -5,6 +5,8 @@
 #include "runtime_internal.h"
 #include <cog/chat_completions.h>
 #include <cog/session_pages.h>
+#include <cog/runtime_instructions.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -62,18 +64,97 @@ install_context(cog_cli_app_t *app,
   }
   return rc;
 }
+/* These model-facing descriptors are request-local copies. Keep the saved
+ * descriptor and tool validator authoritative for actual admission. */
+static const cog_tool_t *project_enum(const cog_tool_t *tool, const char *key_pattern,
+    const char *const *keys, size_t count, cog_tool_t *projected, char *schema, size_t capacity)
+{
+  if (!count) return tool;
+  const char *field = strstr(tool->input_schema, key_pattern);
+  if (!field) return tool;
+  const char *tail = field + strlen(key_pattern);
+  size_t used = (size_t)(tail - tool->input_schema);
+  static const char opening[] = ",\"enum\":[";
+  if (used >= capacity || sizeof(opening) > capacity - used) return tool;
+  memcpy(schema, tool->input_schema, used);
+  memcpy(schema + used, opening, sizeof(opening) - 1U);
+  used += sizeof(opening) - 1U;
+  for (size_t i = 0U; i < count; ++i) {
+    /* Config and catalog names use identifier characters. Filter unknown
+     * grammar rather than emit malformed or ambiguous JSON. */
+    const char *key = keys[i];
+    size_t valid = strspn(key, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-./");
+    if (!valid || key[valid] != '\0') return tool;
+    int bytes = snprintf(schema + used, capacity - used, "%s\"%s\"", i ? "," : "", key);
+    if (bytes < 0 || (size_t)bytes >= capacity - used) return tool;
+    used += (size_t)bytes;
+  }
+  int bytes = snprintf(schema + used, capacity - used, "]%s", tail);
+  if (bytes < 0 || (size_t)bytes >= capacity - used) return tool;
+  *projected = *tool;
+  projected->input_schema = schema;
+  return projected;
+}
+
+static const cog_tool_t *project_child_profiles(cog_runtime_t *r, const cog_tool_t *tool,
+    const cog_cli_host_runtime_t *host)
+{
+  if (!host || !host->fixed.settings_directory || !host->delegation_capabilities.named_profiles)
+    return tool;
+  cog_config_tree_t *tree = NULL;
+  if (cog_settings_load_committed(host->fixed.settings_directory, &tree) != COG_OK) return tool;
+  cog_config_txn_t *txn = NULL;
+  const char *names[64];
+  size_t count = 0U, selected = 0U;
+  if (cog_config_begin(tree, &txn) == COG_OK &&
+      cog_config_list(txn, "profiles", names, sizeof(names) / sizeof(names[0]), &count) == COG_OK) {
+    for (size_t i = 0U; i < count; ++i) {
+      /* Legacy settings include the scalar profiles.selected. */
+      char path[sizeof("profiles.") + COG_SETTINGS_NAME_CAPACITY];
+      int bytes = snprintf(path, sizeof(path), "profiles.%s", names[i]);
+      size_t fields = 0U;
+      if (bytes > 0 && (size_t)bytes < sizeof(path) &&
+          cog_config_list(txn, path, NULL, 0U, &fields) == COG_OK && fields)
+        names[selected++] = names[i];
+    }
+    tool = project_enum(tool, "\"profile\":{\"type\":\"string\"", names, selected,
+        &r->prompt_delegate, r->delegate_schema, sizeof(r->delegate_schema));
+  }
+  cog_config_rollback(txn);
+  cog_config_tree_free(tree);
+  return tool;
+}
+
+static const cog_tool_t *project_skill_names(cog_runtime_t *r, const cog_tool_t *tool)
+{
+  cog_instruction_manifest_t manifest;
+  if (!r->instructions || cog_instruction_snapshot_view(r->instructions, &manifest) != COG_OK)
+    return tool;
+  if (tool == &cog_runtime_read_skill_resource_tool)
+    return project_enum(tool, "\"skill\":{\"type\":\"string\"", manifest.active_skills, manifest.active_skill_count,
+        &r->prompt_resource, r->resource_schema, sizeof(r->resource_schema));
+  const char *names[64];
+  if (manifest.available_skill_count > sizeof(names) / sizeof(names[0])) return tool;
+  for (size_t i = 0; i < manifest.available_skill_count; ++i) names[i] = manifest.available_skills[i].name;
+  return project_enum(tool, "\"name\":{\"type\":\"string\"", names, manifest.available_skill_count,
+      &r->prompt_activate, r->activate_schema, sizeof(r->activate_schema));
+}
+
 static void restrict_prompt_tools(cog_runtime_t *r, cog_prompt_bundle_t *prompt,
                                   bool for_model) {
   const bool project = for_model && r->prompt_bindings != NULL;
   if (r->disabled_tool_count == 0U && !project)
     return;
-  const cli_delegation_capabilities_t caps = r->app->headless->delegation_capabilities;
+  const cli_execution_state_t *headless = r->app->headless;
+  const cli_delegation_capabilities_t caps = headless ? headless->delegation_capabilities :
+      (cli_delegation_capabilities_t){0};
+  const cog_cli_delegation_context_t *delegation = headless ? headless->delegation : NULL;
   size_t count = 0U;
   cog_prompt_tool_policy_t child_result_policy = COG_PROMPT_TOOL_DENY;
   for (size_t i = 0U; i < prompt->tool_count; i++) {
     const cog_prompt_tool_binding_t binding = prompt->tools[i];
     if (cli_runtime_tool_disabled(r, binding.descriptor)) continue;
-    if (project && r->app->headless->delegation && !r->app->headless->delegation->agent &&
+    if (project && delegation && !delegation->agent &&
         (binding.descriptor == &cog_runtime_delegation_tools.tools[1] ||
          binding.descriptor == &cog_runtime_delegation_tools.tools[2])) continue;
     r->prompt_bindings[count++] = binding;
@@ -81,12 +162,22 @@ static void restrict_prompt_tools(cog_runtime_t *r, cog_prompt_bundle_t *prompt,
       r->prompt_bindings[count - 1U].descriptor = &cli_runtime_send_tool;
     if (binding.descriptor == &cog_runtime_delegation_tools.tools[0]) {
       child_result_policy = binding.policy;
-      if (project) r->prompt_bindings[count - 1U].descriptor = cli_delegation_declaration(caps);
+      if (project)
+        r->prompt_bindings[count - 1U].descriptor = project_child_profiles(r, cli_delegation_declaration(caps),
+            delegation ? delegation->coordinator : NULL);
     }
+    if (project && (binding.descriptor == &cog_runtime_activate_skill_tool ||
+                    binding.descriptor == &cog_runtime_read_skill_resource_tool))
+      r->prompt_bindings[count - 1U].descriptor = project_skill_names(r, binding.descriptor);
   }
-  if (project && caps.background && r->app->headless->delegation &&
-      r->app->headless->delegation->coordinator && child_result_policy != COG_PROMPT_TOOL_DENY)
-    r->prompt_bindings[count++] = (cog_prompt_tool_binding_t){&cli_runtime_reply_tool, child_result_policy};
+  if (project && caps.background && delegation && delegation->coordinator &&
+      child_result_policy != COG_PROMPT_TOOL_DENY) {
+    const char *ids[CLI_HOST_MAX_CHILDREN];
+    size_t n = cli_host_waiting_requests(delegation->coordinator, r->app, ids, CLI_HOST_MAX_CHILDREN);
+    const cog_tool_t *reply = project_enum(&cli_runtime_reply_tool,
+        "\"request_id\":{\"type\":\"string\"", ids, n, &r->prompt_reply, r->reply_schema, sizeof(r->reply_schema));
+    r->prompt_bindings[count++] = (cog_prompt_tool_binding_t){reply, child_result_policy};
+  }
   if (project && caps.durable_results && child_result_policy != COG_PROMPT_TOOL_DENY)
     r->prompt_bindings[count++] = (cog_prompt_tool_binding_t){
         &cli_runtime_child_result_tool, child_result_policy};
@@ -617,11 +708,13 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
     goto fail;
   }
   bool coordinated = local_root || installed != NULL || (override == NULL && config->workers != NULL);
-  bool project_delegation = false;
+  bool project_tool_schemas = false;
   for (size_t i = 0; i < config->tools.binding_count; ++i)
     if (config->tools.bindings[i].descriptor == &cog_runtime_delegation_tools.tools[0] ||
-        config->tools.bindings[i].descriptor == &cog_runtime_delegation_tools.tools[1]) project_delegation = true;
-  if (project_delegation || (config->mutable_tool_availability && config->tools.binding_count)) {
+        config->tools.bindings[i].descriptor == &cog_runtime_delegation_tools.tools[1] ||
+        config->tools.bindings[i].descriptor == &cog_runtime_activate_skill_tool ||
+        config->tools.bindings[i].descriptor == &cog_runtime_read_skill_resource_tool) project_tool_schemas = true;
+  if (project_tool_schemas || (config->mutable_tool_availability && config->tools.binding_count)) {
     r->prompt_bindings = calloc(config->tools.binding_count + 2U, sizeof(*r->prompt_bindings));
     if (r->prompt_bindings == NULL) { rc = COG_ERROR_NOMEM; goto fail; }
   }

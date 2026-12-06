@@ -190,7 +190,9 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 finish = "tool_calls"
             last = req["messages"][-1]
             if last.get("content") in ("Dispatch the pair", "Named dispatch", "Unknown dispatch", "Pinned named dispatch"):
-                assert "profile" in delegate_fields(req, background=True if last["content"] == "Dispatch the pair" else None)
+                fields = delegate_fields(req, background=True if last["content"] == "Dispatch the pair" else None)
+                assert {"router", "router-prompt", "pinned"} <= set(fields["profile"]["enum"])
+                assert "missing" not in fields["profile"]["enum"]
                 tasks = [{"task": task} for task in ("first child", "second child")]
                 if last["content"] != "Dispatch the pair":
                     tasks[1]["profile"] = "router" if last["content"] == "Named dispatch" else "missing"
@@ -253,6 +255,8 @@ with tempfile.TemporaryDirectory(dir=build, prefix="chat-profiles-") as tmp:
                 if asking and not replied and not cancelled:
                     assert release_reply.wait(8), "wait state never reached the observer"
                     key = re.search(r"with request_id ([^\s]+)\.\n", asking["content"]).group(1)
+                    reply = next(t["function"] for t in req["tools"] if t["function"]["name"] == "reply_to_child")
+                    assert reply["parameters"]["properties"]["request_id"]["enum"] == [key]
                     delta, finish = tool_answer("reply_to_child", {"request_id": key, "message": "cerulean"}, "color-reply")
                 elif (last.get("name") or "").endswith("-result") and "Child chose cerulean" in text:
                     delta = {"content": "Parent confirmed the color"}
