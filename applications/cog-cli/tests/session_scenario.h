@@ -23,16 +23,21 @@ static inline cog_result_t session_disconnect(session_client_t *c);
 static inline bool session_contains(const session_client_t *c,const char *text);
 static inline cog_result_t session_client_close(session_client_t *c,cog_result_t primary);
 
-static inline cog_result_t session_client_open(session_client_t *c,const char *socket,
-    const char *output,bool watch)
+static inline cog_result_t session_client_open_mode(session_client_t *c,const char *socket,
+    const char *output,bool watch,bool json)
 {
     memset(c,0,sizeof(*c));c->input[0]=-1;c->input[1]=-1;
     if(pipe(c->input)!=0)return COG_ERROR_IO;
     c->output=fopen(output,"w+");if(c->output==NULL)return COG_ERROR_IO;
     cog_cli_host_client_config_t cfg={.socket_path=socket,.watch=watch,
-        .terminal=false,.output=c->output,.diagnostic=stderr,.input_fd=c->input[0],
+        .terminal=false,.json_input=json,.output=c->output,.diagnostic=stderr,.input_fd=c->input[0],
         .signal_fd=-1,.projection_bytes=8U*1024U*1024U,.reconnect_ms=3000U};
     return cog_cli_host_client_new(&c->client,&cfg);
+}
+static inline cog_result_t session_client_open(session_client_t *c,const char *socket,
+    const char *output,bool watch)
+{
+    return session_client_open_mode(c,socket,output,watch,false);
 }
 static inline cog_result_t session_tick(headless_fixture_t *f,session_client_t *a,
     session_client_t *b)

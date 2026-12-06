@@ -4,17 +4,35 @@
 #include <cog/chat_completions.h>
 #include <cog/openrouter.h>
 
-uint32_t cog_cli_app_media_capabilities(const cog_cli_app_t *app)
+uint32_t cli_configuration_media_capabilities(const cog_cli_configuration_t *config)
 {
-    if (!app || !app->provider) return 0;
-    const cog_provider_vtable_t *adapter = app->provider->vtable;
-    if (adapter == &cog_mock_provider_vtable || adapter == &cog_mock_delta_provider_vtable)
-        return COG_MODEL_MODALITY_FLAGS;
-    const cog_endpoint_t *endpoint = cog_cli_configuration_endpoint(app->configuration);
-    const cog_model_t *model = NULL;
-    if (!endpoint || cog_endpoint_model_lookup(endpoint, app->opts.model_id, &model) != COG_OK)
-        return 0;
-    uint32_t flags = model->capabilities & COG_MODEL_MODALITY_FLAGS;
+    const cog_cli_options_t *options = cog_cli_configuration_options(config);
+    if (!options) return 0;
+    const cog_endpoint_t *endpoint = cog_cli_configuration_endpoint(config);
+    const cog_provider_vtable_t *adapter;
+    uint32_t flags;
+    if (endpoint) {
+        const cog_model_t *model = NULL;
+        if (cog_endpoint_model_lookup(endpoint, options->model_id, &model) != COG_OK) return 0;
+        adapter = endpoint->vtable;
+        flags = model->capabilities & COG_MODEL_MODALITY_FLAGS;
+    } else {
+        /* A coordinator mirror has no transport. The worker bootstrap carries
+         * this exact contract and model mask when ownership moves to a worker. */
+        adapter = options->backend != COG_CLI_BACKEND_REAL ? &cog_mock_provider_vtable :
+            options->endpoint_name && !strcmp(options->endpoint_name, "openai.chat-completions")
+            ? &cog_chat_completions_provider_vtable : &cog_openrouter_provider_vtable;
+        flags = options->model_modalities;
+    }
+    if (adapter == &cog_mock_provider_vtable || adapter == &cog_mock_delta_provider_vtable) {
+        if (!(flags & COG_MODEL_INPUT_KNOWN))
+            flags |= COG_MODEL_INPUT_KNOWN | COG_MODEL_CAPABILITY_TEXT_INPUT | COG_MODEL_CAPABILITY_IMAGE_INPUT |
+                     COG_MODEL_CAPABILITY_AUDIO_INPUT | COG_MODEL_CAPABILITY_VIDEO_INPUT;
+        if (!(flags & COG_MODEL_OUTPUT_KNOWN))
+            flags |= COG_MODEL_OUTPUT_KNOWN | COG_MODEL_CAPABILITY_TEXT_OUTPUT | COG_MODEL_CAPABILITY_IMAGE_OUTPUT |
+                     COG_MODEL_CAPABILITY_AUDIO_OUTPUT | COG_MODEL_CAPABILITY_VIDEO_OUTPUT;
+        return flags;
+    }
     if (!(flags & COG_MODEL_INPUT_KNOWN)) flags |= COG_MODEL_CAPABILITY_TEXT_INPUT;
     if (!(flags & COG_MODEL_OUTPUT_KNOWN)) flags |= COG_MODEL_CAPABILITY_TEXT_OUTPUT;
     if (adapter == &cog_chat_completions_provider_vtable)
@@ -24,6 +42,11 @@ uint32_t cog_cli_app_media_capabilities(const cog_cli_app_t *app)
         flags &= ~(uint32_t)COG_MODEL_CAPABILITY_VIDEO_OUTPUT;
     else flags &= ~(uint32_t)COG_MODEL_MEDIA_CAPABILITIES;
     return flags;
+}
+
+uint32_t cog_cli_app_media_capabilities(const cog_cli_app_t *app)
+{
+    return app && app->provider ? cli_configuration_media_capabilities(app->configuration) : 0;
 }
 
 static cog_store_t *asset_store(cog_cli_app_t *app)

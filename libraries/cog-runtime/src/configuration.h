@@ -142,6 +142,8 @@ cog_result_t cog_cli_configuration_finish_host(
 cog_result_t cog_cli_configuration_tool_mask(
     const cog_cli_configuration_t *configuration, uint32_t *mask);
 void cog_cli_configuration_free(cog_cli_configuration_t *configuration);
+/** Effective capabilities for a bound adapter or its transport-free host mirror. */
+uint32_t cli_configuration_media_capabilities(const cog_cli_configuration_t *config);
 const cog_cli_options_t *
 cog_cli_configuration_options(const cog_cli_configuration_t *configuration);
 /** Borrow constructor-computed labels until configuration_free; bridge copies

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline actual provider/effect/history oracles for canonical scenarios 11/17."""
 from pathlib import Path
+import base64
 import json
 import sys
 import time
@@ -15,6 +16,14 @@ def main():
     def responder(request, fixture):
         messages = request["messages"]
         users = [m["content"] for m in messages if m["role"] == "user"]
+        if mode == "migration" and len(users) >= 2:
+            text_part, image_part = users[1]
+            assert text_part == {"type": "text", "text": "turn 1"}
+            image = image_part["image_url"]["url"]
+            assert image_part["type"] == "image_url" and image.startswith("data:image/png;base64,")
+            data = base64.b64decode(image.split(",",1)[1], validate=True)
+            assert len(data) == 69 and data.startswith(b"\x89PNG\r\n\x1a\n") and data[-8:-4] == b"IEND"
+            users[1] = text_part["text"]
         task = users[-1]
         if mode == "reconnect":
             assert users == ["stream 1", "stream 2", "stream 3", "stream 4", "policy"][:len(users)], users

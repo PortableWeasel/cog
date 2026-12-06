@@ -2875,7 +2875,9 @@ static cog_result_t host_group_slice(cog_cli_host_runtime_t *r, cli_group_record
 static cog_result_t host_ui_diagnostics(cog_cli_host_runtime_t *r, cli_client_record_t *client,
     uint64_t sequence, cog_cli_control_message_t *m)
 {
-    if (!client->turn_diagnostics || !sequence || !r->executors[0].app) return COG_OK;
+    if (!client->turn_diagnostics || !sequence) return COG_OK;
+    cog_cli_app_t *app = r->executors[r->primary_slot].app;
+    if (!app && !client->media_protocol) return COG_OK;
     cog_cli_projection_view_t view;
     cog_result_t rc = cog_cli_projection_snapshot(r->projection, &view);
     if (rc != COG_OK || view.display.through_sequence != sequence) return rc == COG_ERROR_AGAIN ? COG_OK : rc;
@@ -2892,9 +2894,9 @@ static cog_result_t host_ui_diagnostics(cog_cli_host_runtime_t *r, cli_client_re
     cli_wire_bytes(&w, client->media_protocol ? "CGU3" : "CGU2", 4); cli_wire_put(&w, m->payload_len, 4); cli_wire_put(&w, 1, 1);
     w.used = header_size; /* lifecycle fields are filled after traversal */
     cli_wire_bytes(&w, m->payload, m->payload_len);
-    cog_cli_app_t *app = r->executors[0].app;
-    cog_turn_compaction_t event = cli_compaction_event(&app->compaction);
-    cog_session_node_t *node = cog_session_active(app->session);
+    cog_turn_compaction_t event = app ? cli_compaction_event(&app->compaction) : (cog_turn_compaction_t){0};
+    cog_session_node_t *node = app ? cog_session_active(app->session) : NULL;
+    if (!app) w.bytes[8] = 0; /* The store reader supplies remote diagnostic records. */
     for (size_t i = view.display.item_count; i && node; --i) {
         uint64_t id = view.display.items[i-1U].node_id;
         if (!id) continue;
@@ -2922,8 +2924,12 @@ static cog_result_t host_ui_diagnostics(cog_cli_host_runtime_t *r, cli_client_re
     cli_wire_put(&phase, event.first_node_id, 8);
     cli_wire_put(&phase, event.last_node_id, 8);
     cli_wire_put(&phase, event.message_count, 8);
-    if (client->media_protocol)
-        cli_wire_put(&phase, cog_cli_app_media_capabilities(app), 4U);
+    if (client->media_protocol) {
+        const cog_cli_configuration_t *active = r->future_mirror && r->active_configuration == r->published_configuration
+            ? r->future_mirror : r->current_mirror;
+        uint32_t flags = app ? cog_cli_app_media_capabilities(app) : cli_configuration_media_capabilities(active);
+        cli_wire_put(&phase, flags, 4U);
+    }
     m->payload = w.bytes; m->payload_len = w.used;
     return COG_OK;
 }

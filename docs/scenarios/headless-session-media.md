@@ -1,8 +1,8 @@
 # Headless media commands
 
 A JSON controller requests media support using the initial HELLO discovery
-generation. A current local executor returns a CGU3 replacement with its
-effective media capability mask. An older host sends ordinary replacements,
+generation. A current host returns a CGU3 replacement with the active primary
+model’s effective media capability mask, including after native handoff. An older host sends ordinary replacements,
 so the client can still submit text. Only negotiated controllers can issue
 opcode 13, which carries one bounded JSON command and uses the existing
 generation, sequence, logical lease and exactly-once command receipt checks.
@@ -22,3 +22,7 @@ selected model and queues the ordered turn. Success clears the upload slots.
 Committed history provides the ordered descriptors for saved and live views.
 An authorized project reader resolves a root or descendant and fetches the
 asset using `cog_project_media_read` without passing a host path to the client.
+
+The `scenario-test_17_session_migration` fixture attaches an observer after
+a native worker takes ownership, reconnects the controller mid-upload, and
+verifies that later provider requests retain the image across ownership moves.
