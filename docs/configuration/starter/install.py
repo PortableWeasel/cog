@@ -37,6 +37,14 @@ def install(cli, settings, workspace):
             expected["profiles"][f"{alias}-{role}"] = {**base, "agents": [role]}
 
     assignments = []
+    hosted = variants["openrouter"]
+    provider, model = hosted["provider"], hosted["model"]
+    model_record = committed["models"][model]
+    offer = committed["providers"][provider]["models"][model]
+    if (provider == "openrouter" and
+            offer.get("service-id", model_record["service-id"]) == "~deepseek/deepseek-v4-flash-latest" and
+            "tool-calls" not in offer and "tool-calls" not in model_record):
+        assignments.append((f"providers.{provider}.models.{model}.tool-calls", "single"))
 
     def prepare(path, desired, existing):
         for name, value in desired.items():
