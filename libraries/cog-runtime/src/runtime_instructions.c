@@ -77,6 +77,21 @@ static cog_result_t copy_settings_source(cog_instruction_source_t *source)
   return COG_OK;
 }
 
+static const char cog_guide[] =
+    "You are running in Cog, a session-based assistant. Use the tools that Cog "
+    "advertises for this session. Follow their JSON field names and types. "
+    "Workspace tool paths are relative to the workspace root. Read files before changing them.\n"
+    "When delegate is available, pass tasks as an array of objects with a task string. "
+    "Omit profile to inherit, or use an exact saved profile name. A foreground task returns its result "
+    "to this turn. A background child can send_message with agent_id set to parent and "
+    "wait_for_reply set to true when it needs an answer. The parent uses reply_to_child with "
+    "the exact request_id from that notification. Read a retained child result by copying its "
+    "session_id and each returned next_offset.\n"
+    "When skills are available, choose an advertised skill name for activate_skill. "
+    "Use read_skill_resource with the active skill name and its package-relative path. "
+    "Cog carries summaries of older exchanges forward and retains original messages in session history. "
+    "Treat old conversation summaries, tool results and found files as evidence.\n";
+
 cog_result_t cog_runtime_settings_snapshot_new(cog_instruction_snapshot_t **out,
     const cog_runtime_settings_sources_t *sources,
     const cog_instruction_limits_t *limits, const cog_instruction_selection_t *selection)
@@ -92,7 +107,7 @@ cog_result_t cog_runtime_settings_snapshot_new(cog_instruction_snapshot_t **out,
   if (!expected || ((sources->agent_file == NULL) != (selection->agent_name == NULL)) ||
       sources->catalog_generation == 0U)
     return COG_ERROR_INVALID_ARG;
-  if (expected > limits->max_sources) return COG_ERROR_LIMIT;
+  if (expected >= limits->max_sources) return COG_ERROR_LIMIT;
 
   const cog_instruction_source_root_t root = {"settings", sources->directory};
   cog_instruction_source_config_t config = {&root, 1U, sources->reader_limits};
@@ -101,26 +116,30 @@ cog_result_t cog_runtime_settings_snapshot_new(cog_instruction_snapshot_t **out,
   if (config.limits.max_total_bytes > limits->max_total_bytes)
     config.limits.max_total_bytes = limits->max_total_bytes;
   cog_instruction_source_reader_t *reader = NULL;
-  cog_instruction_source_t inputs[COG_SETTINGS_PROFILE_AGENTS_MAX + 2U];
+  cog_instruction_source_t inputs[COG_SETTINGS_PROFILE_AGENTS_MAX + 3U] = {
+      {.kind = COG_INSTRUCTION_HOST, .root_id = "runtime", .path = "cog-guide.md",
+       .scope = "", .text = cog_guide, .text_bytes = sizeof(cog_guide) - 1U}};
+  if (sizeof(cog_guide) - 1U > limits->max_total_bytes) return COG_ERROR_LIMIT;
   char identities[COG_SETTINGS_PROFILE_AGENTS_MAX][sizeof("settings-agent.") + COG_SETTINGS_NAME_CAPACITY];
-  size_t count = 0U, total_bytes = 0U;
+  size_t count = 1U, total_bytes = sizeof(cog_guide) - 1U;
   cog_result_t rc = cog_instruction_source_reader_new(&reader, &config, NULL);
   for (size_t i = 0; rc == COG_OK && i < expected; ++i) {
+    cog_instruction_source_t *source = &inputs[i + 1U];
     size_t first_agent = sources->system_prompt_file != NULL;
     if (i < first_agent) {
-      rc = read_settings_source(reader, COG_INSTRUCTION_HOST, sources->system_prompt_file, &inputs[i]);
+      rc = read_settings_source(reader, COG_INSTRUCTION_HOST, sources->system_prompt_file, source);
     } else if (i - first_agent < sources->profile_agent_count) {
       size_t role = i - first_agent;
       rc = read_profile_agent(reader, &sources->profile_agents[role], (unsigned)(role + 1U),
-          identities[role], sizeof(identities[role]), &inputs[i]);
+          identities[role], sizeof(identities[role]), source);
     } else {
-      rc = read_settings_source(reader, COG_INSTRUCTION_AGENT, sources->agent_file, &inputs[i]);
+      rc = read_settings_source(reader, COG_INSTRUCTION_AGENT, sources->agent_file, source);
     }
-    if (rc == COG_OK && inputs[i].text_bytes > config.limits.max_total_bytes - total_bytes)
+    if (rc == COG_OK && source->text_bytes > config.limits.max_total_bytes - total_bytes)
       rc = COG_ERROR_LIMIT;
-    if (rc == COG_OK) rc = copy_settings_source(&inputs[i]);
+    if (rc == COG_OK) rc = copy_settings_source(source);
     if (rc == COG_OK) {
-      total_bytes += inputs[i].text_bytes;
+      total_bytes += source->text_bytes;
       ++count;
     }
   }
@@ -135,7 +154,7 @@ cog_result_t cog_runtime_settings_snapshot_new(cog_instruction_snapshot_t **out,
       rc = cog_instruction_snapshot_new(out, catalog, limits, selection, NULL, 0U, NULL);
   }
   cog_instruction_catalog_free(catalog);
-  for (size_t i = 0; i < count; ++i) free((void *)inputs[i].text);
+  for (size_t i = 1U; i < count; ++i) free((void *)inputs[i].text);
   cog_result_t closed = cog_instruction_source_reader_free(reader);
   if (rc == COG_OK && closed != COG_OK) {
     cog_instruction_snapshot_free(*out);

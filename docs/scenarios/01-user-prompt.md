@@ -109,3 +109,11 @@ call ordinal after shutdown. The parent continues on the same socket. A result
 over the retention cap discloses its shorter durable prefix. Quota failure
 does not remove an earlier artifact. See `cli-retained-tool-output` and
 `unit-session-store`.
+
+A frontend opens a saved session snapshot and calls
+`cog_instruction_session_inspect` with node zero to inspect the selected
+instruction binding. It can also pass an existing saved message's node ID to
+inspect that message's binding. Both paths expose the resolved fragments in
+provider order through the public manifest view. The decoder checks the stored
+frame and never reads live source files. Unpinned legacy sessions return
+`NOT_FOUND` and remain inspectable as transcripts.

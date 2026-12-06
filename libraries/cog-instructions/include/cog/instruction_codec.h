@@ -11,6 +11,7 @@
 #ifndef COG_INSTRUCTION_CODEC_H
 #define COG_INSTRUCTION_CODEC_H
 #include <cog/instructions.h>
+#include <cog/session.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -85,6 +86,22 @@ cog_result_t cog_instruction_snapshot_decode(cog_instruction_snapshot_t **out,
     const cog_instruction_limits_t *limits, const void *input, size_t input_bytes,
     cog_instruction_restore_mode_t mode, const cog_prompt_tool_binding_t *bindings,
     size_t count);
+
+/**
+ * @brief Inspect the ordered instruction fragments pinned to a saved session.
+ * @param[out] out NULL on failure, owned snapshot on success; free with
+ * cog_instruction_snapshot_free. Views are valid for that snapshot's lifetime.
+ * @param[in] session Loaded immutable session snapshot.
+ * @param[in] node_id Zero selects the current binding. Otherwise use the
+ * identified node's own binding, including on a historical branch.
+ * @return OK, NOT_FOUND for absent node or unpinned history, UNSUPPORTED for
+ * unknown instruction context format, or a decoder validation/reservation error.
+ * @note A fixed inspection ceiling caps frame size at 4 MiB, source and
+ * fragment counts at 1024 and individual metadata strings at 64 KiB.
+ * This operation does not reread configuration or allow model/tool execution.
+ */
+cog_result_t cog_instruction_session_inspect(cog_instruction_snapshot_t **out,
+    const cog_session_snapshot_t *session, uint64_t node_id);
 
 #ifdef __cplusplus
 }
