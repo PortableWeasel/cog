@@ -43,6 +43,11 @@ def answer(request):
             command += "sleep 120"
         return {"content": "Working on " + task, **calls("run_command", [{"command": command}], phase)}
     if "launch-0" not in replies:
+        description = next(tool["function"]["description"] for tool in request["tools"]
+                           if tool["function"]["name"] == "delegate")
+        assert all(hint in description for hint in ("questions and results arrive automatically",
+                   "Finish your turn to wait", "child_status with agent_id", "control_child to steer"))
+        assert "receive_messages" not in tools
         return calls("delegate", [{"background": True, "tasks": [{"task": "initial " + k} for k in "ab"]}], "launch")
     def success(call_id):
         content = replies[call_id]

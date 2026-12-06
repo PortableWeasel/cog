@@ -708,7 +708,8 @@ static const cog_tool_async_vtable_t receive_operations={receive_new,tool_start,
 #define DELEGATE_DESCRIPTION "Run child tasks."
 #define DELEGATE_MODEL_HINT " Use {\"tasks\":[{\"task\":\"Inspect the file\"}]}. Omit agent to inherit, or use the exact workspace agent name."
 #define DELEGATE_PROFILE_HINT " Select a saved profile inside each task."
-#define DELEGATE_BACKGROUND_HINT " Set background:true beside tasks to monitor or redirect live children."
+#define DELEGATE_BACKGROUND_HINT " Set background:true beside tasks to return immediately. Child questions and results arrive automatically." \
+    " Finish your turn to wait. Use child_status with agent_id for progress or control_child to steer."
 #define DELEGATE_ASYNC_DESCRIPTION DELEGATE_DESCRIPTION " Set background to true to receive later parent messages and results."
 #define DELEGATE_SHAPE(description, background, profile, agent_minimum, task_background) \
     {"delegate", description, "{\"type\":\"object\",\"properties\":{" background \
