@@ -11,7 +11,7 @@ import threading
 import time
 
 sys.dont_write_bytecode = True
-from run_headless_local import replacements, wait_for
+from run_headless_local import receipt, replacements, wait_for
 
 cli, build = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 results, children, requests = {}, {}, []
@@ -135,9 +135,23 @@ with tempfile.TemporaryDirectory(prefix="out-", dir=build) as tmp, \
             drain.start()
             try:
                 wait_for(lambda: replacements(views), [host, controller])
+                serial = 0
                 for prompt, expected in (("Run two inspectors", "Both inspected"), ("Still there?", "Still here")):
-                    controller.stdin.write(json.dumps({"type": "submit", "text": prompt}) + "\n")
-                    controller.stdin.flush()
+                    # Child retirement can advance the canonical sequence just after
+                    # the final parent reply appears. Retry only a confirmed stale
+                    # observation, once the corresponding new view has arrived.
+                    for attempt in range(3):
+                        sequence = int(replacements(views)[-1]["sequence"])
+                        serial += 1
+                        controller.stdin.write(json.dumps({"type": "submit", "text": prompt}) + "\n")
+                        controller.stdin.flush()
+                        response = wait_for(lambda: receipt(views, serial), [host, controller])
+                        if response["result"] == 0:
+                            break
+                        assert response["result"] == -9 and attempt < 2, response
+                        current = wait_for(lambda: next((v for v in reversed(replacements(views))
+                                                        if int(v["sequence"]) > sequence), None), [host, controller])
+                        assert not any(row[1] == 1 and row[3] == prompt for row in current["items"])
                     if prompt == "Run two inspectors":
                         def previews(prefix):
                             return {row[4]: row[7] for view in replacements(views)
