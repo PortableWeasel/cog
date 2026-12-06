@@ -693,3 +693,9 @@ add_executable(test_session_selection_guard test_session_selection_guard.c)
 target_link_libraries(test_session_selection_guard PRIVATE cog::cli)
 target_enable_warnings(test_session_selection_guard)
 add_test(NAME cli-session-selection-guard COMMAND test_session_selection_guard)
+
+if(COG_NET_CURL_BUILD_DIR AND COG_NET_CURL_LIBRARY)
+    add_test(NAME cli-video-generation COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/run_video.py $<TARGET_FILE:cog-cli> ${PROJECT_BINARY_DIR})
+    set_tests_properties(cli-video-generation PROPERTIES TIMEOUT 60 LABELS "scenario")
+endif()

@@ -4,6 +4,7 @@
 #include "settings_command.h"
 #include "tool_output_command.h"
 #include "project_command.h"
+#include "video_command.h"
 #include "session_config.h"
 #include "terminal_runtime.h"
 #include <string.h>
@@ -123,6 +124,7 @@ static const host_role_run_fn host_roles[] = {
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "video")) return cog_cli_video_command(argc - 2, argv + 2);
     if (argc > 1 && strcmp(argv[1], "tool-output") == 0) return cog_cli_tool_output_command(argc - 2, argv + 2);
     if (argc > 1 && !strcmp(argv[1], "session-config")) return cog_cli_session_config(argc - 2, argv + 2);
     if (argc > 1 && strcmp(argv[1], "config") == 0) return cog_cli_settings_command(argc - 2, argv + 2);

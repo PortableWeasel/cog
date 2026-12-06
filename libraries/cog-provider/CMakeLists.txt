@@ -9,6 +9,7 @@
 # strict-warning settings that downstream INTERFACE consumers rely on.
 cog_vendor_yyjson(cog-provider-yyjson provider)
 add_library(cog-provider
+    src/video.c
     src/provider.c
     src/model_catalog.c
     src/endpoint.c

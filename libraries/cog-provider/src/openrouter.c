@@ -85,7 +85,7 @@ static cog_result_t disconnect(cog_provider_t *base)
     free(p);
     return COG_OK;
 }
-static bool valid_base_url(const char *url, bool standard)
+bool or_valid_base_url(const char *url, bool standard)
 {
     const char *host;
     if (strncmp(url, "https://", 8U) == 0) host = url + 8U;
@@ -171,7 +171,7 @@ static cog_result_t chat_connect(const cog_endpoint_t *e, cog_provider_t **out, 
             .allow_unauthenticated=chat->allow_unauthenticated}
         : *(const cog_openrouter_config_t *)e->implementation_config;
     const cog_openrouter_config_t *cfg = &transport;
-    if (!valid_base_url(e->base_url, standard) ||
+    if (!or_valid_base_url(e->base_url, standard) ||
         (e->api_key == NULL && !cfg->allow_unauthenticated) ||
         (e->api_key != NULL && (e->api_key[0] == '\0' ||
             strchr(e->api_key, '\r') != NULL || strchr(e->api_key, '\n') != NULL)))

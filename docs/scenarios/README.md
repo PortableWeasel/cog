@@ -24,3 +24,5 @@ Run `ctest --test-dir build -L scenario --output-on-failure`. Each trace names i
 - [Scenario 20: User interrupt and queued input](20-interrupt-and-queue.md)
 
 Additional traces cover [instructions](P01-instruction-support.md), [background tool jobs](R10-background-tool-jobs.md), [controller job access](R11-background-job-frontends.md), [ordered parent turns](ordered-parent-turns.md), [terminal reconciliation](L01-terminal-reconcile-identity.md), and [project workspaces](project-workspaces.md).
+
+[Asynchronous video generation and recovery](video-generation.md) exercises durable submission and asset export through the CLI.
