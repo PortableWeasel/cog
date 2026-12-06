@@ -60,8 +60,8 @@ int main(void)
     assert(cli_configuration_instruction_capsule(clone)->identity.snapshot_id==5U);
     assert(cli_configuration_instruction_capsule(replacement)->identity.snapshot_id==6U);
     cog_cli_configuration_free(replacement);
-    static const cog_model_t model={.id="test/model",.context_window=80U,.capabilities=COG_MODEL_CAPABILITY_STREAMING|COG_MODEL_CAPABILITY_TOOLS};
-    static const cog_model_table_t models={&model,1U};
+    cog_model_t model={.id="test/model",.context_window=80U,.capabilities=COG_MODEL_CAPABILITY_STREAMING|COG_MODEL_CAPABILITY_TOOLS};
+    const cog_model_table_t models={&model,1U};
     cog_openrouter_config_t adapter={0};
     cog_endpoint_t endpoint={.name="host-label",.base_url="https://example.test/api",.api_key="typed-secret",
         .vtable=&cog_openrouter_provider_vtable,.models=&models,.implementation_config=&adapter,.generation=8U};
@@ -115,6 +115,21 @@ int main(void)
     assert(cog_cli_configuration_bootstrap_new(&exported_copy, again, m - 1U,
         (cog_net_ctx_t *)(void *)&net, &decoded_probe) == COG_ERROR_PROTOCOL);
     memset(again + m - 8U, 0, 8U);
+    assert(cog_cli_configuration_bootstrap_new(&exported_copy, again, m,
+        (cog_net_ctx_t *)(void *)&net, &decoded_probe) == COG_ERROR_PROTOCOL);
+    cog_cli_configuration_free(exported);
+    const uint32_t modalities = COG_MODEL_CAPABILITY_IMAGE_INPUT | COG_MODEL_CAPABILITY_AUDIO_OUTPUT |
+        COG_MODEL_INPUT_KNOWN | COG_MODEL_OUTPUT_KNOWN;
+    model.capabilities |= modalities;
+    assert(cli_configuration_runtime_new(&exported, &typed) == COG_OK);
+    assert(cli_configuration_runtime_paths(exported, "/workspace", "/state") == COG_OK);
+    assert(cog_cli_configuration_bootstrap_encode(exported, &probe, &net, again, sizeof(again), &m) == COG_OK);
+    assert(!memcmp(again, "CGB7", 4U));
+    assert(cog_cli_configuration_bootstrap_new(&exported_copy, again, m,
+        (cog_net_ctx_t *)(void *)&net, &decoded_probe) == COG_OK);
+    assert(exported_copy->options.model_modalities == modalities && !exported_copy->request_body_limit);
+    cog_cli_configuration_free(exported_copy);
+    again[m-2U] |= 0x80U;
     assert(cog_cli_configuration_bootstrap_new(&exported_copy, again, m,
         (cog_net_ctx_t *)(void *)&net, &decoded_probe) == COG_ERROR_PROTOCOL);
     cog_cli_configuration_free(exported);

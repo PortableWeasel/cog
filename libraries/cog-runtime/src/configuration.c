@@ -189,7 +189,8 @@ static cog_result_t overlay(cog_cli_options_t *o, const cog_cli_options_t *input
     uint32_t known = 0U;
     for (i = 0U; i < cog_cli_field_count; ++i)
         known |= cog_cli_fields[i].bit;
-    if (((input->explicit_options | input->saved_limit_options) & ~known) != 0U)
+    if ((input->explicit_options & ~(known | (uint32_t)COG_CLI_OPT_MODEL_MODALITIES)) != 0U ||
+        (input->saved_limit_options & ~known) != 0U)
         return COG_ERROR_INVALID_ARG;
     for (i = 0U; i < cog_cli_field_count; ++i) {
         const cli_field_t *f = &cog_cli_fields[i];
@@ -568,6 +569,13 @@ static cog_result_t configuration_new(cog_cli_configuration_t **out,
     c->options.allow_unauthenticated = input->allow_unauthenticated;
     c->options.model_tools_disabled = input->model_tools_disabled;
     c->options.single_tool_call = input->single_tool_call;
+    if (input->explicit_options & COG_CLI_OPT_MODEL_MODALITIES) {
+        if (input->model_modalities & ~(unsigned)COG_MODEL_MODALITY_FLAGS) {
+            rc = COG_ERROR_INVALID_ARG;
+            goto fail;
+        }
+        c->options.model_modalities = input->model_modalities;
+    }
     c->options.model_context_window = input->model_context_window;
     c->options.model_output_ceiling = input->model_output_ceiling;
     c->options.restrict_workspace_tools = input->restrict_workspace_tools;
@@ -690,6 +698,10 @@ cog_result_t cog_cli_configuration_reload_new(
     c->tool_mask = current->tool_mask;
     c->options.credential_read = NULL;
     c->options.credential_arg = NULL;
+    /* A raw endpoint/model switch carries no declarations for the new offering. */
+    if ((replacement->model_id && (!c->options.model_id || strcmp(replacement->model_id, c->options.model_id))) ||
+        (replacement->base_url && (!c->options.base_url || strcmp(replacement->base_url, c->options.base_url))))
+        c->options.model_modalities = 0U;
     if (replacement->model_id != NULL)
         c->options.model_id = replacement->model_id;
     if (replacement->base_url != NULL)
@@ -805,7 +817,7 @@ cog_result_t cog_cli_configuration_bind(cog_cli_configuration_t *c,
     c->model.id = c->options.model_id;
     c->model.name = c->options.model_id;
     c->model.context_window = c->options.model_context_window;
-    c->model.capabilities = COG_MODEL_CAPABILITY_STREAMING;
+    c->model.capabilities = COG_MODEL_CAPABILITY_STREAMING | c->options.model_modalities;
     if (!c->options.model_tools_disabled && c->options.store_mode == COG_CLI_STORE_DURABLE &&
         (c->options.workspace_root != NULL || c->instruction_attached))
         c->model.capabilities |= COG_MODEL_CAPABILITY_TOOLS;
@@ -992,6 +1004,7 @@ cog_result_t cli_configuration_selected_child_new(cog_cli_configuration_t **out,
         c->options.single_tool_call = selected->single_tool_call;
         c->options.model_context_window = selected->model_context_window;
         c->options.model_output_ceiling = selected->model_output_ceiling;
+        c->options.model_modalities = selected->model_modalities;
         if (selected->restrict_workspace_tools) c->tool_mask &= selected->workspace_tool_grants;
         if (selected->model_tools_disabled) c->tool_mask = 0U;
         if (selected->settings_v1 && selected->tool_policy == COG_CLI_TOOL_POLICY_DENY)
@@ -1181,7 +1194,8 @@ static cog_result_t bootstrap_read(const void *input, size_t length, bootstrap_v
     if (length < 4U) return COG_ERROR_PROTOCOL;
     bool scoped = memcmp(input, "CGB3", 4U) == 0;
     bool parallel = memcmp(input, "CGB4", 4U) == 0;
-    bool body_limit = memcmp(input, "CGB6", 4U) == 0;
+    bool media = memcmp(input, "CGB7", 4U) == 0;
+    bool body_limit = media || memcmp(input, "CGB6", 4U) == 0;
     bool model = body_limit || memcmp(input, "CGB5", 4U) == 0;
     if (!model && !parallel && !scoped && memcmp(input, "CGB1", 4U) != 0)
         return memcmp(input, "CGB", 3U) == 0 ? COG_ERROR_UNSUPPORTED : COG_ERROR_PROTOCOL;
@@ -1234,9 +1248,15 @@ static cog_result_t bootstrap_read(const void *input, size_t length, bootstrap_v
         v->options.model_context_window = (uint32_t)number;
     }
     if (body_limit) {
-        if (!read_number(&r, 8U, &number) || number == 0U) return COG_ERROR_PROTOCOL;
+        if (!read_number(&r, 8U, &number) || (!media && number == 0U)) return COG_ERROR_PROTOCOL;
         if (number > SIZE_MAX) return COG_ERROR_LIMIT;
         v->request_body_limit = (size_t)number;
+    }
+    if (media) {
+        if (!read_number(&r, 2U, &number) || !number || (number & ~(uint64_t)COG_MODEL_MODALITY_FLAGS))
+            return COG_ERROR_PROTOCOL;
+        v->options.model_modalities = (uint16_t)number;
+        v->options.explicit_options |= COG_CLI_OPT_MODEL_MODALITIES;
     }
     if (r.left) return COG_ERROR_PROTOCOL;
     return bootstrap_valid(v);
@@ -1280,7 +1300,8 @@ cog_result_t cog_cli_configuration_bootstrap_encode(const cog_cli_configuration_
     fields[B_SCOPE] = c->options.tool_scope_base;
     bool scoped = fields[B_SCOPE] != NULL && fields[B_SCOPE][0] != 0;
     bool parallel = c->options.parallel_tool_calls_set;
-    bool body_limit = c->request_body_limit != 0U;
+    bool media = c->options.model_modalities != 0U;
+    bool body_limit = media || c->request_body_limit != 0U;
     bool model = body_limit || c->options.allow_unauthenticated || c->options.model_tools_disabled ||
         c->options.single_tool_call || c->options.model_context_window != 0U ||
         (parallel && !is_chat_endpoint(c->options.endpoint_name));
@@ -1288,6 +1309,7 @@ cog_result_t cog_cli_configuration_bootstrap_encode(const cog_cli_configuration_
     if (parallel || model) ++bytes;
     if (model) bytes += 5U;
     if (body_limit) bytes += 8U;
+    if (media) bytes += 2U;
     v.generation = c->generation; v.mask = c->tool_mask; v.options = c->options;
     v.probe = *probe; v.transport = *transport;
 #define DEFAULT(member, value) if (v.transport.member == 0U) v.transport.member = value
@@ -1316,7 +1338,7 @@ cog_result_t cog_cli_configuration_bootstrap_encode(const cog_cli_configuration_
     if (c->instruction_attached) {
         memcpy(p, "CGB2", 4U); p += 4U; write_number(&p, bytes, 4U);
     }
-    memcpy(p, body_limit ? "CGB6" : model ? "CGB5" : parallel ? "CGB4" : scoped ? "CGB3" : "CGB1", 4U); p += 4;
+    memcpy(p, media ? "CGB7" : body_limit ? "CGB6" : model ? "CGB5" : parallel ? "CGB4" : scoped ? "CGB3" : "CGB1", 4U); p += 4;
 #define WRITE(member, width) write_number(&p, (uint64_t)(member), width)
     WRITE(v.generation, 8U); WRITE(v.options.tool_policy, 1U); WRITE(v.mask, 1U);
     WRITE(v.options.max_output_tokens, 4U); WRITE(v.options.max_tool_rounds, 4U);
@@ -1340,6 +1362,7 @@ cog_result_t cog_cli_configuration_bootstrap_encode(const cog_cli_configuration_
         write_number(&p, c->options.model_context_window, 4U);
     }
     if (body_limit) write_number(&p, c->request_body_limit, 8U);
+    if (media) write_number(&p, c->options.model_modalities, 2U);
     if (c->instruction_attached) {
         write_number(&p, c->instructions.identity.catalog_generation, 8U);
         write_number(&p, c->instructions.identity.snapshot_id, 8U);
@@ -1488,13 +1511,15 @@ cog_result_t cli_configuration_runtime_new(cog_cli_configuration_t **out,const c
    }
    const cog_model_t *model=NULL;
    cog_result_t model_result=cog_endpoint_model_lookup(endpoint,config->provider.model_id,&model);
-   const uint32_t supported = COG_MODEL_CAPABILITY_STREAMING | COG_MODEL_CAPABILITY_TOOLS;
+   const uint32_t supported = COG_MODEL_CAPABILITY_STREAMING | COG_MODEL_CAPABILITY_TOOLS | COG_MODEL_MODALITY_FLAGS;
    if(model_result!=COG_OK || model==NULL || !(model->capabilities & COG_MODEL_CAPABILITY_STREAMING) ||
       (model->capabilities & ~supported)) {
      cog_cli_configuration_free(c);return model_result!=COG_OK?model_result:COG_ERROR_UNSUPPORTED;
    }
    o->model_tools_disabled = !(model->capabilities & COG_MODEL_CAPABILITY_TOOLS);
    o->model_context_window = model->context_window;
+   o->model_modalities = (uint16_t)(model->capabilities & COG_MODEL_MODALITY_FLAGS);
+   if (o->model_modalities) o->explicit_options |= COG_CLI_OPT_MODEL_MODALITIES;
    if((config->instruction_mode!=COG_RUNTIME_INSTRUCTIONS_DISABLED || config->provider.prompt_template!=NULL) &&
       config->provider.prompt_template!=(chat ? &cog_chat_completions_prompt_template : &cog_openrouter_prompt_template)) {
      cog_cli_configuration_free(c);return COG_ERROR_UNSUPPORTED;

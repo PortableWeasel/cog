@@ -39,9 +39,28 @@ static cog_result_t capacity_field(yyjson_val *object, const char *key, uint64_t
     return COG_OK;
 }
 
+static cog_result_t read_modalities(yyjson_val *architecture, bool output, uint32_t *flags)
+{
+    yyjson_val *list = yyjson_obj_get(architecture, output ? "output_modalities" : "input_modalities");
+    if (!list || yyjson_is_null(list)) return COG_OK;
+    if (!yyjson_is_arr(list)) return COG_ERROR_PROTOCOL;
+    *flags |= output ? COG_MODEL_OUTPUT_KNOWN : COG_MODEL_INPUT_KNOWN;
+    size_t index, count;
+    yyjson_val *item;
+    yyjson_arr_foreach(list, index, count, item) {
+        const char *name = yyjson_get_str(item);
+        size_t bytes = yyjson_get_len(item);
+        if (!name || !bytes || memchr(name, 0, bytes)) return COG_ERROR_PROTOCOL;
+        uint32_t bit = cog_model_modality_capability(name, bytes, output);
+        if (*flags & bit) return COG_ERROR_PROTOCOL;
+        *flags |= bit;
+    }
+    return COG_OK;
+}
+
 static cog_result_t decode(const char *data, size_t len, void *scratch, size_t capacity,
     cog_result_t (*visit)(void *, const char *), void *user,
-    const char *selected, cog_model_catalog_limits_t *out)
+    const char *selected, cog_model_catalog_limits_t *out, uint32_t *modalities)
 {
     if (!data || !scratch) return COG_ERROR_NULL_PTR;
     yyjson_alc pool;
@@ -63,6 +82,7 @@ static cog_result_t decode(const char *data, size_t len, void *scratch, size_t c
         if (rc != COG_OK) break;
     }
     bool found = false;
+    uint32_t flags = 0U;
     cog_model_catalog_limits_t values = {0};
     yyjson_arr_foreach(rows, i, count, row) {
         if (rc != COG_OK) break;
@@ -79,10 +99,21 @@ static cog_result_t decode(const char *data, size_t len, void *scratch, size_t c
                 if (!yyjson_is_obj(provider)) rc=COG_ERROR_PROTOCOL;
                 else rc=capacity_field(provider,"max_completion_tokens",&values.output_tokens);
             }
+            if (rc == COG_OK && modalities) {
+                yyjson_val *architecture = yyjson_obj_get(row, "architecture");
+                if (architecture && !yyjson_is_null(architecture)) {
+                    if (!yyjson_is_obj(architecture)) rc = COG_ERROR_PROTOCOL;
+                    else rc = read_modalities(architecture, false, &flags);
+                    if (rc == COG_OK) rc = read_modalities(architecture, true, &flags);
+                }
+            }
         }
     }
     if (rc==COG_OK && out) {
-        if (found) *out=values;
+        if (found) {
+            *out = values;
+            if (modalities) *modalities = flags;
+        }
         else rc=COG_ERROR_NOT_FOUND;
     }
     yyjson_doc_free(doc);
@@ -94,7 +125,7 @@ cog_result_t cog_model_catalog_decode(const char *data, size_t len, void *scratc
     size_t capacity, cog_result_t (*visit)(void *, const char *), void *user)
 {
     if (!visit) return COG_ERROR_NULL_PTR;
-    return decode(data,len,scratch,capacity,visit,user,NULL,NULL);
+    return decode(data,len,scratch,capacity,visit,user,NULL,NULL,NULL);
 }
 
 cog_result_t cog_model_catalog_limits(const char *data, size_t len, void *scratch,
@@ -102,5 +133,13 @@ cog_result_t cog_model_catalog_limits(const char *data, size_t len, void *scratc
 {
     if (!service_id || !out) return COG_ERROR_NULL_PTR;
     if (!*service_id) return COG_ERROR_INVALID_ARG;
-    return decode(data,len,scratch,capacity,NULL,NULL,service_id,out);
+    return decode(data,len,scratch,capacity,NULL,NULL,service_id,out,NULL);
+}
+
+cog_result_t cog_model_catalog_details(const char *data, size_t len, void *scratch,
+    size_t capacity, const char *service_id, cog_model_catalog_limits_t *limits, uint32_t *modalities)
+{
+    if (!service_id || !limits || !modalities) return COG_ERROR_NULL_PTR;
+    if (!*service_id) return COG_ERROR_INVALID_ARG;
+    return decode(data,len,scratch,capacity,NULL,NULL,service_id,limits,modalities);
 }

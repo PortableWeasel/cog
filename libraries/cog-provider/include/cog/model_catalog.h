@@ -4,6 +4,7 @@
 #ifndef COG_MODEL_CATALOG_H
 #define COG_MODEL_CATALOG_H
 #include <cog/net.h>
+#include <cog/model_capabilities.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -34,6 +35,16 @@ typedef struct cog_model_catalog_limits {
  * entry, LIMIT insufficient parser space. Output is unchanged on failure. */
 cog_result_t cog_model_catalog_limits(const char *data, size_t len, void *scratch,
     size_t capacity, const char *service_id, cog_model_catalog_limits_t *out);
+/** @brief Read exact-model limits and directional capability flags together.
+ * Reads architecture.input_modalities and architecture.output_modalities. Missing
+ * or null lists leave that direction unknown. Empty lists declare no supported
+ * modality. New service modality names are ignored. Malformed arrays and
+ * duplicate exact model rows return PROTOCOL. Both outputs change only on
+ * success; parser memory and error codes match cog_model_catalog_limits().
+ */
+cog_result_t cog_model_catalog_details(const char *data, size_t len, void *scratch,
+    size_t capacity, const char *service_id, cog_model_catalog_limits_t *limits,
+    uint32_t *modality_flags);
 #ifdef __cplusplus
 }
 #endif

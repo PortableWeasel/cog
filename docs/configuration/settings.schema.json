@@ -84,6 +84,11 @@
         "service-id"
       ]
     },
+    "modalities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"enum": ["text", "image", "audio", "video"]}
+    },
     "modelFields": {
       "description": "Fields shared by a model and its sparse provider override.",
       "type": "object",
@@ -92,6 +97,14 @@
           "description": "Exact model identifier sent on the wire. Punctuation such as dots and slashes is preserved.",
           "type": "string",
           "minLength": 1
+        },
+        "input-modalities": {
+          "description": "Complete list of input types for this offering.",
+          "$ref": "#/$defs/modalities"
+        },
+        "output-modalities": {
+          "description": "Complete list of output types for this offering.",
+          "$ref": "#/$defs/modalities"
         },
         "context-window-tokens": {
           "description": "Maximum combined input and output tokens the serving model accepts.",

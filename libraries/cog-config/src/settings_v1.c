@@ -14,6 +14,8 @@
 
 #define MODEL_FIELDS(parent, required) \
     {parent, SET_OBJECT, false, NULL}, \
+    {parent ".input-modalities", SET_ARRAY, false, NULL}, \
+    {parent ".output-modalities", SET_ARRAY, false, NULL}, \
     {parent ".service-id", SET_TEXT, required, NULL}, \
     {parent ".context-window-tokens", SET_UINT, false, NULL}, \
     {parent ".max-output-tokens", SET_UINT, false, NULL}, \
@@ -278,10 +280,13 @@ static cog_result_t validate_array(const cog_config_txn_t *txn, const struct set
     }
     if (field->reference && !strcmp(field->reference, "models") && !yyjson_get_len(array)) goto done;
 
+    const char *leaf = strrchr(field->pattern, '.') + 1;
+    bool modality = !strcmp(leaf, "input-modalities") || !strcmp(leaf, "output-modalities");
     yyjson_arr_iter iter = yyjson_arr_iter_with(array);
     yyjson_val *item;
     while ((item = yyjson_arr_iter_next(&iter))) {
         const char *text = yyjson_get_str(item);
+        if (modality && !cog_model_modality_capability(text, strlen(text), false)) goto done;
         if (!*text || (field->reference && !reference_exists(txn, field->reference, text)))
             goto done;
         yyjson_arr_iter rest = iter;
@@ -365,6 +370,29 @@ static cog_result_t model_tokens(const cog_config_txn_t *txn, const char *base, 
     return rc;
 }
 
+static cog_result_t read_modality_list(const cog_config_txn_t *txn, const char *base,
+    const char *override, bool output, uint16_t *flags)
+{
+    const char *value;
+    cog_result_t rc = model_field(txn, base, override,
+        output ? "output-modalities" : "input-modalities", &value);
+    if (rc == COG_ERROR_NOT_FOUND) return COG_OK;
+    if (rc != COG_OK) return rc;
+    yyjson_doc *doc = yyjson_read(value, strlen(value), 0);
+    yyjson_val *array = yyjson_doc_get_root(doc), *item;
+    uint16_t bits = output ? COG_MODEL_OUTPUT_KNOWN : COG_MODEL_INPUT_KNOWN;
+    size_t index, count;
+    if (!array_ok(array)) rc = COG_ERROR_INVALID_ARG;
+    yyjson_arr_foreach(array, index, count, item) {
+        uint16_t bit = (uint16_t)cog_model_modality_capability(yyjson_get_str(item), yyjson_get_len(item), output);
+        if (!bit || (bit & bits)) { rc = COG_ERROR_INVALID_ARG; break; }
+        bits |= bit;
+    }
+    yyjson_doc_free(doc);
+    if (rc == COG_OK) *flags |= bits;
+    return rc;
+}
+
 static cog_result_t model_ceilings(const cog_config_txn_t *txn, const char *base,
     const char *override, uint32_t *context, uint32_t *output)
 {
@@ -399,6 +427,9 @@ cog_result_t cog_settings_v1_model(const cog_config_txn_t *txn, const char *prov
     }
     rc = model_ceilings(txn, base, override, &out->context_window_tokens,
         &out->max_model_output_tokens);
+    if (rc != COG_OK) return rc;
+    rc = read_modality_list(txn, base, override, false, &out->model_modalities);
+    if (rc == COG_OK) rc = read_modality_list(txn, base, override, true, &out->model_modalities);
     if (rc != COG_OK) return rc;
     rc = model_field(txn, base, override, "tool-calls", &value);
     if (rc == COG_OK) {
