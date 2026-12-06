@@ -40,7 +40,7 @@ typedef struct cli_input {
     char *text;
     size_t length;
     uint64_t order;
-    bool used, queued, continuation_authorized;
+    bool used, queued, continuation_authorized, parent_followup, steering;
 } cli_input_t;
 struct cog_cli_app {
     cli_compaction_t compaction;

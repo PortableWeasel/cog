@@ -53,7 +53,8 @@ typedef enum cog_cli_control_kind {
     COG_CLI_CONTROL_RESOURCE_RESULT,
     COG_CLI_CONTROL_RESOURCE_CONSUMED,
     COG_CLI_CONTROL_RESOURCE_COMMIT,
-    COG_CLI_CONTROL_RESOURCE_READY
+    COG_CLI_CONTROL_RESOURCE_READY,
+    COG_CLI_CONTROL_CHILD_INPUT, COG_CLI_CONTROL_CHILD_INPUT_RESULT
 } cog_cli_control_kind_t;
 
 /** Independent stop/wait lanes; IDs/cache/watermark are scoped by full identity
@@ -145,7 +146,8 @@ cog_result_t cog_cli_command_decode(const void *input, size_t input_len,
  * incarnation/number u64, owner_peer/agent/attempt u64, session-length u8 then
  * session UTF-8 bytes, payload-length u32 then payload; all integers big-endian.
  * Kind values1..34/lane1..11 above are pinned. Resource kinds30..34 use
- * only RESOURCE lane11 with instruction_transfer.h bodies. No padding/trailing/native pointers.
+ * only RESOURCE lane11 with instruction_transfer.h bodies. Kinds35/36 use the
+ * admitted child's COMMAND lane for parent input and its attributed result. No padding/trailing/native pointers.
  * Discovery exception: UI_HELLO alone permits runtime0/session empty(length0),
  * worker/owner/agent/attempt0. Client knows only socket; server's authenticated
  * response supplies actual root session/runtime before any bound command.
