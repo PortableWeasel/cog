@@ -27,3 +27,5 @@ The four portable `SKILL.md` packages load on demand from
 `.agents/skills` at the workspace root. Copy the package directories into
 another workspace to use them there. New sessions discover the workspace
 catalog. Saved sessions resume using their pinned instructions.
+
+For phased implementation projects, copy the [phased-implementation skill](../workspace-skills/phased-implementation/SKILL.md) and its sibling `references/` directory together into `.agents/skills/phased-implementation/` in the workspace.
