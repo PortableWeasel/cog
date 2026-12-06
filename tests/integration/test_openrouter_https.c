@@ -1,4 +1,4 @@
-/** @file test_openrouter_https.c @brief Real adapter/net, two synthetic turns.
+/** @file test_openrouter_https.c @brief Real adapter/net, synthetic tool and image turns.
  * Credential enters through stdin only. Emits sanitized usage/outcome, never
  * credential headers, bodies, model text or opaque continuation bytes.
  */
@@ -17,9 +17,29 @@ static uint64_t monotonic_ms(void)
         return 0U;
     return (uint64_t)ts.tv_sec * 1000U + (uint64_t)ts.tv_nsec / 1000000U;
 }
+static const unsigned char image_bytes[] = {
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
+        0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x10, 0x54, 0x32, 0x06,
+        0x00, 0x00, 0xae, 0x00, 0x67, 0x15, 0x1e, 0xa1, 0x5f, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    };
+static const char image_id[] = "00000000000000000000000000000001";
+static cog_result_t read_image(void *ctx, const char *id, uint64_t offset, void *dst,
+                               size_t capacity, size_t *written)
+{
+    (void)ctx;
+    if (strcmp(id, image_id) || offset > sizeof(image_bytes)) return COG_ERROR_INVALID_ARG;
+    size_t count = sizeof(image_bytes) - (size_t)offset;
+    if (count > capacity) count = capacity;
+    memcpy(dst, image_bytes + offset, count);
+    *written = count;
+    return COG_OK;
+}
 static cog_result_t drive(cog_provider_t *p, char *id, char *name,
                           char *arguments, char *text, unsigned char *opaque,
-                          size_t *opaque_len, cog_usage_t *usage)
+                          size_t *opaque_len, cog_usage_t *usage, bool *saw_image)
 {
     uint64_t start = monotonic_ms();
     size_t text_len = 0U;
@@ -75,6 +95,11 @@ static cog_result_t drive(cog_provider_t *p, char *id, char *name,
                 return COG_ERROR_LIMIT;
             memcpy(opaque, d.opaque.data, d.opaque.size);
             *opaque_len = d.opaque.size;
+        }
+        if (d.kind == COG_PROVIDER_DELTA_MEDIA) {
+            if (!saw_image || *saw_image || strcmp(d.media_type, "image/png") ||
+                d.data_len != sizeof(image_bytes) || memcmp(d.data, image_bytes, d.data_len)) return COG_ERROR_PROTOCOL;
+            *saw_image = true;
         }
         if (d.kind == COG_PROVIDER_DELTA_USAGE)
             *usage = d.usage;
@@ -132,7 +157,7 @@ int main(void)
     cog_model_t model = {.id = "deepseek/deepseek-v4-flash-0731",
                          .context_window = 1048576U,
                          .capabilities = COG_MODEL_CAPABILITY_STREAMING |
-                                         COG_MODEL_CAPABILITY_TOOLS};
+                                         COG_MODEL_CAPABILITY_TOOLS | COG_MODEL_CAPABILITY_VISION | COG_MODEL_CAPABILITY_IMAGE_OUTPUT};
     cog_model_table_t models = {&model, 1U};
     cog_endpoint_t endpoint = {.name = "openrouter",
                                .base_url = url,
@@ -172,7 +197,7 @@ int main(void)
     if (rc == COG_OK)
         rc = cog_provider_send(p, &request);
     if (rc == COG_OK)
-        rc = drive(p, id, name, arguments, text, opaque, &opaque_len, &usage);
+        rc = drive(p, id, name, arguments, text, opaque, &opaque_len, &usage, NULL);
     printf("synthetic-tool outcome=%d tokens_known=%d input=%llu output=%llu "
            "cost_known=%d cost=%.9f\n",
            (int)rc, (int)usage.tokens_known,
@@ -219,7 +244,7 @@ int main(void)
             opaque_len = 0U;
             usage = (cog_usage_t){0};
             rc = drive(p, id, name, arguments, text, opaque, &opaque_len,
-                       &usage);
+                       &usage, NULL);
         }
         printf("synthetic-answer outcome=%d tokens_known=%d input=%llu "
                "output=%llu "
@@ -230,6 +255,20 @@ int main(void)
                usage.cost);
         if (rc == COG_OK && (id[0] != '\0' || strstr(text, "WIRE_OK") == NULL))
             rc = COG_ERROR_PROTOCOL;
+    }
+    if (rc == COG_OK) {
+        cog_message_part_t parts[] = {
+            {.kind = COG_PART_TEXT, .text = "Return this image", .text_len = 17U},
+            {.kind = COG_PART_IMAGE, .asset_id = image_id, .byte_size = sizeof(image_bytes), .mime_type = "image/png"}
+        };
+        messages[0] = (cog_message_t){.role = COG_MESSAGE_ROLE_USER, .parts = parts, .part_count = 2U};
+        request.message_count = 1U;
+        request.requested_outputs = COG_MODEL_CAPABILITY_IMAGE_OUTPUT;
+        request.media_read = read_image;
+        bool saw_image = false;
+        rc = cog_provider_send(p, &request);
+        if (rc == COG_OK) rc = drive(p, id, name, arguments, text, opaque, &opaque_len, &usage, &saw_image);
+        if (rc == COG_OK && !saw_image) rc = COG_ERROR_PROTOCOL;
     }
 cleanup:
     (void)cog_provider_disconnect(p);

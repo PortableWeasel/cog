@@ -80,7 +80,9 @@ cog_result_t cog_chat_completions_last_budget(const cog_provider_t *provider,
  * Uses the exact HTTP(S) endpoint and optional resolved bearer credential. Emits
  * text, structured tool calls, usage and FINISH. Locally preflights opaque
  * continuation compatibility before send. No previous-response IDs or
- * adapter-owned conversation state. Single choice, text and function tools.
+ * adapter-owned conversation state. Single choice, text replies and function tools.
+ * User input additionally accepts ordered text, image_url (PNG/JPEG/WebP)
+ * and input_audio (WAV/MP3) parts when allowed by the selected model.
  * Canonical SYSTEM instructions render as developer messages. Streamed
  * reasoning or reasoning_content extension strings are retained as bounded
  * protocol-specific continuation bytes; ordinary history remains portable.

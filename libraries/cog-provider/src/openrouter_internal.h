@@ -34,6 +34,9 @@ typedef struct or_provider
     size_t line_len, frame_len, item_size, body_offset, text_len, opaque_len;
     or_tool *tools;
     yyjson_alc parser, writer;
+    uint32_t requested_outputs;
+    yyjson_doc *image_doc; /**< Retains a frame across consumer backpressure. */
+    yyjson_arr_iter image_iter;
     yyjson_mut_doc *opaque_doc;
     yyjson_mut_val *details;
     const char *reasoning_field;
@@ -54,6 +57,11 @@ cog_result_t or_json_read(or_provider *p, const char *s, size_t n,
                           yyjson_doc **out);
 cog_result_t or_encode(or_provider *p, const cog_provider_request_t *request,
                        const cog_model_t *model, cog_chat_request_budget_t *budget);
+cog_result_t or_media_compatibility(const or_provider *p, const cog_provider_request_t *request,
+    const cog_model_t *model);
+cog_result_t or_media_content(or_provider *p, const cog_provider_request_t *request,
+    const cog_message_t *message, yyjson_mut_doc *doc, yyjson_mut_val **out);
+cog_result_t or_emit_image(or_provider *p);
 cog_result_t or_decode(or_provider *p, const char *s, size_t n);
 cog_result_t or_eof(or_provider *p);
 cog_result_t or_emit(or_provider *p, const cog_provider_delta_t *item);
