@@ -536,7 +536,8 @@ static cog_handler_result_t input(cog_core_t *core, const cog_event_t *event)
     cli_input_t *slot = NULL;
     for (size_t i = 0U; i < CLI_INPUTS; i++)
         if (event->payload == app->inputs[i].text && app->inputs[i].used) slot = &app->inputs[i];
-    if (app->active || (app->runtime_owner && app->runtime_owner->future_selection) || (app->headless != NULL && (app->headless->publication_pending ||
+    if ((slot && slot->parent_followup && app->headless && app->headless->parent_paused) ||
+        app->active || (app->runtime_owner && app->runtime_owner->future_selection) || (app->headless != NULL && (app->headless->publication_pending ||
         app->headless->authority != CLI_AUTH_NORMAL))) {
         if (inbox) return r;
         if (slot != NULL) slot->queued = true;
@@ -883,7 +884,11 @@ cog_result_t cog_cli_service(void *arg, uint64_t now, uint64_t *deadline)
            ordered follow-ups available inside the original launch deadline. */
         if (app->headless && app->headless->parent_paused) {
             uint64_t expiry = app->headless->absolute_deadline_ms;
-            if (now >= expiry) return COG_ERROR_TIMEOUT;
+            if (now >= expiry) {
+                app->deferred_error = COG_ERROR_TIMEOUT;
+                cog_core_stop(app->core);
+                return COG_OK;
+            }
             if (expiry < *deadline) *deadline = expiry;
             return COG_OK;
         }

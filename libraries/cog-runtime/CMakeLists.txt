@@ -66,7 +66,7 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
- foreach(fixture project_endpoints project_session resource_proof instruction_transfer configuration_capsule child_capsule instruction_resolver resource_exchange resource_worker)
+ foreach(fixture child_input project_endpoints project_session resource_proof instruction_transfer configuration_capsule child_capsule instruction_resolver resource_exchange resource_worker)
   add_executable(test_runtime_${fixture} tests/test_${fixture}.c)
   target_include_directories(test_runtime_${fixture} PRIVATE src)
   target_link_libraries(test_runtime_${fixture} PRIVATE cog::runtime)
