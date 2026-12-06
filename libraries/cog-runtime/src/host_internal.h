@@ -256,6 +256,7 @@ typedef struct cli_executor_slot {
     cli_control_lane_t *inbound, *outbound; /**< Each11 constructor metadata slots;
        PROFILE generic byte capacities0, dedicated profile exchange only. */
     cli_secret_exchange_t profile;
+    char last_assistant[CLI_HOST_STATUS_BYTES], last_tool[CLI_HOST_STATUS_BYTES];
     char parent_request[160]; /**< Active reply correlation within this child attempt. */
     char parent_answer[4096];
     uint64_t parent_wait_deadline;

@@ -32,6 +32,30 @@ delivers a reply, checks the child’s next model request and cancels a separate
 The durable parent transcript retains accepted notifications. A restarted coordinator does
 not re-create the previous process’s live child or reply handle.
 
+## Supervising a background child
+
+The background launch receipt includes an ordered array of members with their
+`agent_id` and durable `session` IDs. On the launching branch, the parent can
+list live children with `child_status({})`. Passing an `agent_id` returns the
+latest observed assistant and tool output tails. The coordinator retains them
+independently across worker updates. Terminal notifications include the session
+ID so the parent can retrieve a saved reply after the executor is recycled.
+
+A parent sends `control_child` with that agent ID, an action and, for `queue`
+or `steer`, a message. A queued follow-up runs after the current turn. Steering
+cancels and drains the active turn before submitting the new guidance.
+Interrupt pauses the child and queue or steer resumes it. Terminate drains
+the child and lets its siblings continue. The normal launch deadline bounds
+paused children. Tool results report acceptance by the addressed executor.
+Each request uses a parent node and call ordinal for retry correlation. The
+coordinator checks branch and attempt ownership before dispatch. Completed
+effects and saved child messages survive these commands.
+
+The `cli-child-control` scenario uses a model fixture and two children, one local
+and one native. It steers and interrupts both during shell commands, resumes
+both, terminates one, and observes the other finish. Workspace markers verify
+that each accepted instruction executes once.
+
 ## First pass, follow the send
 
 The host opens a session with a working directory, provider connection and model. The initial provider request

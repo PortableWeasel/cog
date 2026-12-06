@@ -197,7 +197,10 @@ static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *reque
         if(!json_token(&p,'}')) return COG_ERROR_INVALID_ARG;
     } else {
         bool have_agent=false, have_message=false, have_wait=false;
-        for (;;) {
+        json_space(&p);
+        bool empty_status = h->operation == CLI_CHILD_STATUS && p.at < p.length && p.input[p.at] == '}';
+        if (empty_status) ++p.at;
+        while (!empty_status) {
             size_t n=0U;
             const char *key=json_string(&p,&n);
             if (!key || !json_token(&p,':')) return COG_ERROR_INVALID_ARG;
@@ -208,7 +211,14 @@ static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *reque
                 else if (remaining>=5U && !memcmp(p.input+p.at,"false",5U)) p.at+=5U;
                 else return COG_ERROR_INVALID_ARG;
                 have_wait=true;
-            } else if (key_is(key,n,"message") && !have_message) {
+            } else if (h->operation == CLI_CONTROL_CHILD && key_is(key,n,"action") && !h->child_action) {
+                const char *value = json_string(&p,&n);
+                if (key_is(value,n,"queue")) h->child_action = CLI_CHILD_QUEUE;
+                else if (key_is(value,n,"steer")) h->child_action = CLI_CHILD_STEER;
+                else if (key_is(value,n,"interrupt")) h->child_action = CLI_CHILD_INTERRUPT;
+                else if (key_is(value,n,"terminate")) h->child_action = CLI_CHILD_TERMINATE;
+                else return COG_ERROR_INVALID_ARG;
+            } else if (h->operation != CLI_CHILD_STATUS && key_is(key,n,"message") && !have_message) {
                 h->message=json_string(&p,&h->message_length);
                 if (!h->message) return COG_ERROR_INVALID_ARG;
                 if (h->message_length>4095U) return COG_ERROR_LIMIT;
@@ -216,10 +226,11 @@ static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *reque
             } else if (h->operation==CLI_REPLY_TO_CHILD && key_is(key,n,"request_id") && !h->reply_id) {
                 h->reply_id=json_string(&p,&n);
                 if (!h->reply_id || !n || n>=160U) return COG_ERROR_INVALID_ARG;
-            } else if (h->operation==CLI_SEND_MESSAGE && key_is(key,n,"agent_id") && !have_agent) {
+            } else if ((h->operation == CLI_SEND_MESSAGE || h->operation == CLI_CHILD_STATUS ||
+                        h->operation == CLI_CONTROL_CHILD) && key_is(key,n,"agent_id") && !have_agent) {
                 const char *value=json_string(&p,&n);
                 if (!value) return COG_ERROR_INVALID_ARG;
-                if (!key_is(value,n,"parent")) {
+                if (h->operation != CLI_SEND_MESSAGE || !key_is(value,n,"parent")) {
                     if(n==0U || n>20U || value[0]=='0') return COG_ERROR_INVALID_ARG;
                     uint64_t id=0U;
                     for(size_t j=0U;j<n;++j) {
@@ -234,8 +245,12 @@ static cog_result_t arguments_parse(cli_delegation_handle_t *h,const char *reque
             if (p.at<p.length && p.input[p.at]=='}') { ++p.at; break; }
             if (!json_token(&p,',')) return COG_ERROR_INVALID_ARG;
         }
-        if (!have_message || (!have_agent && !h->reply_id) || (!h->destination && !h->message_length) ||
-            (h->wait_for_reply && h->destination))
+        if (h->operation == CLI_CONTROL_CHILD) {
+            bool needs_text = h->child_action == CLI_CHILD_QUEUE || h->child_action == CLI_CHILD_STEER;
+            if (!have_agent || !h->child_action || have_message != needs_text || (needs_text && !h->message_length))
+                return COG_ERROR_INVALID_ARG;
+        } else if (h->operation != CLI_CHILD_STATUS && (!have_message || (!have_agent && !h->reply_id) || (!h->destination && !h->message_length) ||
+            (h->wait_for_reply && h->destination)))
             return COG_ERROR_INVALID_ARG;
     }
     json_space(&p);h->arguments.length=p.used;
@@ -306,7 +321,9 @@ static cog_result_t tool_new(cog_core_t *core,const char *request,size_t length,
        config->owner_guard!=app->guard || config->max_output_bytes==0U || config->timeout_ms==0U)
         return COG_ERROR_INVALID_ARG;
     if(context->prepared!=NULL || app->assistant==NULL || app->tool_index>=app->call_count) return COG_ERROR_INVALID_STATE;
-    if((operation==CLI_DELEGATE || operation==CLI_REPLY_TO_CHILD)!=(context->agent==0U)) return COG_ERROR_INVALID_ARG;
+    bool parent_tool = operation == CLI_DELEGATE || operation == CLI_REPLY_TO_CHILD ||
+        operation == CLI_CHILD_STATUS || operation == CLI_CONTROL_CHILD;
+    if (parent_tool != (context->agent == 0U)) return COG_ERROR_INVALID_ARG;
     if(operation==CLI_DELEGATE && !app->runtime_resolved && (app->opts.backend!=COG_CLI_BACKEND_REAL || app->opts.workspace_root==NULL))
         return COG_ERROR_UNSUPPORTED;
     if((operation==CLI_DELEGATE && config->max_output_bytes<app->opts.max_tool_output_bytes) ||
@@ -375,6 +392,10 @@ static cog_result_t send_new(cog_core_t *c,const char *r,size_t n,const cog_tool
 { return tool_new(c,r,n,f,o,CLI_SEND_MESSAGE); }
 static cog_result_t reply_new(cog_core_t *c,const char *r,size_t n,const cog_tool_async_config_t *f,void **o)
 { return tool_new(c,r,n,f,o,CLI_REPLY_TO_CHILD); }
+static cog_result_t status_new(cog_core_t *c,const char *r,size_t n,const cog_tool_async_config_t *f,void **o)
+{ return tool_new(c,r,n,f,o,CLI_CHILD_STATUS); }
+static cog_result_t control_new(cog_core_t *c,const char *r,size_t n,const cog_tool_async_config_t *f,void **o)
+{ return tool_new(c,r,n,f,o,CLI_CONTROL_CHILD); }
 static cog_result_t receive_new(cog_core_t *c,const char *r,size_t n,const cog_tool_async_config_t *f,void **o)
 { return tool_new(c,r,n,f,o,CLI_RECEIVE_MESSAGES); }
 static cli_group_record_t *local_group(cli_delegation_handle_t *h)
@@ -492,11 +513,22 @@ static cog_result_t tool_poll(void *opaque,uint64_t now,bool *done,uint64_t *dea
                 }
                 if (pinned) {
                     int n = snprintf((char *)h->output.data,h->output.capacity,
-                        "{\"group\":\"%" PRIu64 "\",\"state\":\"accepted\"}",g->id);
+                        "{\"group\":\"%" PRIu64 "\",\"state\":\"accepted\",\"members\":[",g->id);
                     if (n < 0 || (size_t)n >= h->output.capacity) return COG_ERROR_LIMIT;
+                    size_t used = (size_t)n;
+                    for (size_t i = 0; i < g->submitted; ++i) {
+                        const cli_group_member_t *member = &g->members[i];
+                        const cli_executor_slot_t *slot = &h->context->coordinator->executors[member->slot];
+                        n = snprintf((char *)h->output.data + used,h->output.capacity - used,
+                            "%s{\"agent_id\":\"%" PRIu64 "\",\"session\":\"%s\"}",i ? "," : "",member->agent,slot->session);
+                        if (n < 0 || (size_t)n >= h->output.capacity - used) return COG_ERROR_LIMIT;
+                        used += (size_t)n;
+                    }
+                    if (h->output.capacity - used < 3U) return COG_ERROR_LIMIT;
+                    memcpy(h->output.data + used,"]}",3U);
                     h->group = g->id;
-                    h->output.length = (size_t)n;
-                    h->result = (cog_tool_output_t){.status=COG_OK,.output=(const char *)h->output.data,.output_len=(size_t)n};
+                    h->output.length = used + 2U;
+                    h->result = (cog_tool_output_t){.status=COG_OK,.output=(const char *)h->output.data,.output_len=h->output.length};
                     h->output_cached = h->done = true;
                 }
             } else if(g->phase==CLI_GROUP_RESULT || g->phase==CLI_GROUP_SAVED) {
@@ -602,6 +634,24 @@ const cog_tool_t cli_runtime_reply_tool={"reply_to_child",
     "Deliver one reply to the waiting child identified by the request_id in its parent notification.",
     "{\"type\":\"object\",\"properties\":{\"request_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":159,\"description\":\"Copy the complete request_id from the waiting child notification.\"},\"message\":{\"type\":\"string\",\"maxLength\":4095}},\"required\":[\"request_id\",\"message\"],\"additionalProperties\":false}",
     NULL,&reply_operations,COG_TOOL_SIDE_EFFECTING};
+static const cog_tool_async_vtable_t status_operations={status_new,tool_start,tool_poll,tool_cancel,tool_result,tool_destroy};
+static const cog_tool_async_vtable_t control_operations={control_new,tool_start,tool_poll,tool_cancel,tool_result,tool_destroy};
+#define CHILD_ID_SCHEMA "\"agent_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":20}"
+static const cog_tool_t child_management[]={
+    {"child_status","List live background children with {}. Pass agent_id for bounded UTF-8 tails of the latest assistant text and tool output. After completion use the launch session ID with read_child_result.",
+        "{\"type\":\"object\",\"properties\":{" CHILD_ID_SCHEMA "},\"additionalProperties\":false}",NULL,&status_operations,0},
+    {"control_child","Manage one background agent_id. Queue a follow-up after its turn, steer with new guidance now, "
+        "interrupt to pause for input, or terminate to end the child. Include message for queue or steer.",
+        "{\"type\":\"object\",\"properties\":{" CHILD_ID_SCHEMA
+        ",\"action\":{\"type\":\"string\",\"enum\":[\"queue\",\"steer\",\"interrupt\",\"terminate\"]},"
+        "\"message\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":4095}},\"required\":[\"agent_id\",\"action\"],"
+        "\"additionalProperties\":false}",NULL,&control_operations,COG_TOOL_SIDE_EFFECTING}
+};
+const cog_tool_table_t cli_runtime_child_management_tools={child_management,2U};
+bool cli_child_management_name(const char *name)
+{
+    return !strcmp(name,child_management[0].name) || !strcmp(name,child_management[1].name);
+}
 const cog_tool_table_t cli_runtime_reply_tools={&cli_runtime_reply_tool,1U};
 static const cog_tool_async_vtable_t receive_operations={receive_new,tool_start,tool_poll,tool_cancel,tool_result,tool_destroy};
 #define DELEGATE_PROFILE "\"profile\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"description\":\"Saved child connection profile. Omit to inherit.\"}," \
