@@ -127,7 +127,8 @@ cog_result_t cog_runtime_settings_snapshot_new(cog_instruction_snapshot_t **out,
   cog_instruction_catalog_t *catalog = NULL;
   if (rc == COG_OK && sources->workspace_reader) {
     const cog_workspace_instructions_t workspace = {.reader = sources->workspace_reader,
-        .base_sources = inputs, .base_count = count, .catalog_generation = sources->catalog_generation};
+        .base_sources = inputs, .base_count = count, .catalog_generation = sources->catalog_generation,
+        .skill_directory = ".agents/skills"};
     rc = cog_workspace_instruction_snapshot_new(out, &workspace, limits, selection);
   } else if (rc == COG_OK) {
     rc = cog_instruction_catalog_new(&catalog, limits, sources->catalog_generation, inputs, count, NULL);
