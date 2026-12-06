@@ -9,19 +9,28 @@ cog_result_t cog_cli_app_display_snapshot(cog_cli_app_t *app, cog_cli_display_sn
     if (app->session == NULL) return COG_ERROR_NOT_FOUND;
     cog_session_node_t *node = cog_session_active(app->session);
     size_t count = 0U, bytes = 0U;
+    static const char media_label[] = "[media message]";
     for (cog_session_node_t *p = node; p != NULL; p = cog_node_parent(p)) {
         if (++count > CLI_NODES) return COG_ERROR_LIMIT;
-        if (cog_node_data(p)->content_len > app->opts.max_context_bytes * 4U - bytes)
-            return COG_ERROR_LIMIT;
-        bytes += cog_node_data(p)->content_len;
     }
     size_t i = count;
     while (node != NULL) {
         const cog_node_data_t *data = cog_node_data(node);
         const cog_message_t *m = data->message;
         if (m == NULL) return COG_ERROR_INVALID_STATE;
+        const char *text = m->content;
+        size_t length = m->content_len;
+        if (m->part_count == 1 && m->parts[0].kind == COG_PART_TEXT) {
+            text = m->parts[0].text;
+            length = m->parts[0].text_len;
+        } else if (m->part_count) {
+            text = media_label;
+            length = sizeof(media_label) - 1U;
+        }
+        if (length > app->opts.max_context_bytes * 4U - bytes) return COG_ERROR_LIMIT;
+        bytes += length;
         app->display_items[--i] = (cog_cli_display_item_t){data->node_id, m->role,
-            m->status, m->content, m->content_len};
+            m->status, text, length};
         node = cog_node_parent(node);
     }
     if (app->assistant_pending || (app->active && (app->provider_active || cog_core_state(app->core) == CLI_BACKOFF))) {

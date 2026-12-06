@@ -447,10 +447,12 @@ cog_result_t cog_cli_metadata_run(cog_cli_app_t *app)
         bool handled;
         rc = cli_terminal_media_command(app, app->line, &handled);
         if (handled && rc != COG_OK) {
-            if (fprintf(stderr, "cog-cli: media command: %s\n", cog_cli_result_name(rc)) < 0)
-                return COG_ERROR_IO;
-            app->line_length = 0;
-            return COG_OK;
+            if (fprintf(stderr, "cog-cli: media command: %s\n", cog_cli_result_name(rc)) < 0) {
+                rc = COG_ERROR_IO;
+                break;
+            }
+            rc = COG_OK;
+            continue;
         }
         if (!handled) rc = cog_cli_session_command(app, app->line, &handled);
         if (rc == COG_ERROR_IO || rc == COG_ERROR_INDETERMINATE || app->recovery_write_failed) break;
