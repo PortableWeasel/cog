@@ -18,6 +18,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -65,6 +67,7 @@ struct cog_store {
     unsigned char *write_buffer, *read_buffer, *scratch, *compare_buffer;
     bool auto_save, require_owner, recover_tail;
     cog_store_owner_guard_t *guards;
+    cog_media_writer_t *media;
 };
 
 static const char *const legacy_names[] = {
@@ -921,6 +924,7 @@ static cog_result_t count_sessions(cog_store_t *s, size_t *count)
     return rc;
 }
 #include "session_store_tool_output.inc"
+#include "session_store_media.inc"
 
 static cog_result_t next_generation(int dir, uint64_t current, uint64_t *next)
 {
@@ -1521,6 +1525,7 @@ void cog_store_free(cog_store_t *s)
     if (s == NULL) return;
     assert(s->guards == NULL);
     if (s->guards != NULL) return;
+    media_store_close(s);
     free(s->compare_buffer); free(s->scratch); free(s->read_buffer); free(s->write_buffer); free(s->base); free(s);
 }
 static cog_result_t context_capability(const cog_store_t *s, const cog_session_t *session)

@@ -343,6 +343,59 @@ cog_result_t cog_store_tool_output_read(cog_store_t *store, const char *session_
     uint64_t assistant_node, size_t call_index, size_t offset, void *buffer,
     size_t capacity, size_t *written, size_t *total);
 
+/** @brief Maximum input or generated media bytes per asset. */
+#define COG_STORE_MEDIA_MAX_BYTES (32U * 1024U * 1024U)
+/** @brief Capacity for a generated 32-character lowercase hexadecimal ID and NUL. */
+#define COG_STORE_MEDIA_ID_BYTES 33U
+typedef struct cog_media_writer cog_media_writer_t;
+
+/** @brief Open a bounded, session-scoped media upload. Call on the store owner thread.
+ * @param[in] store File backend with a published session, or transient null backend.
+ * @param[in] session_id Independently authorized session. Owned sessions require a normal
+ * live guard throughout publication. A fork within the session shares these assets.
+ * @param[in] mime_type Canonical container name: image/png, image/jpeg, image/webp,
+ * audio/wav, audio/mpeg, video/mp4 or video/webm. Other types return UNSUPPORTED.
+ * @param[in] max_bytes Reserve between 1 and COG_STORE_MEDIA_MAX_BYTES. Quotas count
+ * concurrent reservations and published assets; LIMIT means no upload was admitted.
+ * @param[out] out Constructor-owned writer. Always release with cog_store_media_abort
+ * before store_free. No session metadata is changed by this API.
+ */
+cog_result_t cog_store_media_begin(cog_store_t *store, const char *session_id,
+    const char *mime_type, size_t max_bytes, cog_media_writer_t **out);
+
+/** @brief Append a borrowed binary chunk. A chunk exceeding the reservation is rejected
+ * in full with LIMIT. After IO, abort the writer. No heap growth. */
+cog_result_t cog_store_media_write(cog_media_writer_t *writer, const void *data, size_t size);
+
+/** @brief Validate the container signature and publish immutable bytes before referencing
+ * them from a checkpoint. Returns PROTOCOL for empty/mismatched data. On success returns
+ * the generated asset ID and actual length. Finishing again returns the same result.
+ * AGAIN may be retried. File assets survive restart; null-backend assets live until
+ * store_free. Unreferenced completed assets count against quota and are never evicted.
+ * An asset ID is neither a path nor authorization. Codec admission belongs to the provider. */
+cog_result_t cog_store_media_finish(cog_media_writer_t *writer,
+    char asset_id[COG_STORE_MEDIA_ID_BYTES], size_t *byte_size);
+
+/** @brief Release the writer and discard unpublished bytes. NULL is accepted.
+ * The store remains responsible for successfully published bytes. */
+void cog_store_media_abort(cog_media_writer_t *writer);
+
+/** @brief Inspect the immutable asset header in an independently authorized session.
+ * On success returns a canonical static-lifetime MIME string and exact decoded byte length.
+ * Detects mismatched identity, invalid framing and truncation. Payload pages are verified
+ * when read. Outputs stay unchanged on errors. */
+cog_result_t cog_store_media_info(cog_store_t *store, const char *session_id,
+    const char *asset_id, const char **mime_type, size_t *byte_size);
+
+/** @brief Read an integrity-checked byte range in an independently authorized session.
+ * A zero capacity query returns total length. Offset equal to total succeeds with zero
+ * bytes; larger offsets return INVALID_ARG. Counts change only on success. Discard
+ * destination bytes on error. Missing asset returns NOT_FOUND, damaged page PROTOCOL.
+ * No allocation. Caller selects a finite capacity and owns the destination. */
+cog_result_t cog_store_media_read(cog_store_t *store, const char *session_id,
+    const char *asset_id, size_t offset, void *buffer, size_t capacity,
+    size_t *written, size_t *total);
+
 /**
  * @brief Configuration for a session store.
  */
