@@ -25,7 +25,7 @@ target_include_directories(cog-cli-config PUBLIC
 target_link_libraries(cog-cli-config PUBLIC cog::runtime)
 target_enable_warnings(cog-cli-config)
 cog_vendor_yyjson(cog-cli-yyjson cli)
-add_library(cog-cli-lib $<TARGET_OBJECTS:cog-cli-yyjson> src/session_config.c src/project_command.c src/video_command.c src/tool_output_command.c src/settings_command.c src/limits_command.c src/terminal.c src/terminal_media.c src/terminal_runtime.c src/host_client.c src/host_options.c)
+add_library(cog-cli-lib $<TARGET_OBJECTS:cog-cli-yyjson> src/session_config.c src/project_command.c src/proposal_command.c src/video_command.c src/tool_output_command.c src/settings_command.c src/limits_command.c src/terminal.c src/terminal_media.c src/terminal_runtime.c src/host_client.c src/host_options.c)
 add_library(cog::cli ALIAS cog-cli-lib)
 set_target_properties(cog-cli-lib PROPERTIES EXPORT_NAME cli)
 target_compile_features(cog-cli-lib PUBLIC c_std_11)
