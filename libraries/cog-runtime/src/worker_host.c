@@ -648,7 +648,7 @@ static cog_result_t child_start(cog_cli_worker_host_t *worker,cli_executor_slot_
             admission.task=(const char *)slot->task.data;admission.provenance=provenance;
             admission.provenance_len=needed-1U;admission.configuration_generation=generation;
             admission.absolute_deadline_ms=deadline;admission.observer=slot->observer;
-            outcome=cli_profile_execution(worker->fixed.instruction_bytes,&slot->app,&admission);
+            outcome=cli_profile_execution(worker->fixed.instruction_bytes,&slot->app,&admission,NULL);
             if (outcome == COG_OK) slot->app->runtime_config.stream_tool_output = true;
             if(outcome!=COG_OK) slot->profile.source=NULL;
         }
@@ -994,7 +994,7 @@ static cog_result_t handoff_receive(cog_cli_worker_host_t *worker,cli_executor_s
             admission.session_id=slot->session;admission.expected=request.expected;admission.next=request.next;
             admission.checkpoint=request.checkpoint;admission.configuration_generation=slot->configuration_generation;
             admission.reload_attempts_used=slot->profile.reload_attempts_used;admission.observer=slot->observer;
-            rc=cli_profile_execution(worker->fixed.instruction_bytes,&slot->app,&admission);
+            rc=cli_profile_execution(worker->fixed.instruction_bytes,&slot->app,&admission,NULL);
             if (rc == COG_OK) slot->app->runtime_config.stream_tool_output = true;
             if(rc!=COG_OK) slot->profile.source=NULL;
             if(rc==COG_OK) {

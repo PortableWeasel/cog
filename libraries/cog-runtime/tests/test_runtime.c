@@ -6,12 +6,14 @@
 #include <cog/runtime.h>
 #include <cog/runtime_instructions.h>
 #include <cog/openrouter.h>
+#include <cog/proposal.h>
 #include <curl/curl.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <fcntl.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <cog/workspace.h>
 
@@ -990,7 +992,102 @@ static void background_job_round(bool cancel)
   cog_store_free(store);
 }
 
+static void review_tool_round(bool allow)
+{
+    static const char proposal[]="{\"kind\":\"role\",\"target\":\"reviewer\",\"value\":\"Review carefully.\"}";
+    static const cog_provider_delta_t turns[] = {
+        {.kind=COG_PROVIDER_DELTA_TOOL_BEGIN,.tool_call_id="inspect",.tool_name="inspect_effective_settings"},
+        {.kind=COG_PROVIDER_DELTA_TOOL_ARGUMENTS,.tool_call_id="inspect",.data="{}",.data_len=2},
+        {.kind=COG_PROVIDER_DELTA_TOOL_END,.tool_call_id="inspect"},
+        {.kind=COG_PROVIDER_DELTA_FINISH,.finish_reason=COG_FINISH_REASON_TOOL_CALLS},
+        {.kind=COG_PROVIDER_DELTA_TOOL_BEGIN,.tool_call_id="stage",.tool_name="stage_proposal"},
+        {.kind=COG_PROVIDER_DELTA_TOOL_ARGUMENTS,.tool_call_id="stage",.data=proposal,.data_len=sizeof(proposal)-1},
+        {.kind=COG_PROVIDER_DELTA_TOOL_END,.tool_call_id="stage"},
+        {.kind=COG_PROVIDER_DELTA_FINISH,.finish_reason=COG_FINISH_REASON_TOOL_CALLS},
+        {.kind=COG_PROVIDER_DELTA_TEXT,.data="finished",.data_len=8},
+        {.kind=COG_PROVIDER_DELTA_FINISH,.finish_reason=COG_FINISH_REASON_STOP}
+    };
+    const cog_mock_delta_script_t script = {.deltas=turns,.count=sizeof(turns)/sizeof(turns[0]),.repeat=1};
+    const cog_model_t model = {.id="fixture",.capabilities=COG_MODEL_CAPABILITY_STREAMING|COG_MODEL_CAPABILITY_TOOLS};
+    const cog_model_table_t models = {&model,1};
+    const cog_endpoint_t endpoint = {.name="test-provider",.models=&models,.vtable=&cog_mock_delta_provider_vtable,
+        .implementation_config=&script,.api_key="DO_NOT_RENDER",.base_url="https://private.invalid",.generation=1};
+    cog_runtime_config_t c = config(&endpoint);
+    char directory[]="/tmp/cog-review-tool-XXXXXX", settings[128], workspace[128], store[128], published[160];
+    assert(mkdtemp(directory));
+    assert(snprintf(settings,sizeof(settings),"%s/settings",directory)>0 && mkdir(settings,0700)==0);
+    assert(snprintf(workspace,sizeof(workspace),"%s/workspace",directory)>0 && mkdir(workspace,0700)==0);
+    assert(snprintf(store,sizeof(store),"%s/store",directory)>0);
+    assert(snprintf(published,sizeof(published),"%s/agents/reviewer.md",settings)>0);
+    c.store=(cog_store_config_t){.backend=&cog_store_file_backend,.base_dir=store,.require_owner=true};
+    const cog_prompt_tool_binding_t grants[] = {
+        {&cog_runtime_proposal_tools.tools[0],COG_PROMPT_TOOL_ALLOW},
+        {&cog_runtime_proposal_tools.tools[1],allow ? COG_PROMPT_TOOL_ALLOW : COG_PROMPT_TOOL_DENY}
+    };
+    const cog_proposal_scope_t scope = {.workspace=workspace,.settings_directory=settings,.session_id=c.session_id};
+    c.tools.bindings=grants; c.tools.binding_count=2;
+    cog_runtime_t *r=NULL;
+    assert(cog_runtime_new(&r,&c)==COG_ERROR_UNSUPPORTED && !r);
+    c.proposal_scope=&scope;
+    c.session.working_directory=workspace;
+    assert(cog_runtime_new(&r,&c)==COG_OK && cog_runtime_begin(r)==COG_OK);
+    bool submitted=false, inspector=false, outcome=false, finished=false;
+    char id[33]={0};
+    cog_runtime_step_t step={0};
+    for (size_t i=0;i<10000 && !step.done;++i) {
+        cog_runtime_view_t view;
+        if (cog_runtime_view(r,&view)==COG_OK) {
+            for (size_t j=0;j<view.item_count;++j) {
+                const cog_runtime_view_item_t *item=&view.items[j];
+                if (item->role==COG_MESSAGE_ROLE_TOOL && strstr(item->text,"test-provider")) {
+                    inspector=true;
+                    assert(strstr(item->text,"fixture") && strstr(item->text,"max_output_tokens"));
+                    assert(!strstr(item->text,"DO_NOT_RENDER") && !strstr(item->text,"private.invalid"));
+                    assert(!strstr(item->text,settings) && !strstr(item->text,workspace));
+                    assert(allow == (strstr(item->text,"stage_proposal")!=NULL));
+                } else if (item->role==COG_MESSAGE_ROLE_TOOL && allow) {
+                    const char *start=item->text;
+                    while (*start && strspn(start,"0123456789abcdef")!=32U) ++start;
+                    if (*start) { memcpy(id,start,32); outcome=true; }
+                } else if (item->role==COG_MESSAGE_ROLE_TOOL && strstr(item->text,"unavailable")) outcome=true;
+                if (item->role==COG_MESSAGE_ROLE_ASSISTANT && !strcmp(item->text,"finished")) finished=true;
+            }
+            assert(cog_runtime_ack(r,view.serial)==COG_OK);
+            if (!submitted) {
+                assert(cog_runtime_submit(r,"inspect and stage",17,false)==COG_OK);
+                submitted=true;
+            }
+        }
+        if (finished && !r->shutdown) assert(cog_runtime_shutdown(r)==COG_OK);
+        cog_result_t rc=cog_runtime_step(r,&step);
+        assert(rc==COG_OK || rc==COG_ERROR_AGAIN);
+        if (!step.dispatched && !step.done) {
+            const struct timespec slice = {.tv_nsec=1000000};
+            nanosleep(&slice,NULL);
+        }
+    }
+    assert(step.done && inspector && outcome && finished);
+    assert(cog_runtime_close(&r,COG_OK)==COG_OK);
+    assert(access(published,F_OK)!=0);
+    if (allow) {
+        FILE *visible=tmpfile(); assert(visible);
+        assert(cog_proposal_review(&scope,"show",id,NULL,visible)==COG_OK);
+        cog_proposal_scope_t stranger=scope; stranger.session_id="other";
+        assert(cog_proposal_review(&stranger,"show",id,NULL,visible)!=COG_OK);
+        fclose(visible);
+    } else {
+        char proposals[160];
+        assert(snprintf(proposals,sizeof(proposals),"%s/.proposals",settings)>0);
+        assert(access(proposals,F_OK)!=0);
+    }
+}
+
 int main(int argc, char **argv) {
+  if (argc == 2 && !strcmp(argv[1],"proposal-tools")) {
+    review_tool_round(true);
+    review_tool_round(false);
+    return 0;
+  }
   if (argc == 2 && strcmp(argv[1],"background-job") == 0) {
     background_job_round(false);
     background_job_round(true);

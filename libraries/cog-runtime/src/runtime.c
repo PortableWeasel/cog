@@ -844,6 +844,12 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
     rc=cog_cli_execution_new(&r->app,&admission);
     if(rc!=COG_OK)goto fail;
   }
+  if (r->config.proposal_scope) {
+    const char *cwd = cog_session_working_directory(r->app->session);
+    const char *root = r->app->opts.workspace_root ? r->app->opts.workspace_root : cwd;
+    rc = cli_proposal_check_scope(r->config.proposal_scope,root,cwd,r->app->opts.store_dir,NULL,NULL);
+    if (rc != COG_OK) goto fail;
+  }
   r->app->runtime_owner = r;
   if (installed && installed->validate_admission) {
     rc = installed->validate_admission(installed->admission_context);

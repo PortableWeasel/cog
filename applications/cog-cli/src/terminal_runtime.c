@@ -374,6 +374,15 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
             !directory[0] || !saved->directory[0] || host->workers) { rc=COG_ERROR_UNSUPPORTED; goto done; }
         proposal_scope = (cog_proposal_scope_t){.settings_directory=saved->directory,
             .workspace=directory,.session_id=config.session_id};
+        cog_project_info_t info;
+        const char *scratch = getenv("COG_AGENT_SHELL_SCRATCH");
+        rc = !scratch || !*scratch ? COG_ERROR_DENIED : cog_project_info(host->project,&info);
+        if (rc == COG_OK) rc = cli_proposal_check_scope(&proposal_scope,root,directory,
+            options->store_dir,scratch,info.path);
+        if (rc != COG_OK) {
+            fputs("cog-cli: agent proposals require disjoint workspace, settings, project state and private shell scratch directories\n",stderr);
+            goto done;
+        }
         config.proposal_scope = &proposal_scope;
         for (size_t i=0; i<cog_runtime_proposal_tools.count; ++i) {
             const cog_tool_t *tool = &cog_runtime_proposal_tools.tools[i];

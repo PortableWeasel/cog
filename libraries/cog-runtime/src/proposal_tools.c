@@ -1,10 +1,15 @@
+#define _XOPEN_SOURCE 700
 /** @file proposal_tools.c @brief Inspect the active binding and stage operator-reviewed changes. */
 #include "runtime_internal.h"
+#include "execution_internal.h"
 #include <cog/proposal.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <limits.h>
+#include "runtime_prefix.h"
 #include "yyjson.h"
 
 enum { INSPECT, STAGE };
@@ -33,6 +38,45 @@ uint32_t cli_proposal_grant(const char *name)
 bool cli_is_proposal_tool(const cog_tool_t *tool)
 {
     return tool == &cog_runtime_proposal_tools.tools[INSPECT] || tool == &cog_runtime_proposal_tools.tools[STAGE];
+}
+
+typedef struct review_path {
+    char path[PATH_MAX];
+    struct stat identity;
+} review_path_t;
+
+static bool includes(const char *parent, const char *child)
+{
+    const size_t n = strlen(parent);
+    return !strncmp(parent,child,n) && (n==1U || child[n]=='/' || child[n]=='\0');
+}
+
+static bool overlaps(const review_path_t *a, const review_path_t *b)
+{
+    return includes(a->path,b->path) || includes(b->path,a->path) ||
+        (a->identity.st_dev==b->identity.st_dev && a->identity.st_ino==b->identity.st_ino);
+}
+
+cog_result_t cli_proposal_check_scope(const cog_proposal_scope_t *scope, const char *workspace_root,
+    const char *cwd, const char *store, const char *scratch, const char *project)
+{
+    if (!scope || !scope->session_id || !*scope->session_id || !scope->workspace ||
+        !scope->settings_directory || !workspace_root || !cwd || !store) return COG_ERROR_INVALID_ARG;
+    enum { WORKSPACE, ROOT, CWD, SETTINGS, STORE, SCRATCH, PROJECT, COUNT };
+    const char *const names[COUNT] = {scope->workspace,workspace_root,cwd,scope->settings_directory,store,scratch,project};
+    review_path_t paths[COUNT];
+    for (size_t i=0;i<COUNT;++i) {
+        if (!names[i]) continue;
+        if (names[i][0]!='/' || !realpath(names[i],paths[i].path) ||
+            stat(paths[i].path,&paths[i].identity) || !S_ISDIR(paths[i].identity.st_mode)) return COG_ERROR_DENIED;
+    }
+    if (!includes(paths[WORKSPACE].path,paths[CWD].path) ||
+        !includes(paths[ROOT].path,paths[CWD].path)) return COG_ERROR_DENIED;
+    for (size_t i=0;i<COUNT;++i) for (size_t j=i+1;j<COUNT;++j) {
+        if (!names[i] || !names[j] || j < SETTINGS || (i==STORE && j==PROJECT)) continue;
+        if (overlaps(&paths[i],&paths[j])) return COG_ERROR_DENIED;
+    }
+    return COG_OK;
 }
 
 static cog_result_t inspect(proposal_call_t *call)

@@ -2230,7 +2230,9 @@ static cog_result_t host_local_admit(cog_cli_host_runtime_t *r, cli_executor_slo
     slot->pending_profile = NULL;
     /* A named selection owns the connection even when its prompt is unpinned. */
     if (slot->selection) {
-        rc = cli_profile_execution(r->bounds.instruction_bytes, &slot->app, &admission);
+        const cog_cli_app_t *parent = r->executors[r->primary_slot].app;
+        rc = cli_profile_execution(r->bounds.instruction_bytes, &slot->app, &admission,
+            parent ? parent->runtime_owner : NULL);
         if (rc != COG_OK) return rc;
         if (slot->app->runtime_owner && r->instruction_owner)
             slot->app->runtime_owner->source_owner = r->instruction_owner;
