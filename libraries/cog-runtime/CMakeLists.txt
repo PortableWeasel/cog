@@ -80,6 +80,12 @@ endif()
 
 if(BUILD_TESTING AND COG_BUILD_CLI)
  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+ add_executable(test_stage_proposal tests/stage_proposal.c)
+ target_link_libraries(test_stage_proposal PRIVATE cog::runtime)
+ target_enable_warnings(test_stage_proposal)
+ add_test(NAME runtime-proposals COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_proposals.py $<TARGET_FILE:test_stage_proposal> $<TARGET_FILE:cog-cli>)
+ set_tests_properties(runtime-proposals PROPERTIES LABELS "runtime;cli;contract" TIMEOUT 60)
  add_executable(test_native_instructions tests/test_native_instructions.c)
  target_link_libraries(test_native_instructions PRIVATE cog::runtime)
  target_enable_warnings(test_native_instructions)

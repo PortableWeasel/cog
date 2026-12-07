@@ -13,7 +13,7 @@ typedef struct proposal_scope_files {
 } proposal_scope_files_t;
 typedef struct proposal_base {
     char *before;
-    char identity[192];
+    char identity[192], binding[128];
 } proposal_base_t;
 bool proposal_name_valid(const char *name);
 cog_result_t proposal_digest(const void *bytes, size_t length, char hex[65]);
@@ -23,7 +23,7 @@ cog_result_t proposal_read_file(int parent, const char *name, size_t max, bool p
     char **bytes, size_t *len, char identity[192]);
 cog_result_t proposal_write_file(int parent, const char *name, const char *bytes, size_t len, bool replace);
 cog_result_t proposal_source_parent(const proposal_scope_files_t *files, const char *kind,
-    const char *name, bool create, int *parent, char leaf[96]);
+    const char *name, bool role_flat, bool create, int *parent, char leaf[96]);
 cog_result_t proposal_validate_source(const char *kind, const char *name, const char *value);
 cog_result_t cli_profile_role_body(cog_instruction_source_t *source);
 #endif
