@@ -23,7 +23,10 @@ cog_result_t cog_proposal_stage(const cog_proposal_scope_t *scope, const char *k
 /** Operator only. List, show, apply or reject under the same bound scope.
  * Apply/reject require the SHA-256 token from show. Exact before and after
  * values are private operator output. Errors write no JSON document.
- * COG_ERROR_INVALID_STATE means the reviewed base changed. */
+ * COG_ERROR_INVALID_STATE means the reviewed base changed. An interrupted
+ * approval has state "indeterminate". Show includes the observed current
+ * target and a recovery token. Reject dismisses it and apply returns
+ * COG_ERROR_INDETERMINATE without replaying the publication. */
 cog_result_t cog_proposal_review(const cog_proposal_scope_t *scope, const char *action,
     const char *id, const char *token, FILE *output);
 #ifdef __cplusplus

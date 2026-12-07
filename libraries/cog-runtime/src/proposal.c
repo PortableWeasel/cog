@@ -13,8 +13,10 @@
 #include <unistd.h>
 
 static const char alphabet[] = "0123456789abcdef";
+static const char held_prefix[] = ".publishing-";
 typedef struct proposal {
     const char *id,*kind,*target,*after,*before,*base,*scope,*session,*binding;
+    bool held;
     char token[65];
     yyjson_doc *document;
 } proposal_t;
@@ -28,11 +30,13 @@ static const char *field(yyjson_val *obj, const char *key)
     const char *s = yyjson_get_str(v);
     return s && strlen(s) == yyjson_get_len(v) ? s : NULL;
 }
-static cog_result_t read_proposal(int directory, const char *id, proposal_t *p)
+static cog_result_t read_proposal(int directory, const char *name, proposal_t *p)
 {
+    p->held = !strncmp(name,held_prefix,sizeof(held_prefix)-1U);
+    const char *id = p->held ? name + sizeof(held_prefix)-1U : name;
     char *bytes = NULL;
     size_t length;
-    cog_result_t rc = proposal_read_file(directory,id,PROPOSAL_RECORD_MAX,true,&bytes,&length,NULL);
+    cog_result_t rc = proposal_read_file(directory,name,PROPOSAL_RECORD_MAX,true,&bytes,&length,NULL);
     if (rc == COG_OK) rc = proposal_digest(bytes,length,p->token);
     if (rc == COG_OK) {
         p->document = yyjson_read(bytes,length,0);
@@ -53,7 +57,8 @@ static bool same_scope(const proposal_t *p, const cog_proposal_scope_t *scope, c
 static bool summary(yyjson_mut_doc *doc, yyjson_mut_val *v, const proposal_t *p)
 {
     return yyjson_mut_obj_add_strcpy(doc,v,"id",p->id) && yyjson_mut_obj_add_strcpy(doc,v,"kind",p->kind) &&
-        yyjson_mut_obj_add_strcpy(doc,v,"target",p->target);
+        yyjson_mut_obj_add_strcpy(doc,v,"target",p->target) &&
+        (!p->held || yyjson_mut_obj_add_str(doc,v,"state","indeterminate"));
 }
 static bool nullable(yyjson_mut_doc *doc, yyjson_mut_val *v, const char *key, const char *value)
 { return value ? yyjson_mut_obj_add_strcpy(doc,v,key,value) : yyjson_mut_obj_add_null(doc,v,key); }
@@ -86,7 +91,9 @@ static cog_result_t scan(const cog_proposal_scope_t *scope, const proposal_scope
         errno=0;
         struct dirent *e=readdir(d);
         if (!e) {if(errno) rc=COG_ERROR_IO; break;}
-        if (!is_hex(e->d_name,32)) continue;
+        const char *id=e->d_name;
+        if (!strncmp(id,held_prefix,sizeof(held_prefix)-1U)) id+=sizeof(held_prefix)-1U;
+        if (!is_hex(id,32)) continue;
         if (++*total > PROPOSAL_PENDING_MAX) {rc=COG_ERROR_LIMIT; break;}
         if (!array) continue;
         proposal_t p={0};
@@ -207,7 +214,10 @@ cog_result_t cog_proposal_stage(const cog_proposal_scope_t *scope,const char *ki
     if (rc==COG_OK && total>=PROPOSAL_PENDING_MAX) rc=COG_ERROR_LIMIT;
     if (rc==COG_OK) {
         struct stat st;
-        if (fstatat(f.private_dir,generated,&st,AT_SYMLINK_NOFOLLOW)==0 || errno!=ENOENT) rc=COG_ERROR_AGAIN;
+        char held[52];
+        snprintf(held,sizeof(held),"%s%s",held_prefix,generated);
+        if (fstatat(f.private_dir,generated,&st,AT_SYMLINK_NOFOLLOW)==0 || errno!=ENOENT ||
+            fstatat(f.private_dir,held,&st,AT_SYMLINK_NOFOLLOW)==0 || errno!=ENOENT) rc=COG_ERROR_AGAIN;
     }
     cog_settings_t *editor=NULL;
     if (rc==COG_OK && strcmp(kind,"skill")) rc=open_editor(&f,generated,true,&editor);
@@ -242,7 +252,7 @@ static cog_result_t publish(const proposal_t *p, const proposal_scope_files_t *f
     /* Move out of the pending namespace before publication. A crash with an
      * ambiguous outcome thus cannot replay a change or silently approve it. */
     char held[52];
-    snprintf(held,sizeof(held),".publishing-%s",p->id);
+    snprintf(held,sizeof(held),"%s%s",held_prefix,p->id);
     if (renameat(f->private_dir,p->id,f->private_dir,held)) return COG_ERROR_IO;
     if (fsync(f->private_dir)) return COG_ERROR_INDETERMINATE;
     if (!strcmp(p->kind,"setting")) rc=cog_settings_commit(editor);
@@ -274,18 +284,69 @@ static cog_result_t publish(const proposal_t *p, const proposal_scope_files_t *f
     }
     return rc;
 }
+/* Read the original destination even when a role has since been remapped. */
+static cog_result_t recovery_current(const proposal_scope_files_t *f,const proposal_t *p,
+    proposal_base_t *base)
+{
+    if (!strcmp(p->kind,"setting")) {
+        cog_settings_t *editor=NULL;
+        cog_result_t rc=open_editor(f,p->id,false,&editor);
+        if (rc==COG_OK) rc=read_base(f,p,editor,base);
+        if (editor) cog_settings_close(editor);
+        return rc;
+    }
+    char flat_binding[128];
+    snprintf(flat_binding,sizeof(flat_binding),"registered:%s.md",p->target);
+    bool flat=!strcmp(flat_binding,p->binding);
+    int parent=-1;
+    char leaf[96];
+    size_t n;
+    strcpy(base->identity,"missing");
+    cog_result_t rc=proposal_source_parent(f,p->kind,p->target,flat,false,&parent,leaf);
+    if (rc==COG_OK) rc=proposal_read_file(parent,leaf,PROPOSAL_SOURCE_MAX,false,&base->before,&n,base->identity);
+    if (parent>=0) close(parent);
+    return rc==COG_ERROR_NOT_FOUND ? COG_OK : rc;
+}
+
+/* A decision about a pending proposal cannot dismiss a recovery record. Bind
+ * dismissal to the observed current value and file identity, including read
+ * failure when the destination cannot be safely inspected. */
+static cog_result_t recovery_token(proposal_t *p,const proposal_base_t *base,cog_result_t observed)
+{
+    char digest[65],material[384];
+    const char *value=base->before ? base->before : "";
+    cog_result_t rc=proposal_digest(value,strlen(value),digest);
+    if (rc!=COG_OK) return rc;
+    int n=snprintf(material,sizeof(material),"indeterminate/%s/%d/%d/%s/%s",
+        p->token,(int)observed,base->before!=NULL,base->identity,digest);
+    if (n<0 || (size_t)n>=sizeof(material)) return COG_ERROR_LIMIT;
+    return proposal_digest(material,(size_t)n,p->token);
+}
+
 static cog_result_t review_one(const proposal_scope_files_t *f, const cog_proposal_scope_t *scope,
     const char *action, const char *id, const char *token, yyjson_mut_doc *result, yyjson_mut_val *out)
 {
     proposal_t p={0};
-    cog_result_t rc=read_proposal(f->private_dir,id,&p);
+    char held[52];
+    snprintf(held,sizeof(held),"%s%s",held_prefix,id);
+    cog_result_t rc=read_proposal(f->private_dir,held,&p);
+    if (rc==COG_ERROR_NOT_FOUND) rc=read_proposal(f->private_dir,id,&p);
     const bool show=!strcmp(action,"show"), reject=!strcmp(action,"reject");
     if (rc==COG_OK && !same_scope(&p,scope,f)) rc=COG_ERROR_NOT_FOUND;
-    if (rc==COG_OK && !show && strcmp(p.token,token)) rc=COG_ERROR_INVALID_STATE;
     cog_settings_t *editor=NULL;
     proposal_base_t base={0};
-    bool stale=false;
-    if (rc==COG_OK && !reject) {
+    bool available=false, stale=false;
+    if (rc==COG_OK && p.held) {
+        if (!show && !reject) rc=COG_ERROR_INDETERMINATE;
+        else {
+            cog_result_t observed=recovery_current(f,&p,&base);
+            available=observed==COG_OK;
+            stale=!available || strcmp(p.base,base.identity)!=0;
+            rc=recovery_token(&p,&base,observed);
+        }
+    }
+    if (rc==COG_OK && !show && strcmp(p.token,token)) rc=COG_ERROR_INVALID_STATE;
+    if (rc==COG_OK && !p.held && !reject) {
         if (strcmp(p.kind,"skill")) rc=open_editor(f,p.id,false,&editor);
         if (rc==COG_OK) rc=read_base(f,&p,editor,&base);
         if (show && (rc==COG_ERROR_DENIED || rc==COG_ERROR_INVALID_ARG || rc==COG_ERROR_PROTOCOL ||
@@ -297,13 +358,15 @@ static cog_result_t review_one(const proposal_scope_files_t *f, const cog_propos
             !yyjson_mut_obj_add_strcpy(result,out,"after",p.after) ||
             !yyjson_mut_obj_add_strcpy(result,out,"token",p.token) ||
             !yyjson_mut_obj_add_bool(result,out,"stale",stale)) rc=COG_ERROR_NOMEM;
+        if (rc==COG_OK && p.held && (!yyjson_mut_obj_add_bool(result,out,"current_available",available) ||
+                !nullable(result,out,"current",available ? base.before : NULL))) rc=COG_ERROR_NOMEM;
         const char *source=strchr(p.binding,':');
         if (rc==COG_OK && source && !yyjson_mut_obj_add_strcpy(result,out,"source",source+1)) rc=COG_ERROR_NOMEM;
     } else if (rc==COG_OK) {
         if (!yyjson_mut_obj_add_strcpy(result,out,"id",id) ||
-            !yyjson_mut_obj_add_str(result,out,"status",reject?"rejected":"applied")) rc=COG_ERROR_NOMEM;
+            !yyjson_mut_obj_add_str(result,out,"status",p.held?"dismissed":reject?"rejected":"applied")) rc=COG_ERROR_NOMEM;
         else if (reject) {
-            if (unlinkat(f->private_dir,id,0)) rc=COG_ERROR_IO;
+            if (unlinkat(f->private_dir,p.held ? held : id,0)) rc=COG_ERROR_IO;
             else if (fsync(f->private_dir)) rc=COG_ERROR_INDETERMINATE;
         } else if (stale) rc=COG_ERROR_INVALID_STATE;
         else rc=publish(&p,f,editor);
