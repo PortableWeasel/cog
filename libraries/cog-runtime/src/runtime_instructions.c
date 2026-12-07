@@ -1052,7 +1052,8 @@ cog_result_t cli_runtime_scope(cog_cli_app_t *app,
       descriptor = r->bindings[i].descriptor;
   if (descriptor == NULL)
     return COG_ERROR_DENIED;
-  if (descriptor == &cog_runtime_background_status_tool || cli_runtime_instruction_table(descriptor) != NULL)
+  if (cli_is_proposal_tool(descriptor) || descriptor == &cog_runtime_background_status_tool ||
+      cli_runtime_instruction_table(descriptor) != NULL)
     return COG_OK;
   for (size_t i = 0U; i < cog_runtime_delegation_tools.count; i++)
     if (descriptor == &cog_runtime_delegation_tools.tools[i])

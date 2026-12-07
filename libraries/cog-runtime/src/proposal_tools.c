@@ -3,6 +3,7 @@
 #include "runtime_internal.h"
 #include "execution_internal.h"
 #include <cog/proposal.h>
+#include <cog/workspace.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -68,6 +69,7 @@ cog_result_t cli_proposal_check_scope(const cog_proposal_scope_t *scope, const c
     for (size_t i=0;i<COUNT;++i) {
         if (!names[i]) continue;
         if (names[i][0]!='/' || !realpath(names[i],paths[i].path) ||
+            !cog_workspace_policy_path_allowed(paths[i].path) ||
             stat(paths[i].path,&paths[i].identity) || !S_ISDIR(paths[i].identity.st_mode)) return COG_ERROR_DENIED;
     }
     if (!includes(paths[WORKSPACE].path,paths[CWD].path) ||
