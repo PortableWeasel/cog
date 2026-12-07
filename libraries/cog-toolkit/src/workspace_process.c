@@ -43,7 +43,7 @@ static void helper_report(int fd, const workspace_report_t *report)
 static void process_helper(workspace_execution_t *execution, int control, int output,
                            int report_fd, int cwd)
 {
-    const int keep[] = {control, output, report_fd, cwd};
+    const int keep[] = {control, output, report_fd, cwd, execution->workspace->ruleset_fd};
     workspace_report_t report = { .status = COG_ERROR_IO };
     if (!helper_close_descriptors(keep, sizeof(keep) / sizeof(keep[0]))) {
         report.status = COG_ERROR_UNSUPPORTED; helper_report(report_fd, &report); _exit(0);
@@ -72,10 +72,14 @@ static void process_helper(workspace_execution_t *execution, int control, int ou
             fcntl(STDOUT_FILENO, F_SETFD, 0) != 0 || fcntl(STDERR_FILENO, F_SETFD, 0) != 0) { _exit(126); }
         int null_fd = open("/dev/null", O_RDONLY);
         if (null_fd < 0 || dup2(null_fd, STDIN_FILENO) < 0) { _exit(126); }
+        if (execution->workspace->confined && !cog_workspace_restrict_shell(execution->workspace->ruleset_fd))
+            _exit(126);
         const int shell_keep[] = { STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO };
         if (!helper_close_descriptors(shell_keep, sizeof(shell_keep) / sizeof(shell_keep[0]))) { _exit(126); }
         char *const argv[] = { (char *)"sh", (char *)"-c", (char *)(void *)execution->command, NULL };
-        execve("/bin/sh", argv, execution->workspace->environment);
+        char *const clean_env[] = {(char *)"PATH=/usr/bin:/bin", (char *)"LC_ALL=C.UTF-8",
+            execution->workspace->scratch_env, NULL};
+        execve("/bin/sh", argv, execution->workspace->confined ? clean_env : execution->workspace->environment);
         _exit(127);
     }
     (void)setpgid(shell, shell); /* Child also sets the group before exec. */

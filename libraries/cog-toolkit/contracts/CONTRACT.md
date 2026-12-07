@@ -147,3 +147,40 @@ timeout/cancel, transient TERM/KILL send failures, persistent backpressure,
 TERM-resistant descendants, edit fsync refusal and complete reap. Files/processes
 are created only in disposable test workspaces. Integration with the real client
 and independent review remain separate Stage 14 gate work.
+
+### Workspace commands in reviewed proposal sessions
+
+An operator enables this mode with `COG_AGENT_PROPOSALS=1` and
+`COG_AGENT_SHELL_SCRATCH` set to the canonical absolute path to an owned,
+mode-0700 tmpfs on a separate device from the workspace. Use a separate
+size-limited tmpfs for this purpose, such as a Podman mount
+`--tmpfs /cog-scratch:rw,nosuid,nodev,mode=0700,size=512m`. Put settings,
+proposals, session state, IPC endpoints and trusted programs outside the
+workspace and scratch. The deployment must never expose aliases for controller
+storage under either tree. The UI and model relay remain in the supervisor.
+
+Each workspace creates its own directory under that mount. Its shell starts in
+the selected workspace, sees a clean `PATH`, `LC_ALL` and `TMPDIR`, and can
+read its source. For an out-of-source build, use `cmake -S . -B "$TMPDIR/build"`.
+Commands can create, rename and remove ordinary scratch files. Long-lived
+source changes use `edit_file`, which rejects protected components at every
+depth (`AGENTS.md`, `.agents`, `.git`, and names starting with `.cog`).
+Descriptor-relative no-follow traversal also refuses crossing a mount in this
+mode. Settings and instruction publication use the supervisor's separate
+review path. Other sessions keep their original workspace tool behavior.
+
+The shell's descendants inherit a Landlock ruleset and a native-ABI seccomp
+syscall allowlist. Only the selected workspace, private scratch and system
+runtime paths receive file access. Network and Unix sockets, other-process
+control, metadata changes and namespace management have no syscall grants.
+Linux x86-64 or arm64, Landlock ABI 3 or newer, seccomp filters, and
+no-new-privileges support are required. An unsupported setup refuses workspace
+construction or exits before executing the command. Keep the outer container's
+no-capabilities, read-only-image and process/memory/time budgets. Normal
+workspace release removes its private files without following symlinks. The
+operator can discard residual scratch after a failed cleanup or unclean stop
+by tearing down the tmpfs once the sessions using it have ended.
+
+The `unit-workspace` fixture checks ordinary direct source edits, scratch
+writes, cross-session isolation, controller socket denial, protected edit
+targets, cleanup and closed admission without scratch.

@@ -3,6 +3,8 @@
 #include "workspace_internal.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
+#include <linux/openat2.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -11,6 +13,27 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+
+static bool contains_directory(const char *parent, const char *path)
+{
+    size_t n = strlen(parent);
+    return !strcmp(parent, "/") || (!strncmp(parent, path, n) && (!path[n] || path[n] == '/'));
+}
+
+/* Reviewed instruction sources and controller metadata may appear at any depth. */
+static bool protected_path(const char *path)
+{
+    while (*path) {
+        path += strspn(path, "/");
+        size_t n = strcspn(path, "/");
+        if ((n == 9U && !strncmp(path, "AGENTS.md", n)) ||
+            (n == 7U && !strncmp(path, ".agents", n)) ||
+            (n == 4U && !strncmp(path, ".git", n)) ||
+            (n >= 4U && !strncmp(path, ".cog", 4U))) return true;
+        path += n;
+    }
+    return false;
+}
 
 static bool valid_path(const char *path, size_t length)
 {
@@ -27,6 +50,19 @@ static bool valid_path(const char *path, size_t length)
     return true;
 }
 
+static int workspace_openat(const cog_workspace_t *workspace, int parent, const char *name, int flags)
+{
+    if (!workspace->confined) return openat(parent, name, flags);
+#ifdef SYS_openat2
+    const struct open_how how = {.flags = (unsigned int)flags,
+        .resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV};
+    return (int)syscall(SYS_openat2, parent, name, &how, sizeof(how));
+#else
+    errno = ENOTSUP;
+    return -1;
+#endif
+}
+
 int cog_workspace_open_parent(cog_workspace_t *workspace, const char *path, char *leaf)
 {
     char copy[COG_WORKSPACE_PATH_BYTES];
@@ -40,7 +76,7 @@ int cog_workspace_open_parent(cog_workspace_t *workspace, const char *path, char
         char *slash = strchr(component, '/');
         if (slash == NULL) { memcpy(leaf, component, strlen(component) + 1U); return directory; }
         *slash = '\0';
-        int next = openat(directory, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        int next = workspace_openat(workspace, directory, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         int error = errno;
         (void)close(directory);
         if (next < 0) { errno = error; return -1; }
@@ -54,7 +90,7 @@ int cog_workspace_open_path(cog_workspace_t *workspace, const char *path, int fl
     char leaf[COG_WORKSPACE_PATH_BYTES];
     int parent = cog_workspace_open_parent(workspace, path, leaf);
     if (parent < 0) { return -1; }
-    int fd = openat(parent, leaf, flags | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    int fd = workspace_openat(workspace, parent, leaf, flags | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     int error = errno;
     (void)close(parent);
     errno = error;
@@ -159,6 +195,53 @@ cog_result_t cog_workspace_resolve_directory(const char *root, const char *selec
     return rc;
 }
 
+/* The supervisor pins the active settings and store outside the selected workspace.
+ * Also reject an accidental overlap with the explicitly supplied settings location
+ * at this lower-level API, including a directory alias resolved by its owner. */
+static bool disjoint_paths(const char *left, const char *right)
+{
+    return !contains_directory(left, right) && !contains_directory(right, left);
+}
+
+static cog_result_t configure_confinement(cog_workspace_t *workspace)
+{
+    const char *mode = getenv("COG_AGENT_PROPOSALS");
+    if (!mode || !*mode || !strcmp(mode,"0")) return COG_OK;
+    const char *scratch = getenv("COG_AGENT_SHELL_SCRATCH");
+    if (strcmp(mode, "1") || !scratch || scratch[0] != '/') return COG_ERROR_DENIED;
+    char selected[COG_WORKSPACE_PATH_BYTES], canonical[COG_WORKSPACE_PATH_BYTES];
+    if (directory_path(workspace->root_fd, selected, sizeof(selected)) != COG_OK ||
+        protected_path(selected) || !disjoint_paths(selected, scratch)) return COG_ERROR_DENIED;
+    const char *settings = getenv("COG_GUI_SETTINGS_DIR");
+    if (settings && *settings && (!realpath(settings, canonical) ||
+        !disjoint_paths(canonical, selected) || !disjoint_paths(canonical, scratch))) return COG_ERROR_DENIED;
+    int parent = open_root(scratch);
+    if (parent < 0) return COG_ERROR_DENIED;
+    cog_result_t rc = COG_ERROR_DENIED;
+    if (directory_path(parent, canonical, sizeof(canonical)) == COG_OK && !strcmp(canonical, scratch))
+        rc = cog_workspace_check_scratch(workspace->root_fd, parent);
+    (void)close(parent);
+    if (rc != COG_OK) return rc;
+    char private_path[COG_WORKSPACE_PATH_BYTES];
+    int n = snprintf(private_path,sizeof(private_path),"%s/work-XXXXXX",scratch);
+    if (n < 0 || (size_t)n >= sizeof(private_path)) return COG_ERROR_LIMIT;
+    if (!mkdtemp(private_path)) return COG_ERROR_IO;
+    int fd = open_root(private_path);
+    if (fd >= 0) {
+        rc = cog_workspace_ruleset(workspace->root_fd, fd, &workspace->ruleset_fd);
+        (void)close(fd);
+    } else rc = COG_ERROR_IO;
+    size_t bytes = strlen(private_path) + sizeof("TMPDIR=");
+    if (rc == COG_OK) {
+        workspace->scratch_env = malloc(bytes);
+        if (!workspace->scratch_env) rc = COG_ERROR_NOMEM;
+    }
+    if (rc != COG_OK) { (void)rmdir(private_path); return rc; }
+    (void)snprintf(workspace->scratch_env, bytes, "TMPDIR=%s", private_path);
+    workspace->confined = true;
+    return COG_OK;
+}
+
 cog_result_t cog_workspace_new(cog_workspace_t **out, const cog_workspace_config_t *config)
 {
     static const char *const defaults[] = { "PATH=/usr/bin:/bin", "LC_ALL=C.UTF-8" };
@@ -190,6 +273,7 @@ cog_result_t cog_workspace_new(cog_workspace_t **out, const cog_workspace_config
     cog_workspace_t *workspace = calloc(1U, sizeof(*workspace));
     if (workspace == NULL) { return COG_ERROR_NOMEM; }
     workspace->root_fd = -1;
+    workspace->ruleset_fd = -1;
     workspace->environment = calloc(count + 1U, sizeof(char *));
     workspace->strings = malloc(strings);
     workspace->file_workspace = malloc(config->max_file_bytes + 1U);
@@ -222,6 +306,8 @@ cog_result_t cog_workspace_new(cog_workspace_t **out, const cog_workspace_config
     workspace->max_entries = config->max_search_entries;
     workspace->quantum = config->service_quantum;
     workspace->commands = config->enable_commands;
+    cog_result_t rc = configure_confinement(workspace);
+    if (rc != COG_OK) { (void)cog_workspace_free(workspace); return rc; }
     *out = workspace;
     return COG_OK;
 #endif
@@ -234,18 +320,31 @@ cog_result_t cog_workspace_commands_enabled(const cog_workspace_t *workspace, bo
     return COG_OK;
 }
 
+static int remove_scratch_entry(const char *path, const struct stat *st, int type, struct FTW *walk)
+{
+    (void)st;
+    (void)walk;
+    return type == FTW_DP || type == FTW_DNR ? rmdir(path) : unlink(path);
+}
+
 cog_result_t cog_workspace_free(cog_workspace_t *workspace)
 {
     if (workspace == NULL) { return COG_OK; }
     if (workspace->borrowers != 0U) { return COG_ERROR_INVALID_STATE; }
     if (workspace->root_fd >= 0) { (void)close(workspace->root_fd); }
+    if (workspace->ruleset_fd >= 0) (void)close(workspace->ruleset_fd);
+    cog_result_t cleanup = COG_OK;
+    if (workspace->scratch_env &&
+        nftw(workspace->scratch_env + sizeof("TMPDIR=") - 1U, remove_scratch_entry, 16,
+             FTW_DEPTH | FTW_PHYS | FTW_MOUNT) != 0) cleanup = COG_ERROR_IO;
+    free(workspace->scratch_env);
     free(workspace->environment);
     free(workspace->strings);
     free(workspace->file_workspace);
     free(workspace->edit_workspace);
     free(workspace->traversal_workspace);
     free(workspace);
-    return COG_OK;
+    return cleanup;
 }
 
 static void sanitize_capture(workspace_execution_t *execution);
@@ -363,6 +462,10 @@ static cog_result_t workspace_new(cog_core_t *core, const char *request, size_t 
     execution->path = string_argument(root, operation == WORKSPACE_COMMAND ? "cwd" : "path", &length);
     if (execution->path == NULL) { execution->path = "."; length = 1U; }
     if (!valid_path(execution->path, length)) { (void)workspace_destroy(execution); return COG_ERROR_INVALID_ARG; }
+    if (workspace->confined && operation == WORKSPACE_EDIT && protected_path(execution->path)) {
+        (void)workspace_destroy(execution);
+        return COG_ERROR_DENIED;
+    }
     execution->pattern = string_argument(root, "pattern", &execution->pattern_len);
     execution->old_text = string_argument(root, "old", &execution->old_len);
     execution->new_text = string_argument(root, "new", &execution->new_len);
@@ -441,7 +544,7 @@ static cog_result_t workspace_start(void *handle, uint64_t now)
         execution->parent_fd = cog_workspace_open_parent(execution->workspace, execution->path, execution->leaf);
         if (execution->parent_fd < 0) { r = path_error(); }
         else {
-            execution->fd = openat(execution->parent_fd, execution->leaf, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+            execution->fd = workspace_openat(execution->workspace, execution->parent_fd, execution->leaf, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
             if (execution->fd < 0) { r = path_error(); }
         }
     } else {
@@ -570,7 +673,7 @@ static cog_result_t search_next(workspace_execution_t *execution)
     if (++execution->examined > execution->workspace->max_entries) { return COG_ERROR_LIMIT; }
     int n = snprintf(execution->current_path, sizeof(execution->current_path), "%s/%s", directory->path, name);
     if (n < 0 || (size_t)n >= sizeof(execution->current_path)) { return COG_ERROR_LIMIT; }
-    int fd = openat(directory->fd, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    int fd = workspace_openat(execution->workspace, directory->fd, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) { return path_error(); }
     struct stat st;
     if (fstat(fd, &st) != 0) { (void)close(fd); return COG_ERROR_IO; }
