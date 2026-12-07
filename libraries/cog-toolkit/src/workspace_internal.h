@@ -25,6 +25,7 @@ struct cog_workspace {
     workspace_directory_t *traversal_workspace;
     bool scratch_borrowed;
 };
+bool cog_workspace_disjoint_paths(const char *left, const char *right);
 cog_result_t cog_workspace_check_scratch(int root, int scratch);
 cog_result_t cog_workspace_ruleset(int root, int scratch, int *out);
 bool cog_workspace_restrict_shell(int ruleset);
@@ -100,7 +101,7 @@ typedef struct workspace_execution {
     cog_tool_output_t output;
 } workspace_execution_t;
 int cog_workspace_open_path(cog_workspace_t *workspace, const char *path, int flags);
-int cog_workspace_open_parent(cog_workspace_t *workspace, const char *path, char *leaf);
+int cog_workspace_open_parent(cog_workspace_t *workspace, const char *path, char *leaf, bool edit);
 void cog_workspace_finish(workspace_execution_t *execution, cog_result_t status);
 void cog_workspace_capture(workspace_execution_t *execution, const char *bytes, size_t length);
 cog_result_t cog_workspace_process_start(workspace_execution_t *execution);
