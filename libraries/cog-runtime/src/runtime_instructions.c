@@ -3,6 +3,7 @@
 #include "codec_internal.h"
 #include "execution_internal.h"
 #include "runtime_internal.h"
+#include "proposal_internal.h"
 #include "instruction_transfer.h"
 #include <cog/runtime_instructions.h>
 #include <cog/chat_completions.h>
@@ -51,6 +52,11 @@ static cog_result_t read_profile_agent(cog_instruction_source_reader_t *reader,
   if (rc != COG_OK) return rc;
   source->root_id = identity;
   source->precedence = precedence;
+  return cli_profile_role_body(source);
+}
+
+cog_result_t cli_profile_role_body(cog_instruction_source_t *source)
+{
   const char *text = source->text, *end = text + source->text_bytes;
   const char *line = memchr(text, '\n', source->text_bytes);
   if (!metadata_delimiter(text, (size_t)((line ? line : end) - text))) return COG_OK;

@@ -2,6 +2,7 @@ include(GNUInstallDirs)
 cog_vendor_yyjson(cog-runtime-yyjson runtime)
 add_library(cog-runtime
     $<TARGET_OBJECTS:cog-runtime-yyjson>
+    src/proposal.c src/proposal_files.c src/proposal_validation.c
     src/project.c
     src/project_endpoints.c
     src/project_files.c
