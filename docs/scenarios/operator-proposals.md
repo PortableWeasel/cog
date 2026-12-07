@@ -33,3 +33,9 @@ their existing pinned instruction binding.
 The `runtime-proposals` test drives the public staging API, the operator CLI,
 concurrent decisions, a competing Workbench Files save, registered role
 changes, invalid frontmatter and symlink/hardlink refusal.
+
+The `runtime-proposal-tools` test checks the agent-facing tool table and
+admission. The GUI's `agent-proposals` integration test drives a local model
+through the live session, inspects the candidate and approves it through the
+controller connection. The workspace tool tests cover ordinary edits and
+confined shell commands.

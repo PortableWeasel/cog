@@ -47,6 +47,51 @@ committed settings. A supervisor that already admitted a folder can set
 checks that ceiling as it resolves the folder. The [project workspace contract](../../docs/PROJECT-WORKSPACES.md)
 describes folder defaults, global selection and explicit legacy paths.
 
+## Agent proposals
+
+In a project session launched with `COG_AGENT_PROPOSALS=1`, eligible local
+agents can inspect the active configuration or propose a single change. Grant
+`inspect_effective_settings` and `stage_proposal` by adding those names to
+the selected agent definition's `tools` list. The model must support tool
+calls, and these grants remain subject to runtime tool policy.
+
+`inspect_effective_settings` returns the current model, provider, instruction
+snapshot, active roles and skills, selected limits and tool permissions.
+`stage_proposal` takes three strings. For `kind=setting`, `target` is an
+allowlisted dotted key and `value` is its proposed settings text. Supported
+keys cover profile selection and composition, limits, role descriptions and
+model preferences, model modalities and tool-call capabilities. Credential
+references, provider URLs, tool grants and instruction file paths are reserved
+for the operator. For `kind=skill` or `role`, pass a logical name and the
+complete Markdown. Cog validates the source with its instruction loader.
+Staging returns an ID and leaves committed settings and instructions intact.
+
+Review in the GUI conversation's **Proposals** dialog, or use the operator CLI
+with the same settings directory, workspace directory and root session ID:
+
+```sh
+cog proposal --settings-dir "$settings" --workspace "$workspace" --session "$session" list
+cog proposal --settings-dir "$settings" --workspace "$workspace" --session "$session" show "$id"
+cog proposal --settings-dir "$settings" --workspace "$workspace" --session "$session" apply "$id" "$token"
+```
+
+Use the token printed by `show`. To discard a proposal use `reject` in place
+of `apply`. Review shows the original and proposed values and marks a changed
+base as stale. Approved settings affect subsequent configuration loads.
+Workspace skills are published under `.agents/skills/<name>/SKILL.md`. A new
+role file under `agents/<name>.md` needs a registered agent definition before
+a profile can select it. Existing sessions retain their instruction checkpoints.
+
+Proposal-enabled hosts require Linux shell confinement, an owner-only private
+tmpfs directory in `COG_AGENT_SHELL_SCRATCH`, and separate workspace, settings,
+and state locations. Keep scratch and control files outside the workspace,
+including bind-mount aliases. For example, mount a dedicated tmpfs at
+`/cog-scratch` with mode 0700, `nosuid` and `nodev`. A shell reads workspace
+files and writes temporary build products in its `$TMPDIR`. Use `edit_file`
+for ordinary workspace edits. Direct edits of project instructions and control
+metadata are denied. Shell commands run without network or controller sockets.
+Enable the same confinement for every untrusted session sharing these stores.
+
 ## Video generation
 
 Select an OpenRouter profile whose exact model offering declares `video` in

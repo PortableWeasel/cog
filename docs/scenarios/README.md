@@ -35,3 +35,5 @@ Additional traces cover [instructions](P01-instruction-support.md), [background 
 - The `cli-terminal-media` test attaches two images, restarts without the source
   file, verifies the transcript order, and exports image, audio and video bytes.
 - [Asynchronous video generation and recovery](video-generation.md) exercises durable submission and asset export through the CLI.
+
+[Review an agent proposal](operator-proposals.md) covers model staging, controller decisions, stale inputs and publication.

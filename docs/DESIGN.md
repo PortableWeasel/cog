@@ -378,6 +378,26 @@ request budget. Externally supplied route bounds have provenance distinct from
 the local runtime. See [CLI configuration](../applications/cog-cli/CONFIGURATION.md).
 
 
+### Agent configuration proposals
+
+A project host can grant its local runtime inspection and staging tools. The
+host binds the settings directory, workspace and root session. Eligible local
+children inherit the binding and remain subject to their tool permissions.
+The model supplies a logical target and proposed content. The runtime keeps
+the validated candidate in a private settings subdirectory across reconnects.
+
+The operator CLI and editable workbench controller review the exact before
+and after values. Each decision carries a digest of the reviewed record.
+Apply checks the base and validates the change under the writer lock. A changed
+base requires a new proposal. An interruption with an uncertain publication
+outcome requires inspecting the target before staging another change.
+
+On a proposal-enabled host, Linux filesystem and syscall restrictions give
+shell processes read access to permitted inputs and a private writable scratch
+directory. File edits go through the workspace API, which protects instruction
+sources and control metadata. Operator processes with direct access to the
+private stores retain their authority to publish.
+
 ### Retained foreground tool output
 
 The bounded tool-result message is the canonical input to the next model turn.
