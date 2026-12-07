@@ -5,6 +5,7 @@
 #include "runtime_internal.h"
 #include <cog/chat_completions.h>
 #include <cog/session_pages.h>
+#include <cog/proposal.h>
 #include <cog/runtime_instructions.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -448,6 +449,8 @@ static cog_result_t validate_config(const cog_runtime_config_t *c, const cog_cli
       c->limits.max_turn_ms == 0U || c->limits.max_tool_ms == 0U ||
       c->limits.max_retry_elapsed_ms == 0U)
     return COG_ERROR_LIMIT;
+  if (c->proposal_scope && (c->workers || !c->store.require_owner ||
+      (c->store.backend && c->store.backend != &cog_store_file_backend))) return COG_ERROR_UNSUPPORTED;
   if(c->workers!=NULL) {
     const cog_runtime_workers_t *w=c->workers;
     if(c->store.backend!=NULL && c->store.backend!=&cog_store_file_backend)return COG_ERROR_UNSUPPORTED;
@@ -845,6 +848,12 @@ static cog_result_t runtime_create(cog_runtime_t **out, const cog_runtime_config
     if(rc!=COG_OK)goto fail;
   }
   if (r->config.proposal_scope) {
+    if ((!override || override->kind != COG_CLI_EXECUTION_LOCAL_CHILD) &&
+        (!r->config.proposal_scope->session_id ||
+         strcmp(r->config.proposal_scope->session_id,cog_session_id(r->app->session)))) {
+      rc = COG_ERROR_DENIED;
+      goto fail;
+    }
     const char *cwd = cog_session_working_directory(r->app->session);
     const char *root = r->app->opts.workspace_root ? r->app->opts.workspace_root : cwd;
     rc = cli_proposal_check_scope(r->config.proposal_scope,root,cwd,r->app->opts.store_dir,NULL,NULL);
@@ -2114,6 +2123,9 @@ cog_prompt_tool_policy_t cli_runtime_child_policy(const cog_runtime_t *r,
   const cog_tool_t *tool = binding->descriptor;
   if (binding->policy != COG_PROMPT_TOOL_ALLOW || tool == &cog_runtime_delegation_tools.tools[0] ||
       cli_runtime_job_table(tool) || cli_runtime_tool_disabled(r, tool))
+    return COG_PROMPT_TOOL_DENY;
+  if (cli_is_proposal_tool(tool) && (cli_tool_policy(r->app,tool->name) != COG_PROMPT_TOOL_ALLOW ||
+      (r->host && r->host->fixed.child_profile.policy != COG_CLI_CHILD_POLICY_INHERIT)))
     return COG_PROMPT_TOOL_DENY;
   if (r->host && (!r->host->fixed.headless || r->config.workers)) {
     const cog_cli_child_profile_t *profile = &r->host->fixed.child_profile;

@@ -17,7 +17,7 @@ typedef struct proposal_base {
 } proposal_base_t;
 bool proposal_name_valid(const char *name);
 cog_result_t proposal_digest(const void *bytes, size_t length, char hex[65]);
-cog_result_t proposal_open(const cog_proposal_scope_t *scope, bool create, proposal_scope_files_t *files);
+cog_result_t proposal_open(const cog_proposal_scope_t *scope, bool staging, proposal_scope_files_t *files);
 void proposal_close(proposal_scope_files_t *files);
 cog_result_t proposal_read_file(int parent, const char *name, size_t max, bool private_file,
     char **bytes, size_t *len, char identity[192]);

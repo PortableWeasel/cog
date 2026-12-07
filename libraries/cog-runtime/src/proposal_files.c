@@ -41,7 +41,7 @@ static int open_root(const char *path)
     }
     return fd;
 }
-cog_result_t proposal_open(const cog_proposal_scope_t *scope, bool create, proposal_scope_files_t *f)
+cog_result_t proposal_open(const cog_proposal_scope_t *scope, bool staging, proposal_scope_files_t *f)
 {
     *f = (proposal_scope_files_t){.settings=-1,.workspace=-1,.private_dir=-1};
     if (!scope || !scope->session_id || !*scope->session_id || strlen(scope->session_id) > 127U ||
@@ -56,10 +56,11 @@ cog_result_t proposal_open(const cog_proposal_scope_t *scope, bool create, propo
     snprintf(f->identity,sizeof(f->identity),"%ju/%ju/%ju/%ju",
         (uintmax_t)s.st_dev,(uintmax_t)s.st_ino,(uintmax_t)w.st_dev,(uintmax_t)w.st_ino);
     snprintf(f->settings_path,sizeof(f->settings_path),"/proc/self/fd/%d/.",f->settings);
-    f->private_dir = directory(f->settings,".proposals",create);
+    f->private_dir = directory(f->settings,".proposals",true);
     if (f->private_dir < 0) return failure();
     if (fstat(f->private_dir,&st) || st.st_uid != geteuid() || (st.st_mode & 077)) return COG_ERROR_DENIED;
-    return flock(f->private_dir,LOCK_EX) == 0 ? COG_OK : COG_ERROR_IO;
+    if (flock(f->private_dir,LOCK_EX | (staging ? LOCK_NB : 0)) == 0) return COG_OK;
+    return staging && errno == EWOULDBLOCK ? COG_ERROR_AGAIN : COG_ERROR_IO;
 }
 void proposal_close(proposal_scope_files_t *f)
 {

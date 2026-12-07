@@ -636,6 +636,10 @@ add_test(NAME cli-project-commands COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/run_project_commands.py $<TARGET_FILE:cog-cli> ${CMAKE_BINARY_DIR})
 set_tests_properties(cli-project-commands PROPERTIES TIMEOUT 20 LABELS "scenario;project")
 
+add_test(NAME cli-project-proposal-tools COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/run_proposal_tools.py $<TARGET_FILE:cog-cli>)
+set_tests_properties(cli-project-proposal-tools PROPERTIES TIMEOUT 40 LABELS "scenario;project")
+
 add_test(NAME cli-config-commands COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/run_config_commands.py ${CMAKE_BINARY_DIR})
 set_tests_properties(cli-config-commands PROPERTIES TIMEOUT 60 LABELS "scenario")

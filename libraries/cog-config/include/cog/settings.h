@@ -26,6 +26,8 @@ typedef cog_result_t (*cog_settings_visit_fn)(void *user, const char *path, cons
  * short-lived handle per operation. The default empty store has revision zero.
  */
 cog_result_t cog_settings_open(cog_settings_t **out, const char *directory, const char *editor);
+/** @brief Open an editor or return COG_ERROR_AGAIN immediately when another writer holds the lock. */
+cog_result_t cog_settings_try_open(cog_settings_t **out, const char *directory, const char *editor);
 /** @brief Release storage and the lock. Successful edits are already staged. */
 void cog_settings_close(cog_settings_t *settings);
 /** @brief Read one committed file revision into a caller-owned tree.

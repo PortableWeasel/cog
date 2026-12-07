@@ -48,6 +48,13 @@ with tempfile.TemporaryDirectory() as scratch:
     proposal_dir=settings/'.proposals'
     assert not (proposal_dir.stat().st_mode & 0o077) and not ((proposal_dir/setting).stat().st_mode & 0o077)
     assert secret.encode() not in (proposal_dir/setting).read_bytes()
+    for lock_path in (proposal_dir, settings/'.settings.lock'):
+        descriptor = os.open(lock_path, os.O_RDONLY)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            stage('setting', key, '3', -8)
+        finally:
+            os.close(descriptor)
     assert review('list') == {'proposals':[{'id':setting,'kind':'setting','target':key}]}
     assert review('list',session='other')['proposals'] == []
     review('show',setting,session='other',failure=-4)
