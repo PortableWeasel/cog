@@ -209,7 +209,9 @@ int main(int argc, char **argv)
     bool composed_host = (pinned || options.restrict_workspace_tools) &&
         host_options.role == COG_CLI_HOST_HEADLESS;
     const char *review_mode = getenv("COG_AGENT_PROPOSALS");
-    if (review_mode && *review_mode && strcmp(review_mode,"0")) {
+    bool executes_agent = host_options.role != COG_CLI_HOST_ATTACH && host_options.role != COG_CLI_HOST_WATCH &&
+        options.session_action != COG_CLI_SESSION_LIST && options.session_action != COG_CLI_SESSION_RECOVER;
+    if (executes_agent && review_mode && *review_mode && strcmp(review_mode,"0")) {
         if (strcmp(review_mode,"1")) { rc=COG_ERROR_INVALID_ARG; goto done; }
         if (!composed_host || !host_options.runtime.project || host_options.runtime.workers ||
             !selection.profile.schema_version || !selection.directory[0]) {
