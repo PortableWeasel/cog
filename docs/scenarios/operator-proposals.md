@@ -20,6 +20,16 @@ bound directory identities, current target and the same validation used during
 staging. A stale proposal can be rejected with `reject "$id" "$token"`; the
 agent can then stage a new proposal against the current version.
 
+An interrupted approval appears in the list with `state` set to
+`indeterminate`. Show it again to compare the original, proposed and current
+values at the original destination. A missing value is JSON null. If Cog
+cannot safely read the destination, `current_available` is false. Inspect the
+target before deciding whether another proposal is needed. To dismiss the
+record, run `reject "$id" "$token"` with the token from this recovery review.
+Dismissal leaves the target as observed. If the observed state changes, open
+the record again. An indeterminate record occupies a proposal slot until
+dismissed and cannot be applied again.
+
 Settings candidates use a dedicated schema editor. The permitted fields cover
 named profiles, model capabilities and limits, and profile role composition.
 Instruction candidates support Markdown up to 64 KiB. Skills publish under the

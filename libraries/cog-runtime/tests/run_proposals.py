@@ -117,6 +117,57 @@ with tempfile.TemporaryDirectory() as scratch:
     file.write_text(json.dumps(roleconfig))
     stage('role',name,'Cannot silently choose a different path.',-16)
 
+    # Interrupt an operator after it has durably claimed this approval but
+    # before it can acquire the source lock. A second application must never
+    # replay it, including after the target becomes the proposed value.
+    interrupted=stage('skill',name,skill+'Reviewed change.\n')
+    original_token=review('show',interrupted)['token']
+    held=proposal_dir/('.publishing-'+interrupted)
+    parent=os.open(target.parent,os.O_RDONLY|os.O_DIRECTORY)
+    try:
+        fcntl.flock(parent,fcntl.LOCK_EX)
+        with subprocess.Popen([cog,'proposal','--settings-dir',str(settings),'--workspace',str(ws),
+                               '--session','first','apply',interrupted,original_token],
+                              stdout=subprocess.DEVNULL) as proc:
+            try:
+                end=time.monotonic()+5
+                while not held.exists():
+                    assert time.monotonic()<end and proc.poll() is None
+                    time.sleep(.01)
+            finally:
+                proc.kill()
+    finally:
+        os.close(parent)
+    assert review('list')['proposals']==[{'id':interrupted,'kind':'skill','target':name,'state':'indeterminate'}]
+    assert review('list',session='other')['proposals']==[]
+    review('show',interrupted,session='other',failure=-4)
+    recovery=review('show',interrupted)
+    assert recovery['state']=='indeterminate' and recovery['current_available']
+    assert recovery['current']==recovery['before']==target.read_text()==skill
+    assert recovery['token']!=original_token
+    review('apply',interrupted,recovery['token'],failure=-18)
+    review('reject',interrupted,original_token,failure=-9)
+    # Held records use the same bounded capacity as pending records.
+    copies=[]
+    content=json.loads(held.read_text())
+    for serial in range(127):
+        rid=f'{serial:032x}'
+        path=proposal_dir/('.publishing-'+rid)
+        path.write_text(json.dumps({**content,'id':rid})); path.chmod(0o600)
+        copies.append(path)
+    stage('skill',name,skill+'Another edit.\n',-17)
+    assert len(review('list')['proposals'])==128
+    for path in copies:
+        path.unlink()
+    target.write_text(recovery['after'])
+    review('reject',interrupted,recovery['token'],failure=-9)
+    recovery=review('show',interrupted)
+    assert recovery['current']==recovery['after']
+    review('apply',interrupted,recovery['token'],failure=-18)
+    assert review('reject',interrupted,recovery['token'])['status']=='dismissed'
+    assert target.read_text()==recovery['after'] and review('list')['proposals']==[]
+    target.write_text(skill)
+
     # A Workbench Files save that wins the parent lock stays intact.
     race=stage('skill',name,skill+'Old change.\n')
     race_token=review('show',race)['token']
