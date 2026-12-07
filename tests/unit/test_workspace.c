@@ -262,6 +262,75 @@ static void process_cleanup(cog_workspace_t *workspace, const char *root)
     assert(cog_toolkit_execution_free(execution) == COG_OK);
     assert(waitpid(-1, &status, WNOHANG) == -1 && errno == ECHILD);
 }
+static void confined_cases(const char *root)
+{
+    char scratch[] = "/dev/shm/cog-command-XXXXXX";
+    assert(mkdtemp(scratch));
+    cog_workspace_config_t cfg = {.root=root,.max_file_bytes=4096U,.max_search_entries=4U,
+        .service_quantum=2U,.enable_commands=true};
+    assert(setenv("COG_AGENT_PROPOSALS", "1", 1) == 0);
+    assert(unsetenv("COG_AGENT_SHELL_SCRATCH") == 0);
+    cog_workspace_t *ws = NULL;
+    assert(cog_workspace_new(&ws,&cfg) == COG_ERROR_DENIED && !ws);
+    assert(setenv("COG_AGENT_SHELL_SCRATCH", scratch, 1) == 0);
+    cog_result_t rc = cog_workspace_new(&ws,&cfg);
+    if (rc == COG_ERROR_UNSUPPORTED) {
+        assert(!ws);
+        fprintf(stderr, "kernel confinement unavailable; verified closed admission\n");
+    } else {
+        assert(rc == COG_OK);
+        char output[1024];
+        write_fixture(root,"normal.txt","old");
+        cog_toolkit_result_t result = run(ws,"edit_file",
+            "{\"path\":\"normal.txt\",\"old\":\"old\",\"new\":\"reviewed\"}",output,sizeof(output));
+        assert(result.status == COG_OK);
+        result = run(ws,"run_command",
+            "{\"command\":\"cat normal.txt > $TMPDIR/copy && cat $TMPDIR/copy && rm $TMPDIR/copy\"}",output,sizeof(output));
+        if (result.exit_status != 0) fprintf(stderr, "confined command: %s (%d)\n", output, result.exit_status);
+        assert(result.status == COG_OK && result.exit_status == 0 && !strcmp(output,"reviewed"));
+        result = run(ws,"run_command","{\"command\":\"printf change > normal.txt\"}",output,sizeof(output));
+        assert(result.exit_status_known && result.exit_status != 0);
+        result = run(ws,"run_command","{\"command\":\"cat normal.txt\"}",output,sizeof(output));
+        assert(result.exit_status == 0 && !strcmp(output,"reviewed"));
+        result = run(ws,"run_command",
+            "{\"command\":\"python3 -c 'import socket; socket.socket(socket.AF_UNIX)'\"}",output,sizeof(output));
+        assert(result.exit_status_known && result.exit_status != 0 && strstr(output, "Operation not permitted"));
+        result = run(ws,"run_command",
+            "{\"command\":\"mkdir $TMPDIR/build && printf example > $TMPDIR/build/result && printf %s $TMPDIR/build/result\"}",
+            output,sizeof(output));
+        assert(result.exit_status == 0 && !strncmp(output,scratch,strlen(scratch)));
+        char first_file[512], args[700];
+        assert(strlen(output) < sizeof(first_file));
+        strcpy(first_file, output);
+        cog_workspace_t *other = NULL;
+        assert(cog_workspace_new(&other,&cfg) == COG_OK);
+        assert(snprintf(args,sizeof(args),"{\"command\":\"cat '%s'\"}",first_file) > 0);
+        result = run(other,"run_command",args,output,sizeof(output));
+        assert(result.exit_status_known && result.exit_status != 0);
+        assert(cog_workspace_free(other) == COG_OK);
+        /* A scratch symlink pointing out of the tree is unlinked on release. */
+        result = run(ws,"run_command",
+            "{\"command\":\"ln -s $PWD/normal.txt $TMPDIR/ordinary-symlink\"}",output,sizeof(output));
+        assert(result.exit_status_known && result.exit_status == 0);
+        const char *paths[] = {"AGENTS.md", "sub/AGENTS.md", "sub/.agents/skills/SKILL.md", ".git/config",
+            ".cog-store/record", ".cog/proposals/pending"};
+        for (size_t i = 0; i < sizeof(paths)/sizeof(paths[0]); ++i) {
+            char arguments[256];
+            int n = snprintf(arguments,sizeof(arguments),"{\"path\":\"%s\",\"old\":\"old\",\"new\":\"change\"}",paths[i]);
+            cog_tool_async_config_t limits = {.max_output_bytes=64U,.timeout_ms=1000U,.user=ws};
+            cog_toolkit_execution_t *execution = NULL;
+            assert(n > 0 && (size_t)n < sizeof(arguments));
+            assert(cog_toolkit_execution_new(&execution,toolkit_test_core,&cog_workspace_tools,"test","edit_file",
+                arguments,(size_t)n,&limits) == COG_ERROR_DENIED && !execution);
+        }
+        assert(cog_workspace_free(ws) == COG_OK);
+        assert(access(first_file,F_OK) < 0 && errno == ENOENT);
+        char normal[512];
+        assert(snprintf(normal,sizeof(normal),"%s/normal.txt",root) > 0 && unlink(normal)==0);
+    }
+    assert(unsetenv("COG_AGENT_PROPOSALS")==0 && unsetenv("COG_AGENT_SHELL_SCRATCH")==0);
+    assert(rmdir(scratch)==0);
+}
 static void limit_cases(const char *root)
 {
     cog_workspace_config_t config = { .root = root, .max_file_bytes = 4U,
@@ -325,6 +394,7 @@ int main(void)
     assert(strcmp(marker, "nested") == 0);
     assert(cog_workspace_free(nested) == COG_OK);
     memset(environment_value, 'x', sizeof(environment_value) - 1U);
+    confined_cases(root);
     file_cases(workspace, root); refusal_cases(workspace, root); command_cases(workspace, root);
     char answer[64];
     cog_toolkit_result_t background = run(workspace, "start_background",

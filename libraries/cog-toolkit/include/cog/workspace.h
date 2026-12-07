@@ -7,7 +7,13 @@
  * cwd changes. All paths are relative to the opened root. Reject absolute paths,
  * .., embedded NUL and symlinks in every component; descriptor-relative no-follow
  * traversal prevents check/use races. Root/path refusal occurs before effects.
- * Command execution is explicit process permission, not an OS sandbox promise.
+ * The trusted host may enable reviewed proposals with COG_AGENT_PROPOSALS=1.
+ * In this mode edit_file rejects instruction and controller paths. Shells read
+ * the selected workspace and system tools, write only to a per-workspace TMPDIR under
+ * the private COG_AGENT_SHELL_SCRATCH tmpfs, and have no socket access. The host must keep its
+ * settings, session state and approval services outside the workspace and
+ * scratch. Missing Linux confinement fails closed. Other sessions retain the
+ * caller's ordinary command permissions.
  */
 #ifndef COG_WORKSPACE_H
 #define COG_WORKSPACE_H
@@ -66,7 +72,8 @@ cog_result_t cog_workspace_commands_enabled(const cog_workspace_t *workspace, bo
 /**
  * @brief Release workspace reservation and root descriptors.
  * @param[in,out] workspace NULL is COG_OK.
- * @return COG_OK; INVALID_STATE if any execution still borrows it.
+ * @return COG_OK; INVALID_STATE if any execution still borrows it. IO on private
+ * scratch cleanup failure after consumption; the host may remove leftovers.
  * @note Owner thread, no child abandonment or hidden wait.
  */
 cog_result_t cog_workspace_free(cog_workspace_t *workspace);

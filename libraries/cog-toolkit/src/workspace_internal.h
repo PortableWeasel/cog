@@ -9,6 +9,9 @@
 typedef struct workspace_directory workspace_directory_t;
 struct cog_workspace {
     int root_fd;
+    int ruleset_fd;
+    bool confined;
+    char *scratch_env;
     size_t max_file;
     size_t max_entries;
     size_t quantum;
@@ -22,6 +25,10 @@ struct cog_workspace {
     workspace_directory_t *traversal_workspace;
     bool scratch_borrowed;
 };
+cog_result_t cog_workspace_check_scratch(int root, int scratch);
+cog_result_t cog_workspace_ruleset(int root, int scratch, int *out);
+bool cog_workspace_restrict_shell(int ruleset);
+
 typedef enum workspace_operation { WORKSPACE_READ, WORKSPACE_SEARCH, WORKSPACE_EDIT, WORKSPACE_COMMAND } workspace_operation_t;
 struct workspace_directory { int fd; char path[COG_WORKSPACE_PATH_BYTES]; };
 typedef struct workspace_report { int status; int shell_status; bool shell_known; } workspace_report_t;

@@ -396,3 +396,15 @@ publication is idempotent. The reference resides in ordinary tool-result text, s
 read the checkpoint. A store keeps at most
 64 MiB/1,024 artifacts, a session 16 MiB/256 artifacts and a result 4 MiB.
 See [CLI configuration](../applications/cog-cli/CONFIGURATION.md) for retrieval.
+
+### Reviewed proposal session boundaries
+
+When the host enables reviewed agent proposals, the same workspace facade
+continues to own tool execution. Direct edits are restricted to ordinary
+workspace content. The command helper installs a kernel filesystem policy
+and syscall filter in the shell child before exec, so descendants share the
+restriction while the coordinator retains its own sockets and store access.
+Each workspace receives private temporary build storage. The host keeps
+controller state and approval storage outside every admitted workspace.
+The [toolkit contract](../libraries/cog-toolkit/contracts/CONTRACT.md#workspace-commands-in-reviewed-proposal-sessions)
+specifies the deployment prerequisites and checks.

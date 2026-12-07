@@ -15,6 +15,7 @@ add_library(cog-toolkit
     src/toolkit_execution.c
     src/workspace.c
     src/workspace_process.c
+    src/workspace_confine.c
     $<TARGET_OBJECTS:cog-toolkit-yyjson>
 )
 add_library(cog::toolkit ALIAS cog-toolkit)
