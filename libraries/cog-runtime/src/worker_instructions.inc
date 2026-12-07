@@ -21,7 +21,8 @@ static cog_provider_limits_t worker_provider_limits(size_t bytes)
         .max_opaque_bytes=bytes};
 }
 static cog_result_t worker_instruction_restore(size_t cap,
-    const cog_cli_configuration_t *configuration,worker_instruction_profile_t *p)
+    const cog_cli_configuration_t *configuration,worker_instruction_profile_t *p,
+    const cog_runtime_t *local_parent)
 {
     memset(p,0,sizeof(*p));
     const cog_cli_instruction_capsule_t *capsule=cli_configuration_instruction_capsule(configuration);
@@ -61,6 +62,12 @@ static cog_result_t worker_instruction_restore(size_t cap,
             descriptor=&cog_runtime_activate_skill_tool;
         if(strcmp(m.tools[i].name,cog_runtime_read_skill_resource_tool.name)==0)
             descriptor=&cog_runtime_read_skill_resource_tool;
+        if (local_parent && local_parent->config.proposal_scope && cli_proposal_grant(m.tools[i].name)) {
+            const cog_tool_table_t *table = NULL;
+            if (cli_tools_binding(local_parent->app,m.tools[i].name,&table,NULL) == COG_OK &&
+                table == &cog_runtime_proposal_tools && cli_tool_policy(local_parent->app,m.tools[i].name) == COG_PROMPT_TOOL_ALLOW)
+                (void)cog_tool_table_lookup(table,m.tools[i].name,&descriptor);
+        }
         if(descriptor==NULL) { rc=COG_ERROR_UNSUPPORTED;break; }
         cog_prompt_tool_policy_t policy=o->tool_policy==COG_CLI_TOOL_POLICY_ALLOW ? COG_PROMPT_TOOL_ALLOW :
             o->tool_policy==COG_CLI_TOOL_POLICY_ASK ? COG_PROMPT_TOOL_ASK : COG_PROMPT_TOOL_DENY;
@@ -82,7 +89,7 @@ static cog_result_t worker_instruction_preflight(cog_cli_worker_host_t *worker,
     const cog_cli_configuration_t *configuration)
 {
     worker_instruction_profile_t profile;
-    cog_result_t rc=worker_instruction_restore(worker->fixed.instruction_bytes,configuration,&profile);
+    cog_result_t rc=worker_instruction_restore(worker->fixed.instruction_bytes,configuration,&profile,NULL);
     if(rc!=COG_OK || profile.snapshot==NULL) return rc;
     cog_cli_configuration_t *bound=NULL;
     const cog_cli_options_t *o=cog_cli_configuration_options(configuration);
@@ -109,7 +116,7 @@ static cog_result_t worker_instruction_preflight(cog_cli_worker_host_t *worker,
     return rc;
 }
 cog_result_t cli_profile_execution(size_t instruction_bytes,
-    cog_cli_app_t **out,cog_cli_execution_admission_t *admission)
+    cog_cli_app_t **out,cog_cli_execution_admission_t *admission,const cog_runtime_t *local_parent)
 {
     const cog_cli_instruction_capsule_t *capsule=cli_configuration_instruction_capsule(admission->configuration);
     if(capsule==NULL || capsule->length==0U) {
@@ -118,13 +125,14 @@ cog_result_t cli_profile_execution(size_t instruction_bytes,
         return rc;
     }
     worker_instruction_profile_t p;
-    cog_result_t rc=worker_instruction_restore(instruction_bytes,admission->configuration,&p);
+    cog_result_t rc=worker_instruction_restore(instruction_bytes,admission->configuration,&p,local_parent);
     const cog_cli_options_t *o=cog_cli_configuration_options(admission->configuration);
     cog_provider_limits_t provider_limits=worker_provider_limits(o->max_context_bytes);
     if(rc==COG_OK) rc=cog_cli_configuration_bind(admission->configuration,
         &cog_openrouter_provider_vtable,NULL,NULL,&provider_limits);
     cog_runtime_config_t config={0};
     if(rc==COG_OK) {
+        config.proposal_scope=local_parent ? local_parent->config.proposal_scope : NULL;
         config.mode=admission->kind==COG_CLI_EXECUTION_STAGED ? COG_RUNTIME_RESUME : COG_RUNTIME_NEW;
         config.instruction_mode=COG_RUNTIME_INSTRUCTIONS_PINNED;
         config.session_id=admission->local_session ? cog_session_id(admission->local_session) : admission->session_id;

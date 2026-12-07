@@ -9,6 +9,10 @@
 
 uint32_t cli_proposal_grant(const char *name);
 cog_prompt_tool_policy_t cli_tool_policy(const cog_cli_app_t *app, const char *name);
+/** Canonical directories and direct inode aliases must be disjoint. */
+cog_result_t cli_proposal_check_scope(const struct cog_proposal_scope *scope,
+    const char *workspace_root, const char *cwd, const char *store,
+    const char *scratch, const char *project);
 bool cli_is_proposal_tool(const cog_tool_t *descriptor);
 const char *cli_runtime_tool_call_help(const cog_tool_t *tool);
 typedef struct runtime_instruction_job runtime_instruction_job_t;
@@ -214,6 +218,6 @@ cog_result_t cli_runtime_child_snapshot(cog_instruction_snapshot_t **out,
     const cog_cli_configuration_t *parent, const cog_cli_child_profile_t *ceiling);
 /** Restore a local or native child capsule into its admitted session. */
 cog_result_t cli_profile_execution(size_t instruction_bytes, cog_cli_app_t **out,
-    cog_cli_execution_admission_t *admission);
+    cog_cli_execution_admission_t *admission, const cog_runtime_t *local_parent);
 
 #endif
