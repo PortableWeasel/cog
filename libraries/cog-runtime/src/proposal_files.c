@@ -20,7 +20,9 @@ static int directory(int parent, const char *name, bool create)
 {
     int fd = openat(parent,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if (fd < 0 && errno == ENOENT && create) {
-        if (mkdirat(parent,name,0700) && errno != EEXIST) return -1;
+        if (mkdirat(parent,name,0700)) {
+            if (errno != EEXIST) return -1;
+        } else if (fsync(parent)) return -1;
         fd = openat(parent,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     }
     return fd;
@@ -125,6 +127,12 @@ cog_result_t proposal_write_file(int parent, const char *name, const char *bytes
         if (n <= 0) {rc=COG_ERROR_IO; break;}
         at += (size_t)n;
     }
+    if (rc == COG_OK && replace) {
+        struct stat previous;
+        if (fstatat(parent,name,&previous,AT_SYMLINK_NOFOLLOW) || !S_ISREG(previous.st_mode) ||
+                previous.st_nlink != 1) rc=COG_ERROR_INVALID_STATE;
+        else if (fchmod(fd,previous.st_mode & 0777U)) rc=COG_ERROR_IO;
+    }
     if (rc == COG_OK && fsync(fd)) rc=COG_ERROR_IO;
     if (close(fd)) rc=COG_ERROR_IO;
     if (rc == COG_OK && replace && renameat(parent,temp,parent,name)) rc=COG_ERROR_IO;
@@ -137,12 +145,12 @@ cog_result_t proposal_write_file(int parent, const char *name, const char *bytes
     return rc;
 }
 cog_result_t proposal_source_parent(const proposal_scope_files_t *f, const char *kind,
-    const char *name, bool create, int *parent, char leaf[96])
+    const char *name, bool role_flat, bool create, int *parent, char leaf[96])
 {
     *parent = -1;
     if (!proposal_name_valid(name)) return COG_ERROR_INVALID_ARG;
     if (!strcmp(kind,"role")) {
-        *parent = directory(f->settings,"agents",create);
+        *parent = directory(f->settings,role_flat ? "." : "agents",create);
         snprintf(leaf,96,"%s.md",name);
     } else if (!strcmp(kind,"skill")) {
         int a = directory(f->workspace,".agents",create);

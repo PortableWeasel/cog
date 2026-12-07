@@ -9,11 +9,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 static const char alphabet[] = "0123456789abcdef";
 typedef struct proposal {
-    const char *id,*kind,*target,*after,*before,*base,*scope,*session;
+    const char *id,*kind,*target,*after,*before,*base,*scope,*session,*binding;
     char token[65];
     yyjson_doc *document;
 } proposal_t;
@@ -38,7 +39,8 @@ static cog_result_t read_proposal(int directory, const char *id, proposal_t *p)
         yyjson_val *v = yyjson_doc_get_root(p->document);
         p->kind=field(v,"kind"); p->id=field(v,"id"); p->scope=field(v,"scope"); p->session=field(v,"session");
         p->target=field(v,"target"); p->after=field(v,"after"); p->base=field(v,"base"); p->before=field(v,"before");
-        if (yyjson_get_uint(yyjson_obj_get(v,"version")) != 1 || !p->kind || !p->id || strcmp(p->id,id) ||
+        p->binding=field(v,"binding");
+        if (!p->binding || yyjson_get_uint(yyjson_obj_get(v,"version")) != 1 || !p->kind || !p->id || strcmp(p->id,id) ||
             !p->scope || !p->session || !p->target || !p->after || !p->base ||
             (!p->before && !yyjson_is_null(yyjson_obj_get(v,"before")))) rc=COG_ERROR_PROTOCOL;
     }
@@ -64,7 +66,7 @@ static cog_result_t save_proposal(int dir, const proposal_t *p)
     bool ok = v && summary(doc,v,p) && yyjson_mut_obj_add_uint(doc,v,"version",1) &&
         yyjson_mut_obj_add_str(doc,v,"scope",p->scope) && yyjson_mut_obj_add_str(doc,v,"session",p->session) &&
         nullable(doc,v,"before",p->before) && yyjson_mut_obj_add_str(doc,v,"after",p->after) &&
-        yyjson_mut_obj_add_str(doc,v,"base",p->base);
+        yyjson_mut_obj_add_str(doc,v,"base",p->base) && yyjson_mut_obj_add_str(doc,v,"binding",p->binding);
     size_t n;
     char *json = ok ? yyjson_mut_write(doc,0,&n) : NULL;
     cog_result_t rc = json ? proposal_write_file(dir,p->id,json,n,false) : COG_ERROR_NOMEM;
@@ -100,6 +102,33 @@ static cog_result_t scan(const cog_proposal_scope_t *scope, const proposal_scope
     return rc;
 }
 
+/* The operator's registration owns the role locator. An unregistered role
+ * stages a canonical document without changing profile membership. */
+static cog_result_t source_binding(const proposal_t *p, cog_settings_t *editor, char binding[128], bool *flat)
+{
+    *flat=false;
+    if (!proposal_name_valid(p->target)) return COG_ERROR_INVALID_ARG;
+    if (!strcmp(p->kind,"skill")) {
+        snprintf(binding,128,"workspace:.agents/skills/%s/SKILL.md",p->target);
+        return COG_OK;
+    }
+    if (strcmp(p->kind,"role") || !editor) return COG_ERROR_INVALID_ARG;
+    char key[96], standard[96], short_name[80];
+    snprintf(key,sizeof(key),"agents.%s.instructions",p->target);
+    snprintf(standard,sizeof(standard),"agents/%s.md",p->target);
+    snprintf(short_name,sizeof(short_name),"%s.md",p->target);
+    const char *registered=NULL;
+    cog_result_t rc=cog_settings_get(editor,key,&registered);
+    if (rc==COG_ERROR_NOT_FOUND) {
+        snprintf(binding,128,"unregistered:%s",standard);
+        return COG_OK;
+    }
+    if (rc!=COG_OK) return rc;
+    if (!strcmp(registered,short_name)) *flat=true;
+    else if (strcmp(registered,standard)) return COG_ERROR_DENIED;
+    snprintf(binding,128,"registered:%s",registered);
+    return COG_OK;
+}
 static cog_result_t read_base(const proposal_scope_files_t *f, const proposal_t *p, cog_settings_t *editor,
     proposal_base_t *base)
 {
@@ -119,7 +148,10 @@ static cog_result_t read_base(const proposal_scope_files_t *f, const proposal_t 
     }
     int parent=-1;
     char leaf[96]; size_t n;
-    cog_result_t rc=proposal_source_parent(f,p->kind,p->target,false,&parent,leaf);
+    bool flat;
+    cog_result_t rc=source_binding(p,editor,base->binding,&flat);
+    if (rc!=COG_OK) return rc;
+    rc=proposal_source_parent(f,p->kind,p->target,flat,false,&parent,leaf);
     if (rc==COG_OK) rc=proposal_read_file(parent,leaf,PROPOSAL_SOURCE_MAX,false,&base->before,&n,base->identity);
     if (parent>=0) close(parent);
     return rc==COG_ERROR_NOT_FOUND ? COG_OK : rc;
@@ -177,15 +209,15 @@ cog_result_t cog_proposal_stage(const cog_proposal_scope_t *scope,const char *ki
         if (fstatat(f.private_dir,generated,&st,AT_SYMLINK_NOFOLLOW)==0 || errno!=ENOENT) rc=COG_ERROR_AGAIN;
     }
     cog_settings_t *editor=NULL;
-    if (rc==COG_OK && !strcmp(kind,"setting")) rc=open_editor(&f,generated,&editor);
+    if (rc==COG_OK && strcmp(kind,"skill")) rc=open_editor(&f,generated,&editor);
     proposal_t p={.kind=kind,.target=target,.after=value,.id=generated,.scope=f.identity,.session=scope ? scope->session_id : NULL};
     proposal_base_t base={0};
     if (rc==COG_OK) rc=read_base(&f,&p,editor,&base);
     if (rc==COG_OK) rc=prepare(&p,editor);
-    if (rc==COG_OK && editor) rc=cog_settings_get(editor,target,&p.after);
+    if (rc==COG_OK && !strcmp(kind,"setting")) rc=cog_settings_get(editor,target,&p.after);
     if (rc==COG_OK && base.before && !strcmp(base.before,p.after)) rc=COG_ERROR_INVALID_ARG;
     if (rc==COG_OK) {
-        p.before=base.before; p.base=base.identity;
+        p.before=base.before; p.base=base.identity; p.binding=base.binding;
         rc=save_proposal(f.private_dir,&p);
     }
     if (editor) {
@@ -200,7 +232,7 @@ cog_result_t cog_proposal_stage(const cog_proposal_scope_t *scope,const char *ki
 
 static bool unchanged(const proposal_t *p, const proposal_base_t *base)
 {
-    return !strcmp(p->base,base->identity) && (p->before ? base->before && !strcmp(p->before,base->before) : !base->before);
+    return !strcmp(p->binding,base->binding) && !strcmp(p->base,base->identity) && (p->before ? base->before && !strcmp(p->before,base->before) : !base->before);
 }
 static cog_result_t publish(const proposal_t *p, const proposal_scope_files_t *f,cog_settings_t *editor)
 {
@@ -212,11 +244,18 @@ static cog_result_t publish(const proposal_t *p, const proposal_scope_files_t *f
     snprintf(held,sizeof(held),".publishing-%s",p->id);
     if (renameat(f->private_dir,p->id,f->private_dir,held)) return COG_ERROR_IO;
     if (fsync(f->private_dir)) return COG_ERROR_INDETERMINATE;
-    if (editor) rc=cog_settings_commit(editor);
+    if (!strcmp(p->kind,"setting")) rc=cog_settings_commit(editor);
     else {
         int parent=-1;
         char leaf[96];
-        rc=proposal_source_parent(f,p->kind,p->target,true,&parent,leaf);
+        char binding[128];
+        bool flat;
+        rc=source_binding(p,editor,binding,&flat);
+        if (rc==COG_OK && strcmp(binding,p->binding)) rc=COG_ERROR_INVALID_STATE;
+        if (rc==COG_OK) rc=proposal_source_parent(f,p->kind,p->target,flat,true,&parent,leaf);
+        /* Workbench Files takes this same no-follow parent descriptor lock
+         * across its final compare-and-replace. */
+        if (rc==COG_OK && flock(parent,LOCK_EX)) rc=COG_ERROR_IO;
         if (rc==COG_OK) {
             char *current=NULL,identity[192]="missing"; size_t n;
             rc=proposal_read_file(parent,leaf,PROPOSAL_SOURCE_MAX,false,&current,&n,identity);
@@ -246,9 +285,10 @@ static cog_result_t review_one(const proposal_scope_files_t *f, const cog_propos
     proposal_base_t base={0};
     bool stale=false;
     if (rc==COG_OK && !reject) {
-        if (!strcmp(p.kind,"setting")) rc=open_editor(f,p.id,&editor);
+        if (strcmp(p.kind,"skill")) rc=open_editor(f,p.id,&editor);
         if (rc==COG_OK) rc=read_base(f,&p,editor,&base);
-        if (rc==COG_ERROR_DENIED && show) {stale=true; rc=COG_OK;}
+        if (show && (rc==COG_ERROR_DENIED || rc==COG_ERROR_INVALID_ARG || rc==COG_ERROR_PROTOCOL ||
+                rc==COG_ERROR_LIMIT || rc==COG_ERROR_INVALID_STATE)) {stale=true; rc=COG_OK;}
         else if (rc==COG_OK) stale=!unchanged(&p,&base);
     }
     if (rc==COG_OK && show) {
@@ -256,6 +296,8 @@ static cog_result_t review_one(const proposal_scope_files_t *f, const cog_propos
             !yyjson_mut_obj_add_strcpy(result,out,"after",p.after) ||
             !yyjson_mut_obj_add_strcpy(result,out,"token",p.token) ||
             !yyjson_mut_obj_add_bool(result,out,"stale",stale)) rc=COG_ERROR_NOMEM;
+        const char *source=strchr(p.binding,':');
+        if (rc==COG_OK && source && !yyjson_mut_obj_add_strcpy(result,out,"source",source+1)) rc=COG_ERROR_NOMEM;
     } else if (rc==COG_OK) {
         if (!yyjson_mut_obj_add_strcpy(result,out,"id",id) ||
             !yyjson_mut_obj_add_str(result,out,"status",reject?"rejected":"applied")) rc=COG_ERROR_NOMEM;
