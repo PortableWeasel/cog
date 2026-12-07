@@ -16,6 +16,7 @@
 #include <curl/curl.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <sys/signalfd.h>
 #include <unistd.h>
 
@@ -205,6 +206,16 @@ int main(int argc, char **argv)
         selection.profile.agent_count != 0U;
     bool composed_host = (pinned || options.restrict_workspace_tools) &&
         host_options.role == COG_CLI_HOST_HEADLESS;
+    const char *review_mode = getenv("COG_AGENT_PROPOSALS");
+    if (review_mode && *review_mode && strcmp(review_mode,"0")) {
+        if (strcmp(review_mode,"1")) { rc=COG_ERROR_INVALID_ARG; goto done; }
+        if (!composed_host || !host_options.runtime.project || host_options.runtime.workers ||
+            !selection.profile.schema_version || !selection.directory[0]) {
+            fputs("cog-cli: agent proposals require a local headless project with committed settings and controller review\n",stderr);
+            rc=COG_ERROR_UNSUPPORTED;
+            goto done;
+        }
+    }
     if (host_options.adopt_legacy && !pinned) { rc = COG_ERROR_INVALID_ARG; goto done; }
     host_options.application = options;
     if (host_options.role == COG_CLI_HOST_HEADLESS) {

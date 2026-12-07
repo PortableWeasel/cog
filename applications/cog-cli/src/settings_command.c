@@ -307,6 +307,7 @@ static cog_result_t grant_workspace_tool(void *opaque, const char *path, const c
 {
     (void)path;
     uint32_t *grants = opaque;
+    *grants |= cli_proposal_grant(name);
     for (size_t i = 0; i < cog_workspace_tools.count; ++i)
         if (strcmp(name, cog_workspace_tools.tools[i].name) == 0)
             *grants |= (uint32_t)(1U << i);

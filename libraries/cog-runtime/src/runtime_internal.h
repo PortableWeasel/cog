@@ -7,6 +7,9 @@
 #include "instruction_transfer.h"
 #include <cog/instruction_codec.h>
 
+uint32_t cli_proposal_grant(const char *name);
+cog_prompt_tool_policy_t cli_tool_policy(const cog_cli_app_t *app, const char *name);
+bool cli_is_proposal_tool(const cog_tool_t *descriptor);
 const char *cli_runtime_tool_call_help(const cog_tool_t *tool);
 typedef struct runtime_instruction_job runtime_instruction_job_t;
 typedef struct runtime_snapshot_cache {

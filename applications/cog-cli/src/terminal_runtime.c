@@ -8,6 +8,7 @@
 #include "../../../libraries/cog-runtime/src/runtime_internal.h"
 #include <cog/chat_completions.h>
 #include <cog/openrouter.h>
+#include <cog/proposal.h>
 #include <cog/runtime_instructions.h>
 #include <cog/workspace.h>
 #include <string.h>
@@ -159,6 +160,8 @@ static cog_result_t apply_selection(void *context, const cli_session_selection_t
         for (size_t i=0; i<count; ++i) {
             bindings[i] = r->bindings[i];
             bool allowed = !options.model_tools_disabled;
+            uint32_t proposal = cli_proposal_grant(bindings[i].descriptor->name);
+            if (proposal) allowed = allowed && (options.workspace_tool_grants & proposal);
             for (size_t j=0; j<cog_workspace_tools.count; ++j)
                 if (bindings[i].descriptor == &cog_workspace_tools.tools[j])
                     allowed = allowed && (options.workspace_tool_grants & (1U<<j));
@@ -285,7 +288,8 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
     char root[4096], directory[4096], owner_directory[4096];
     const cog_instruction_source_root_t workspace = {config.workspace_root_id, root};
     const cog_instruction_source_config_t reader = {&workspace, 1U, reader_limits};
-    cog_prompt_tool_binding_t bindings[11];
+    cog_prompt_tool_binding_t bindings[16];
+    cog_proposal_scope_t proposal_scope = {0};
     cog_runtime_scope_binding_t scopes[5];
     cog_result_t rc = COG_OK;
     const cog_prompt_tool_policy_t policy = options->tool_policy == COG_CLI_TOOL_POLICY_ALLOW ?
@@ -363,6 +367,19 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
         config.tools.bindings = bindings;
         bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_runtime_activate_skill_tool, policy};
         bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){&cog_runtime_read_skill_resource_tool, policy};
+    }
+    const char *review_mode = getenv("COG_AGENT_PROPOSALS");
+    if (review_mode && !strcmp(review_mode,"1")) {
+        if (!editable || !pinned || !durable || !options->workspace_root || !config.session_id ||
+            !directory[0] || !saved->directory[0] || host->workers) { rc=COG_ERROR_UNSUPPORTED; goto done; }
+        proposal_scope = (cog_proposal_scope_t){.settings_directory=saved->directory,
+            .workspace=directory,.session_id=config.session_id};
+        config.proposal_scope = &proposal_scope;
+        for (size_t i=0; i<cog_runtime_proposal_tools.count; ++i) {
+            const cog_tool_t *tool = &cog_runtime_proposal_tools.tools[i];
+            bool granted = !options->model_tools_disabled && (options->workspace_tool_grants & cli_proposal_grant(tool->name));
+            bindings[config.tools.binding_count++] = (cog_prompt_tool_binding_t){tool,granted ? policy : COG_PROMPT_TOOL_DENY};
+        }
     }
     rc = cog_cli_configuration_clone_new(&configuration, startup, net);
     if (rc == COG_OK)

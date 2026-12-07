@@ -37,6 +37,7 @@ add_library(cog-runtime
     src/projection.c
     src/projection_codec.c
     src/runtime.c
+    src/proposal_tools.c
     src/runtime_jobs.c
     src/runtime_instructions.c
     src/worker_host.c

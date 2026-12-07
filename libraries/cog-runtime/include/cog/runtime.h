@@ -228,6 +228,12 @@ typedef struct cog_runtime_workers {
  * unsupported reservations fail LIMIT before effects. store.backend explicitly
  * set to cog_store_null_backend selects nondurable DISABLED mode; NULL means
  * the default file backend, never implicit no-store. */
+struct cog_proposal_scope;
+/** Scoped agent tools: inspect_effective_settings and stage_proposal. Bind exact
+ * entries with the usual per-tool ALLOW/ASK/DENY policy. The host supplies the
+ * reviewing root scope; neither tool accepts a filesystem root or session ID. */
+extern const cog_tool_table_t cog_runtime_proposal_tools;
+
 typedef struct cog_runtime_config {
     cog_runtime_mode_t mode;
     cog_runtime_instruction_mode_t instruction_mode;
@@ -278,6 +284,12 @@ typedef struct cog_runtime_config {
     /** Directory of session-relative tool arguments under workspace_root_id.
      * NULL or empty means the instruction reader root. Copied at construction. */
     const char *tool_scope_base;
+    /** Optional controller-owned settings directory, workspace and root session ID.
+     * The struct and its strings must remain valid through close. Local children
+     * inherit the reviewing root scope only through a permitted tool binding.
+     * The host must isolate agent workspace/command access from the settings
+     * and review store. Native workers do not support these tools. */
+    const struct cog_proposal_scope *proposal_scope;
 } cog_runtime_config_t;
 /** @brief Slice status, returned even after valid-call driver error. Continue
  * stepping to drain, preserve first failure. done does not imply effect undo. */

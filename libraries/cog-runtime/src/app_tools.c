@@ -21,7 +21,7 @@ bool cli_runtime_tool_disabled(const cog_runtime_t *runtime, const cog_tool_t *t
     return runtime && disabled_tool(tool, runtime->disabled_tools, runtime->disabled_tool_count);
 }
 
-static cog_prompt_tool_policy_t runtime_policy(const cog_cli_app_t *app,
+cog_prompt_tool_policy_t cli_tool_policy(const cog_cli_app_t *app,
     const char *name)
 {
     cog_runtime_t *r=app->runtime_owner;
@@ -58,13 +58,13 @@ cog_result_t cli_tools_binding(const cog_cli_app_t *app, const char *name,
     if (app == NULL || name == NULL || table == NULL) return COG_ERROR_NULL_PTR;
     if(app->runtime_resolved){
         if ((strcmp(name, cli_runtime_reply_tool.name) == 0 || cli_child_management_name(name))) {
-            if (runtime_policy(app, name) == COG_PROMPT_TOOL_DENY) return COG_ERROR_NOT_FOUND;
+            if (cli_tool_policy(app, name) == COG_PROMPT_TOOL_DENY) return COG_ERROR_NOT_FOUND;
             if (user) *user=app->headless->delegation;
             *table=cli_child_management_name(name) ? &cli_runtime_child_management_tools : &cli_runtime_reply_tools;
             return COG_OK;
         }
         if (strcmp(name, cli_runtime_child_result_tool.name) == 0) {
-            if (runtime_policy(app, name) == COG_PROMPT_TOOL_DENY) return COG_ERROR_NOT_FOUND;
+            if (cli_tool_policy(app, name) == COG_PROMPT_TOOL_DENY) return COG_ERROR_NOT_FOUND;
             if (user != NULL) *user = (void *)app;
             *table = &cli_runtime_child_result_tools;
             return COG_OK;
@@ -74,7 +74,7 @@ cog_result_t cli_tools_binding(const cog_cli_app_t *app, const char *name,
             const cog_prompt_tool_binding_t *b=&configured->bindings[i];
             if(strcmp(b->descriptor->name,name)!=0)continue;
             if(cli_runtime_tool_disabled(app->runtime_owner,b->descriptor))return COG_ERROR_NOT_FOUND;
-            if(runtime_policy(app,name)==COG_PROMPT_TOOL_DENY)return COG_ERROR_NOT_FOUND;
+            if(cli_tool_policy(app,name)==COG_PROMPT_TOOL_DENY)return COG_ERROR_NOT_FOUND;
             for(size_t j=0U;j<cog_runtime_delegation_tools.count;j++) {
                 if(b->descriptor!=&cog_runtime_delegation_tools.tools[j])continue;
                 bool child=app->headless!=NULL && (app->headless->kind==COG_CLI_EXECUTION_LOCAL_CHILD || app->headless->kind==COG_CLI_EXECUTION_REMOTE_CHILD);
@@ -82,6 +82,13 @@ cog_result_t cli_tools_binding(const cog_cli_app_t *app, const char *name,
                 if(app->headless==NULL || app->headless->delegation==NULL)return COG_ERROR_INVALID_STATE;
                 if(user!=NULL)*user=app->headless->delegation;
                 *table=&cog_cli_delegation_tools;return COG_OK;
+            }
+            if (cli_is_proposal_tool(b->descriptor)) {
+                if (!app->runtime_owner || !app->runtime_owner->config.proposal_scope)
+                    return COG_ERROR_NOT_FOUND;
+                if (user) *user=app->runtime_owner;
+                *table=&cog_runtime_proposal_tools;
+                return COG_OK;
             }
             const cog_tool_table_t *job_table=cli_runtime_job_table(b->descriptor);
             if(job_table!=NULL){
@@ -410,7 +417,7 @@ cog_result_t cog_cli_tools_step(cog_cli_app_t *app, cog_state_t *next)
     cog_result_t binding = cli_tools_binding(app, call->name, &table, &userdata);
     cog_cli_tool_policy_t effective_policy=app->opts.tool_policy;
     if(app->runtime_resolved){
-        cog_prompt_tool_policy_t p=runtime_policy(app,call->name);
+        cog_prompt_tool_policy_t p=cli_tool_policy(app,call->name);
         effective_policy=p==COG_PROMPT_TOOL_ALLOW ? COG_CLI_TOOL_POLICY_ALLOW :
             p==COG_PROMPT_TOOL_DENY ? COG_CLI_TOOL_POLICY_DENY : COG_CLI_TOOL_POLICY_ASK;
     }

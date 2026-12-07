@@ -1524,6 +1524,8 @@ cog_result_t cli_runtime_child_snapshot(cog_instruction_snapshot_t **out,
             for (size_t t = 0; t < cog_workspace_tools.count; ++t)
                 if (binding.descriptor == &cog_workspace_tools.tools[t])
                     granted = (selected->workspace_tool_grants & (1U << t)) != 0U;
+            uint32_t proposal = cli_proposal_grant(binding.descriptor->name);
+            if (proposal) granted = (selected->workspace_tool_grants & proposal) != 0;
             if (!granted) continue;
             if (selected->tool_policy == COG_CLI_TOOL_POLICY_DENY) continue;
             if (selected->tool_policy == COG_CLI_TOOL_POLICY_ASK && binding.policy == COG_PROMPT_TOOL_ALLOW)

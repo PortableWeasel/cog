@@ -504,6 +504,10 @@ static cog_result_t validate_config(const cog_runtime_config_t *c, const cog_cli
     bool found = false;
     if (d == NULL || d->name == NULL || d->async == NULL)
       return COG_ERROR_INVALID_ARG;
+    if (cli_is_proposal_tool(d)) {
+      if (!c->proposal_scope || c->workers) return COG_ERROR_UNSUPPORTED;
+      found=true;
+    }
     if (cli_runtime_job_table(d) != NULL) {
       found=true;
       if(c->background_job_timeout_ms==0U || c->workers!=NULL)return COG_ERROR_UNSUPPORTED;
