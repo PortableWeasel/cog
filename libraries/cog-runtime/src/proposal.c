@@ -178,11 +178,12 @@ static cog_result_t prepare(const proposal_t *p,cog_settings_t *editor)
     if (rc==COG_OK && diff.count!=1U) rc=COG_ERROR_INVALID_ARG;
     return rc;
 }
-static cog_result_t open_editor(const proposal_scope_files_t *f,const char *id,cog_settings_t **out)
+static cog_result_t open_editor(const proposal_scope_files_t *f,const char *id,bool staging,cog_settings_t **out)
 {
     char editor[48];
     snprintf(editor,sizeof(editor),"proposal-%s",id);
-    cog_result_t rc=cog_settings_open(out,f->settings_path,editor);
+    cog_result_t rc=staging ? cog_settings_try_open(out,f->settings_path,editor) :
+        cog_settings_open(out,f->settings_path,editor);
     /* Recover a private uncommitted validation draft after an interrupted call. */
     if (rc==COG_OK) rc=cog_settings_revert(*out);
     return rc;
@@ -209,7 +210,7 @@ cog_result_t cog_proposal_stage(const cog_proposal_scope_t *scope,const char *ki
         if (fstatat(f.private_dir,generated,&st,AT_SYMLINK_NOFOLLOW)==0 || errno!=ENOENT) rc=COG_ERROR_AGAIN;
     }
     cog_settings_t *editor=NULL;
-    if (rc==COG_OK && strcmp(kind,"skill")) rc=open_editor(&f,generated,&editor);
+    if (rc==COG_OK && strcmp(kind,"skill")) rc=open_editor(&f,generated,true,&editor);
     proposal_t p={.kind=kind,.target=target,.after=value,.id=generated,.scope=f.identity,.session=scope ? scope->session_id : NULL};
     proposal_base_t base={0};
     if (rc==COG_OK) rc=read_base(&f,&p,editor,&base);
@@ -285,7 +286,7 @@ static cog_result_t review_one(const proposal_scope_files_t *f, const cog_propos
     proposal_base_t base={0};
     bool stale=false;
     if (rc==COG_OK && !reject) {
-        if (strcmp(p.kind,"skill")) rc=open_editor(f,p.id,&editor);
+        if (strcmp(p.kind,"skill")) rc=open_editor(f,p.id,false,&editor);
         if (rc==COG_OK) rc=read_base(f,&p,editor,&base);
         if (show && (rc==COG_ERROR_DENIED || rc==COG_ERROR_INVALID_ARG || rc==COG_ERROR_PROTOCOL ||
                 rc==COG_ERROR_LIMIT || rc==COG_ERROR_INVALID_STATE)) {stale=true; rc=COG_OK;}
@@ -323,7 +324,7 @@ cog_result_t cog_proposal_review(const cog_proposal_scope_t *scope,const char *a
     if ((list ? id!=NULL : !is_hex(id,32U)) ||
         (list || show ? token!=NULL : !is_hex(token,64U))) return COG_ERROR_INVALID_ARG;
     proposal_scope_files_t f;
-    cog_result_t rc=proposal_open(scope,true,&f);
+    cog_result_t rc=proposal_open(scope,false,&f);
     yyjson_mut_doc *result=yyjson_mut_doc_new(NULL);
     yyjson_mut_val *out=yyjson_mut_obj(result);
     yyjson_mut_doc_set_root(result,out);

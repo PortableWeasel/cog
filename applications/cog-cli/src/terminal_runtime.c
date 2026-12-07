@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <poll.h>
 #include <limits.h>
+#include <sys/stat.h>
 
 enum { INSTRUCTION_BYTES = CLI_HOST_INSTRUCTION_BYTES, CONTEXT_SLOTS = 16U };
 
@@ -377,6 +378,13 @@ cog_result_t cog_cli_terminal_run_saved(const cog_cli_configuration_t *startup,
         cog_project_info_t info;
         const char *scratch = getenv("COG_AGENT_SHELL_SCRATCH");
         rc = !scratch || !*scratch ? COG_ERROR_DENIED : cog_project_info(host->project,&info);
+        const char *gui_settings = getenv("COG_GUI_SETTINGS_DIR");
+        if (rc == COG_OK && gui_settings && *gui_settings) {
+            struct stat review_dir, selected_dir;
+            if (stat(gui_settings,&review_dir) || stat(saved->directory,&selected_dir) ||
+                review_dir.st_dev != selected_dir.st_dev || review_dir.st_ino != selected_dir.st_ino)
+                rc = COG_ERROR_DENIED;
+        }
         if (rc == COG_OK) rc = cli_proposal_check_scope(&proposal_scope,root,directory,
             options->store_dir,scratch,info.path);
         if (rc != COG_OK) {

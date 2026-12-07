@@ -249,7 +249,7 @@ void cog_settings_close(cog_settings_t *s)
     if (s->dir >= 0) close(s->dir);
     free(s);
 }
-cog_result_t cog_settings_open(cog_settings_t **out, const char *directory, const char *editor)
+static cog_result_t open_editor(cog_settings_t **out, const char *directory, const char *editor, bool try_lock)
 {
     if (!out) return COG_ERROR_NULL_PTR;
     *out = NULL;
@@ -262,8 +262,10 @@ cog_result_t cog_settings_open(cog_settings_t **out, const char *directory, cons
     if (s->dir >= 0)
         s->lock = openat(s->dir, ".settings.lock", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
     cog_result_t rc = COG_ERROR_IO;
-    if (s->lock >= 0 && flock(s->lock, LOCK_EX) == 0)
-        rc = cog_config_tree_new(&s->tree);
+    if (s->lock >= 0) {
+        if (flock(s->lock, LOCK_EX | (try_lock ? LOCK_NB : 0)) == 0) rc = cog_config_tree_new(&s->tree);
+        else if (try_lock && errno == EWOULDBLOCK) rc = COG_ERROR_AGAIN;
+    }
     if (rc == COG_OK) rc = cog_config_begin(s->tree, &s->running);
     if (rc == COG_OK) rc = cog_config_begin(s->tree, &s->base);
     if (rc == COG_OK) rc = cog_config_begin(s->tree, &s->candidate);
@@ -282,6 +284,14 @@ cog_result_t cog_settings_open(cog_settings_t **out, const char *directory, cons
     if (rc != COG_OK) cog_settings_close(s);
     else *out = s;
     return rc;
+}
+cog_result_t cog_settings_open(cog_settings_t **out, const char *directory, const char *editor)
+{
+    return open_editor(out, directory, editor, false);
+}
+cog_result_t cog_settings_try_open(cog_settings_t **out, const char *directory, const char *editor)
+{
+    return open_editor(out, directory, editor, true);
 }
 static cog_result_t stage(cog_settings_t *s, cog_result_t rc)
 {
