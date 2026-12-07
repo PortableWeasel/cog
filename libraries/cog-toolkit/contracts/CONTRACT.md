@@ -156,7 +156,10 @@ mode-0700 tmpfs on a separate device from the workspace. Use a separate
 size-limited tmpfs for this purpose, such as a Podman mount
 `--tmpfs /cog-scratch:rw,nosuid,nodev,mode=0700,size=512m`. Put settings,
 proposals, session state, IPC endpoints and trusted programs outside the
-workspace and scratch. The deployment must never expose aliases for controller
+workspace and scratch. Use a case-sensitive Linux workspace filesystem.
+The host validates these roots against the system tool and library trees exposed
+to the shell, including canonical aliases. It rejects procfs and sysfs roots.
+The deployment must never expose aliases for controller
 storage under either tree. The UI and model relay remain in the supervisor.
 
 Each workspace creates its own directory under that mount. Its shell starts in

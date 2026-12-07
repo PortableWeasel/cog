@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -26,10 +27,10 @@ static bool protected_path(const char *path)
     while (*path) {
         path += strspn(path, "/");
         size_t n = strcspn(path, "/");
-        if ((n == 9U && !strncmp(path, "AGENTS.md", n)) ||
-            (n == 7U && !strncmp(path, ".agents", n)) ||
-            (n == 4U && !strncmp(path, ".git", n)) ||
-            (n >= 4U && !strncmp(path, ".cog", 4U))) return true;
+        if ((n == 9U && !strncasecmp(path, "AGENTS.md", n)) ||
+            (n == 7U && !strncasecmp(path, ".agents", n)) ||
+            (n == 4U && !strncasecmp(path, ".git", n)) ||
+            (n >= 4U && !strncasecmp(path, ".cog", 4U))) return true;
         path += n;
     }
     return false;
@@ -50,6 +51,21 @@ static bool valid_path(const char *path, size_t length)
     return true;
 }
 
+/* Even on a filesystem with alternate spellings, an ordinary source edit
+ * cannot be aimed at the inode of a policy component in its parent. */
+static bool policy_alias(int parent, int fd)
+{
+    static const char *const names[] = {"AGENTS.md", ".agents", ".git", ".cog"};
+    struct stat found, policy;
+    if (fstat(fd,&found)) return true;
+    for (size_t i=0; i<sizeof(names)/sizeof(names[0]); ++i) {
+        if (fstatat(parent,names[i],&policy,AT_SYMLINK_NOFOLLOW) == 0) {
+            if (policy.st_dev == found.st_dev && policy.st_ino == found.st_ino) return true;
+        } else if (errno != ENOENT) return true;
+    }
+    return false;
+}
+
 static int workspace_openat(const cog_workspace_t *workspace, int parent, const char *name, int flags)
 {
     if (!workspace->confined) return openat(parent, name, flags);
@@ -63,7 +79,7 @@ static int workspace_openat(const cog_workspace_t *workspace, int parent, const 
 #endif
 }
 
-int cog_workspace_open_parent(cog_workspace_t *workspace, const char *path, char *leaf)
+int cog_workspace_open_parent(cog_workspace_t *workspace, const char *path, char *leaf, bool edit)
 {
     char copy[COG_WORKSPACE_PATH_BYTES];
     size_t length = strlen(path);
@@ -77,6 +93,9 @@ int cog_workspace_open_parent(cog_workspace_t *workspace, const char *path, char
         if (slash == NULL) { memcpy(leaf, component, strlen(component) + 1U); return directory; }
         *slash = '\0';
         int next = workspace_openat(workspace, directory, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (next >= 0 && edit && workspace->confined && policy_alias(directory,next)) {
+            (void)close(next); next = -1; errno = EACCES;
+        }
         int error = errno;
         (void)close(directory);
         if (next < 0) { errno = error; return -1; }
@@ -88,7 +107,7 @@ int cog_workspace_open_parent(cog_workspace_t *workspace, const char *path, char
 int cog_workspace_open_path(cog_workspace_t *workspace, const char *path, int flags)
 {
     char leaf[COG_WORKSPACE_PATH_BYTES];
-    int parent = cog_workspace_open_parent(workspace, path, leaf);
+    int parent = cog_workspace_open_parent(workspace, path, leaf, false);
     if (parent < 0) { return -1; }
     int fd = workspace_openat(workspace, parent, leaf, flags | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     int error = errno;
@@ -198,7 +217,7 @@ cog_result_t cog_workspace_resolve_directory(const char *root, const char *selec
 /* The supervisor pins the active settings and store outside the selected workspace.
  * Also reject an accidental overlap with the explicitly supplied settings location
  * at this lower-level API, including a directory alias resolved by its owner. */
-static bool disjoint_paths(const char *left, const char *right)
+bool cog_workspace_disjoint_paths(const char *left, const char *right)
 {
     return !contains_directory(left, right) && !contains_directory(right, left);
 }
@@ -211,10 +230,11 @@ static cog_result_t configure_confinement(cog_workspace_t *workspace)
     if (strcmp(mode, "1") || !scratch || scratch[0] != '/') return COG_ERROR_DENIED;
     char selected[COG_WORKSPACE_PATH_BYTES], canonical[COG_WORKSPACE_PATH_BYTES];
     if (directory_path(workspace->root_fd, selected, sizeof(selected)) != COG_OK ||
-        protected_path(selected) || !disjoint_paths(selected, scratch)) return COG_ERROR_DENIED;
+        protected_path(selected) || !cog_workspace_policy_path_allowed(selected) ||
+        !cog_workspace_policy_path_allowed(scratch) || !cog_workspace_disjoint_paths(selected, scratch)) return COG_ERROR_DENIED;
     const char *settings = getenv("COG_GUI_SETTINGS_DIR");
     if (settings && *settings && (!realpath(settings, canonical) ||
-        !disjoint_paths(canonical, selected) || !disjoint_paths(canonical, scratch))) return COG_ERROR_DENIED;
+        !cog_workspace_policy_path_allowed(canonical) || !cog_workspace_disjoint_paths(canonical, selected) || !cog_workspace_disjoint_paths(canonical, scratch))) return COG_ERROR_DENIED;
     int parent = open_root(scratch);
     if (parent < 0) return COG_ERROR_DENIED;
     cog_result_t rc = COG_ERROR_DENIED;
@@ -541,11 +561,13 @@ static cog_result_t workspace_start(void *handle, uint64_t now)
     if (execution->operation == WORKSPACE_COMMAND) {
         r = cog_workspace_process_start(execution);
     } else if (execution->operation == WORKSPACE_EDIT) {
-        execution->parent_fd = cog_workspace_open_parent(execution->workspace, execution->path, execution->leaf);
+        execution->parent_fd = cog_workspace_open_parent(execution->workspace, execution->path, execution->leaf, true);
         if (execution->parent_fd < 0) { r = path_error(); }
         else {
             execution->fd = workspace_openat(execution->workspace, execution->parent_fd, execution->leaf, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
             if (execution->fd < 0) { r = path_error(); }
+            else if (execution->workspace->confined && policy_alias(execution->parent_fd,execution->fd))
+                r = COG_ERROR_DENIED;
         }
     } else {
         execution->fd = cog_workspace_open_path(execution->workspace, execution->path, O_RDONLY);

@@ -25,6 +25,14 @@
 extern "C" {
 #endif
 
+/** Check a host-owned existing directory against system paths exposed to a
+ * confined shell. Absolute canonical paths are required. False for NULL,
+ * invalid, inaccessible, or overlapping paths, including ancestors of trusted
+ * runtimes. Callers must separately check that workspace, settings, store and
+ * scratch trees are mutually disjoint and have no aliases in the deployed
+ * mount topology. */
+bool cog_workspace_policy_path_allowed(const char *absolute);
+
 typedef struct cog_workspace cog_workspace_t;
 /** @brief Explicit workspace constructor limits; zero bounds are invalid. */
 typedef struct cog_workspace_config {

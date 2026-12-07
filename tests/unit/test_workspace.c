@@ -266,6 +266,9 @@ static void confined_cases(const char *root)
 {
     char scratch[] = "/dev/shm/cog-command-XXXXXX";
     assert(mkdtemp(scratch));
+    assert(cog_workspace_policy_path_allowed(scratch) && cog_workspace_policy_path_allowed(root));
+    assert(!cog_workspace_policy_path_allowed("/usr") && !cog_workspace_policy_path_allowed("/usr/bin"));
+    assert(!cog_workspace_policy_path_allowed("/etc") && !cog_workspace_policy_path_allowed("/proc"));
     cog_workspace_config_t cfg = {.root=root,.max_file_bytes=4096U,.max_search_entries=4U,
         .service_quantum=2U,.enable_commands=true};
     assert(setenv("COG_AGENT_PROPOSALS", "1", 1) == 0);
@@ -312,7 +315,7 @@ static void confined_cases(const char *root)
         result = run(ws,"run_command",
             "{\"command\":\"ln -s $PWD/normal.txt $TMPDIR/ordinary-symlink\"}",output,sizeof(output));
         assert(result.exit_status_known && result.exit_status == 0);
-        const char *paths[] = {"AGENTS.md", "sub/AGENTS.md", "sub/.agents/skills/SKILL.md", ".git/config",
+        const char *paths[] = {"AGENTS.md", "sub/AGENTS.md", "sub/AgEnTs.Md", "sub/.AgEnTs/role", "sub/.agents/skills/SKILL.md", ".git/config",
             ".cog-store/record", ".cog/proposals/pending"};
         for (size_t i = 0; i < sizeof(paths)/sizeof(paths[0]); ++i) {
             char arguments[256];

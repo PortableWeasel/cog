@@ -4,6 +4,9 @@
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <cog/workspace.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -34,6 +37,37 @@
     LANDLOCK_ACCESS_FS_REMOVE_FILE | LANDLOCK_ACCESS_FS_MAKE_DIR | LANDLOCK_ACCESS_FS_MAKE_REG | \
     LANDLOCK_ACCESS_FS_MAKE_SYM | LANDLOCK_ACCESS_FS_REFER | FS_TRUNCATE)
 
+static const struct {
+        const char *path;
+        uint64_t rights;
+} system_paths[] = {
+        {"/usr", FS_READ}, {"/bin", FS_READ}, {"/lib", FS_READ}, {"/lib64", FS_READ},
+        {"/etc/ld.so.cache", LANDLOCK_ACCESS_FS_READ_FILE},
+        {"/etc/localtime", LANDLOCK_ACCESS_FS_READ_FILE},
+        {"/dev/null", LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE},
+        {"/dev/zero", LANDLOCK_ACCESS_FS_READ_FILE}, {"/dev/urandom", LANDLOCK_ACCESS_FS_READ_FILE}
+    };
+
+bool cog_workspace_policy_path_allowed(const char *absolute)
+{
+    if (!absolute || absolute[0] != '/') return false;
+    char resolved[COG_WORKSPACE_PATH_BYTES];
+    struct stat st;
+    if (!realpath(absolute,resolved) || strcmp(absolute,resolved) || stat(absolute,&st) || !S_ISDIR(st.st_mode))
+        return false;
+    /* procfs and sysfs are never operator-selected work or private storage.
+     * dev/shm remains available for a separately owned private tmpfs subdir. */
+    if (!cog_workspace_disjoint_paths("/proc",absolute) || !cog_workspace_disjoint_paths("/sys",absolute)) return false;
+    for (size_t i=0; i<sizeof(system_paths)/sizeof(system_paths[0]); ++i) {
+        const char *trusted = system_paths[i].path;
+        if (!cog_workspace_disjoint_paths(trusted,absolute)) return false;
+        if (realpath(trusted,resolved)) {
+            if (!cog_workspace_disjoint_paths(resolved,absolute)) return false;
+        } else if (errno != ENOENT) return false;
+    }
+    return true;
+}
+
 static bool grant(int ruleset, int object, uint64_t rights)
 {
     const struct landlock_path_beneath_attr path = {.allowed_access = rights, .parent_fd = object};
@@ -58,20 +92,10 @@ cog_result_t cog_workspace_ruleset(int root, int scratch, int *out)
     int ruleset = (int)syscall(SYS_landlock_create_ruleset, &attr, sizeof(attr), 0U);
     if (ruleset < 0) return COG_ERROR_UNSUPPORTED;
     bool ok = grant(ruleset, root, FS_READ) && grant(ruleset, scratch, FS_SCRATCH);
-    static const struct {
-        const char *path;
-        uint64_t rights;
-    } system[] = {
-        {"/usr", FS_READ}, {"/bin", FS_READ}, {"/lib", FS_READ}, {"/lib64", FS_READ},
-        {"/etc/ld.so.cache", LANDLOCK_ACCESS_FS_READ_FILE},
-        {"/etc/localtime", LANDLOCK_ACCESS_FS_READ_FILE},
-        {"/dev/null", LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE},
-        {"/dev/zero", LANDLOCK_ACCESS_FS_READ_FILE}, {"/dev/urandom", LANDLOCK_ACCESS_FS_READ_FILE}
-    };
-    for (size_t i = 0; ok && i < sizeof(system) / sizeof(system[0]); ++i) {
-        int fd = open(system[i].path, O_PATH | O_CLOEXEC);
+    for (size_t i = 0; ok && i < sizeof(system_paths) / sizeof(system_paths[0]); ++i) {
+        int fd = open(system_paths[i].path, O_PATH | O_CLOEXEC);
         if (fd < 0) { ok = errno == ENOENT; continue; }
-        ok = grant(ruleset, fd, system[i].rights);
+        ok = grant(ruleset, fd, system_paths[i].rights);
         (void)close(fd);
     }
     if (!ok) { (void)close(ruleset); return COG_ERROR_UNSUPPORTED; }
@@ -145,6 +169,7 @@ bool cog_workspace_restrict_shell(int ruleset)
         prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
 }
 #else
+bool cog_workspace_policy_path_allowed(const char *absolute) { (void)absolute; return false; }
 cog_result_t cog_workspace_check_scratch(int root, int scratch)
 { (void)root; (void)scratch; return COG_ERROR_UNSUPPORTED; }
 cog_result_t cog_workspace_ruleset(int root, int scratch, int *out)
